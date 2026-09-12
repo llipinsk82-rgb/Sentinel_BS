@@ -4,7 +4,7 @@ Aktualizacja: 2026-09-12
 
 ## Stan
 
-M0 i M1 są stabilnymi baseline na GitHub `main`. M2 Operations Control Plane jest zaimplementowany lokalnie na `feature/m2-operations` i przechodzi finalny gate przed publikacją.
+M0 i M1 są historycznymi baseline. M2 Operations Control Plane jest zakończony, zweryfikowany i przygotowany do publikacji na GitHub `main`.
 
 Source of truth:
 
@@ -91,6 +91,8 @@ FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings związane
 - baseline: Python 3.12.14 `34 passed`,
 - plan: `docs/superpowers/plans/2026-09-12-m2-operations.md`,
 - push dopiero po pełnym zielonym M2.
+- publikacyjny commit M2: `76f6888a421ab38c087200d05303bd7fdb88ee22`
+- lokalna szczegółowa historia M2 pozostaje w worktree `feature/m2-operations`; GitHub dostaje milestone squash.
 
 
 ### Checkpoint M2-A — local operations foundation
@@ -122,6 +124,18 @@ M2 ma dodać lokalną politykę wykonania i operacje infrastrukturalne: `exec`, 
 - Proxmox default policy jawnie nie dopuszcza `pct destroy` ani `qm destroy`.
 
 Lokalne kluczowe commity M2: `23cb7b8`, `3b6bd62`, `2e24c5b`, `db6c586`, `2a19e88`, `2fde6ad`, `a34a95c`.
+
+
+## Weryfikacja końcowa M2
+
+- Python 3.12.14: `69 passed`,
+- Python 3.13.5: `69 passed`,
+- `compileall`: PASS na obu runtime,
+- `git diff --check`: clean,
+- brak niedokończonych markerów w kodzie/config/tests,
+- realny M2 integration Uvicorn ↔ AgentRuntime ↔ JobBroker: PASS,
+- replay `job_id` nie powtarza side-effectu,
+- Proxmox example profile: `pct/qm destroy` DENY.
 
 ## Następny milestone — M3 Stable MCP + Packaging
 
