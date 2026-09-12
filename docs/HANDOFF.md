@@ -4,78 +4,73 @@ Aktualizacja: 2026-09-12
 
 ## Stan
 
-Projekt jest w fazie architektury/specyfikacji. Implementacja nie została jeszcze rozpoczęta.
+M0 Bootstrap jest zaimplementowany i zweryfikowany na gałęzi `feature/m0-bootstrap`.
 
 Source of truth:
 
 - repo: `llipinsk82-rgb/Sentinel_BS`
-- branch: `main`
 - design: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`
-- design commit: `441e314fce263ae898182be51b355551fa5ea03f`
+- M0 plan: `docs/superpowers/plans/2026-09-12-m0-bootstrap.md`
+- M0 implementation code head przed aktualizacją tego handoffu: `d7be0dfb9db8e74ac52438e6a7a9ec7cf839e2de`
 
-## Decyzje zatwierdzone kierunkowo
+## M0 wykonane
 
-- Jeden stabilny Sentinel_BS Hub w dedykowanym LXC na serwerze-matce Proxmox.
-- ChatGPT/Codex łączy się wyłącznie do Huba przez `mcp.blackserv.eu`.
-- Panel operatora: `hub.blackserv.eu`.
-- Istniejący reverse proxy i jedno publiczne IP zostają wykorzystane.
-- Hub ↔ agenty korzystają z istniejącej prywatnej sieci Proxmoxa; bez dodatkowego ZeroTier.
-- Każdy host ma lekki agent inicjujący persistent outbound connection do Huba.
-- Dodanie/restart/reload hosta nie może zmieniać schematu MCP ani wymagać nowego czatu.
-- MCP toolset jest stały i przyjmuje `host_id`.
-- Lokalny config agenta jest ostateczną polityką wykonania.
-- Agent ma hot reload configu i dynamiczne capability updates.
-- Enrollment jest jednorazowy; każdy host ma własny trwały `host_id` i credential.
-- Proxmox ma bardziej restrykcyjny profil; destrukcyjne operacje nie są domyślnymi capabilities.
-- Panel publiczny przez HTTPS ma być chroniony Cloudflare Access/SSO + MFA/passkey.
-- Bridge'y pozostają równolegle do czasu udowodnienia stabilności Sentinel_BS.
+- monorepo Python dla `hub/`, `agent/`, `shared/`,
+- wymaganie runtime `Python >=3.12,<4`,
+- shared protocol v1 z typami hello/heartbeat/capabilities/jobs/error/ping/pong,
+- walidowany `Envelope` z UUID message id i UTC timestamp,
+- Hub FastAPI `GET /healthz`,
+- Hub WebSocket `/agent/ws`,
+- in-memory M0 registry sesji agentów,
+- walidacja hello + ping/pong + close `1008` dla invalid protocol,
+- outbound Agent client (`websockets.asyncio.client.connect`),
+- CLI Hub i Agent,
+- realny integration test Uvicorn ↔ WebSocket Agent,
+- samodzielny `RUN_TESTS.sh`,
+- `.gitignore` dla lokalnych artefaktów.
 
-## Dostęp do serwera-matki
+## Weryfikacja
 
-SentinelX działa na hoście `blackserv.eu` / kernel `7.0.14-5-pve`, agent `0.11.18`.
+- Python 3.13.5 na matce: `12 passed`,
+- izolowany Python 3.12.14: `12 passed`,
+- `git diff --check`: clean,
+- real-network Hub ↔ Agent hello/pong: PASS.
 
-Config SentinelX został świadomie przełączony na pełną autonomię administracyjną dla obecnych prac:
+Znany nieblokujący warning: aktualne FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings dotyczące `httpx`/AnyIO. Nie wyciszono ich sztucznie; nie dotyczą ścieżki runtime Hub ↔ Agent.
 
-- `preferred_profile: full`,
-- `file_ops / -> rw`,
-- `sudo`/`sudo -i`,
-- komendy Proxmox `pct`, `qm`, `pvesh`, `pvesm`,
-- większe limity odczytu/listowania.
+## Bootstrap SSH floty
 
-Zweryfikowano po restarcie agenta:
+Dedykowany klucz bootstrap Sentinel_BS jest aktywny na koncie `debian`; private key i jego materiał NIE są w repo.
 
-- reconnect w tej samej sesji ChatGPT działa,
-- `sudo -i id -u` zwraca root,
-- `sudo pvesh get /version` działa,
-- `sudo pvesm status` działa,
-- `sudo pct` i `sudo qm` są dostępne,
-- structured edit ma `rw /`.
+- VM100: `os1.blackserv.eu` — `192.168.0.100` — `debian` + passwordless sudo,
+- VM101: `os2.blackserv.eu` — `192.168.1.100` — `debian` + passwordless sudo,
+- VM102: `franek.blackserv.eu` — `192.168.2.100` — `debian` + passwordless sudo.
 
-To jest ważny proof-of-concept dla Sentinel_BS: restart agenta nie usunął narzędzia MCP z aktywnego czatu.
+Klucz Sentinel_BS został usunięty z kont root na tych VM; model bootstrapu jest ujednolicony na `debian + sudo`.
+
+## Serwer-matka
+
+SentinelX działa na `blackserv.eu` i ma świadomie rozszerzony profil administracyjny na czas budowy Sentinel_BS. Zweryfikowano wcześniej, że restart agenta SentinelX reconnectuje w tej samej sesji ChatGPT bez utraty narzędzia — to jest wymagane zachowanie docelowego Sentinel_BS.
+
+## Co NIE jest jeszcze M0
+
+Brak produkcyjnego deployu Huba/agenta. Nie ma jeszcze enrollment, trwałych credentials, reconnect/backoff, heartbeat/grace status, dynamic capabilities/hot reload, persistent registry/SQLite, jobs, lokalnej polityki, audit, MCP endpointu, panelu ani pakietów systemd/deb.
+
+## Następny krok — M1 Dynamic Host Plane
+
+Kolejność CTO:
+
+1. osobny plan M1,
+2. single-use enrollment + per-host identity,
+3. persistent Agent WebSocket z reconnect/backoff,
+4. registry + heartbeat + `online/reconnecting/offline/disabled/revoked`,
+5. dynamic capabilities + config revision,
+6. SQLite WAL storage abstraction,
+7. test 2+ agentów oraz add/restart bez restartu Huba,
+8. commit/push + aktualizacja handoff.
+
+Bridge'y pozostają bez zmian; nie wyłączamy ich w M1.
 
 ## Automatyzacja /loop
 
-Istnieje aktywne przypomnienie `Sentinel_BS Loop` uruchamiane co godzinę. Ma wracać do projektu, gdy praca zostanie przerwana, i kontynuować autonomicznie z najnowszego handoff/checkpointu. Jeśli jedynym blockerem jest decyzja/zgoda użytkownika albo krytyczne ryzyko, ma się zatrzymać i zgłosić blocker.
-
-## Workflow CTO
-
-Domyślnie: `/cto /loop /minimal /handoff` oraz krytyczna ocena `/roast`.
-
-Przy implementacji:
-
-1. inspect,
-2. TDD / test,
-3. implementacja,
-4. retest,
-5. `git diff --check`,
-6. commit/push,
-7. kontrolowany deploy,
-8. health/verify,
-9. rollback przy regresji,
-10. aktualizacja HANDOFF.
-
-Nie wdrażać niecommitowanego kodu jako docelowego stanu produkcji.
-
-## Najbliższy krok
-
-Design został zapisany i commitnięty. Zgodnie z procesem architektonicznym przed rozpoczęciem implementacji wymagana jest recenzja/akceptacja zapisanego speca. Po akceptacji należy przygotować implementation plan, a następnie rozpocząć M0: repo skeleton + shared protocol/schema + minimalny Hub/Agent ping.
+Aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy. Domyślny tryb projektu: `/cto /loop /minimal /handoff` z krytyczną oceną `/roast`.
