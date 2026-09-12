@@ -174,7 +174,7 @@
 
 - [x] Step 1: docs opisują bundle/install/rollback i jawnie mówią, że rollout jeszcze nie wykonany.
 - [x] Step 2: finalny gate 3.12 + 3.13.
-- [ ] Step 3: milestone squash na aktualnym `origin/main` i fresh publish-tree gate.
+- [x] Step 3: milestone squash na aktualnym `origin/main` i fresh publish-tree gate.
 - [ ] Step 4: push feature + fast-forward main bez force.
 - [ ] Step 5: checkpoint continuity z następnym etapem rollout/auth.
 
