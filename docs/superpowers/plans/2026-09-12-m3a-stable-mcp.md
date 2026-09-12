@@ -123,7 +123,7 @@
 - [x] **Step 2:** fresh Python 3.12 + 3.13 suite.
 - [x] **Step 3:** compileall, diff-check, unfinished-marker scan, clean worktree.
 - [x] **Step 4:** commit `docs: record Sentinel_BS M3A stable MCP`.
-- [ ] **Step 5:** milestone squash na aktualnym `origin/main`, ponowny fresh gate na publish tree, push feature + fast-forward main.
+- [x] **Step 5:** milestone squash na aktualnym `origin/main`, ponowny fresh gate na publish tree, push feature + fast-forward main.
 
 ## Self-Review
 

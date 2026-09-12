@@ -15,7 +15,7 @@ M3A Stable MCP jest zaimplementowane lokalnie na branchu/worktree:
 - ostatni funkcjonalny commit przed finalnymi docs: `0785bb6`
 - finalny lokalny gate: Python 3.12.14 `77 passed`; Python 3.13.5 `77 passed`; compileall/diff/marker scan PASS
 
-Przed publikacją M3A pozostał już tylko publish-tree verification + push. Do tego czasu GitHub `main` nadal reprezentuje M2.
+Publish-tree verification przeszło na Pythonie 3.12.14 i 3.13.5: `77 passed` na obu. Publikacyjny commit M3A: `316c6b0f315eaa4f83e9fe553b67640b69ebcb46`. Po finalnym handoff commit ten branch jest gotowy do fast-forward GitHub `main`.
 
 ## Source of truth
 
