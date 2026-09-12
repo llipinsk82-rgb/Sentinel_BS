@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+
+from pydantic import ValidationError
+
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    JobAckPayload,
+    JobDispatchPayload,
+    JobResultPayload,
+    MessageType,
+)
+from sentinel_bs_shared.redaction import redact_text
+
+from .executor import ExecutionStatus, OperationExecutor, OperationRequest
+from .policy import LocalPolicy
+
+SendEnvelope = Callable[[Envelope], Awaitable[None]]
+
+
+class AgentJobRunner:
+    def __init__(
+        self,
+        executor: OperationExecutor,
+        *,
+        max_parallel: int,
+        cache_size: int,
+    ) -> None:
+        if max_parallel <= 0 or cache_size <= 0:
+            raise ValueError("max_parallel and cache_size must be positive")
+        self._executor = executor
+        self._semaphore = asyncio.Semaphore(max_parallel)
+        self._cache_size = cache_size
+        self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
+
+    def set_policy(self, policy: LocalPolicy) -> None:
+        self._executor = OperationExecutor(policy)
+
+    async def handle_dispatch(self, message: Envelope, send: SendEnvelope) -> None:
+        if message.message_type is not MessageType.JOB_DISPATCH:
+            raise ValueError("expected job_dispatch")
+        if not message.job_id:
+            raise ValueError("job_dispatch requires job_id")
+        try:
+            dispatch = JobDispatchPayload.model_validate(message.payload)
+        except ValidationError as exc:
+            raise ValueError("invalid job_dispatch payload") from exc
+
+        cached = self._cache.get(message.job_id)
+        if cached is not None:
+            self._cache.move_to_end(message.job_id)
+            await send(self._result_envelope(message, cached))
+            return
+
+        async with self._semaphore:
+            cached = self._cache.get(message.job_id)
+            if cached is not None:
+                self._cache.move_to_end(message.job_id)
+                await send(self._result_envelope(message, cached))
+                return
+
+            await send(
+                Envelope.new(
+                    MessageType.JOB_ACK,
+                    host_id=message.host_id,
+                    job_id=message.job_id,
+                    payload=JobAckPayload().model_dump(),
+                )
+            )
+            executor = self._executor
+            result = await executor.execute(
+                OperationRequest(
+                    operation=dispatch.operation,
+                    args=dispatch.args,
+                    timeout_seconds=dispatch.timeout_seconds,
+                )
+            )
+            payload = JobResultPayload(
+                status=self._protocol_status(result.status),
+                exit_code=result.exit_code,
+                stdout=redact_text(result.stdout),
+                stderr=redact_text(result.stderr),
+                truncated=result.truncated,
+                duration_ms=result.duration_ms,
+                error_code=result.error_code,
+            )
+            self._remember(message.job_id, payload)
+            await send(self._result_envelope(message, payload))
+
+    def _remember(self, job_id: str, payload: JobResultPayload) -> None:
+        self._cache[job_id] = payload
+        self._cache.move_to_end(job_id)
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+
+    @staticmethod
+    def _protocol_status(status: ExecutionStatus) -> str:
+        if status is ExecutionStatus.SUCCESS:
+            return "success"
+        if status is ExecutionStatus.TIMED_OUT:
+            return "timed_out"
+        return "failed"
+
+    @staticmethod
+    def _result_envelope(message: Envelope, payload: JobResultPayload) -> Envelope:
+        assert message.job_id is not None
+        return Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=message.host_id,
+            job_id=message.job_id,
+            payload=payload.model_dump(),
+        )

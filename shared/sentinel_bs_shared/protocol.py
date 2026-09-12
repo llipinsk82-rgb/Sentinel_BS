@@ -42,6 +42,26 @@ class CapabilitiesUpdatePayload(BaseModel):
     label: str | None = None
 
 
+class JobDispatchPayload(BaseModel):
+    operation: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    timeout_seconds: float = Field(gt=0)
+
+
+class JobAckPayload(BaseModel):
+    status: Literal["running"] = "running"
+
+
+class JobResultPayload(BaseModel):
+    status: Literal["success", "failed", "timed_out", "cancelled"]
+    exit_code: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    truncated: bool = False
+    duration_ms: int = Field(ge=0)
+    error_code: str | None = None
+
+
 class Envelope(BaseModel):
     protocol_version: Literal[1] = PROTOCOL_VERSION
     message_id: str

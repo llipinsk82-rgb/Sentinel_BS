@@ -16,6 +16,7 @@ from sentinel_bs_shared.protocol import (
     PROTOCOL_VERSION,
 )
 
+from .broker import JobBroker, JobProtocolError
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry
@@ -44,6 +45,7 @@ def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
     app.state.enrollment = EnrollmentService(storage)
     app.state.registry = HostRegistry(storage)
     app.state.sessions = AgentSessionRegistry()
+    app.state.jobs = JobBroker(storage, app.state.sessions)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -108,12 +110,12 @@ def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
 
                     connected_host_id = message.host_id
                     app.state.registry.mark_online(connected_host_id, hello)
-                    app.state.sessions.connect(connected_host_id, websocket)
                     await websocket.send_text(
                         Envelope.new(
                             MessageType.PONG, host_id=connected_host_id
                         ).model_dump_json()
                     )
+                    app.state.sessions.connect(connected_host_id, websocket)
                     continue
 
                 if message.host_id != connected_host_id:
@@ -138,11 +140,26 @@ def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
                     app.state.registry.heartbeat(connected_host_id)
                     continue
 
+                if message.message_type is MessageType.JOB_ACK:
+                    try:
+                        app.state.jobs.handle_ack(message)
+                    except JobProtocolError:
+                        await websocket.close(code=1008)
+                        return
+                    continue
+
+                if message.message_type is MessageType.JOB_RESULT:
+                    try:
+                        app.state.jobs.handle_result(message)
+                    except JobProtocolError:
+                        await websocket.close(code=1008)
+                        return
+                    continue
+
                 if message.message_type is MessageType.PING:
-                    await websocket.send_text(
-                        Envelope.new(
-                            MessageType.PONG, host_id=connected_host_id
-                        ).model_dump_json()
+                    await app.state.sessions.send(
+                        connected_host_id,
+                        Envelope.new(MessageType.PONG, host_id=connected_host_id),
                     )
                     continue
 

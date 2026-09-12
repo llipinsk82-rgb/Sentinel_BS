@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+
+class PolicyDenied(PermissionError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRule:
+    command: str
+    allowed_subcommands: frozenset[str] | None = None
+
+    def canonical(self) -> dict[str, object]:
+        return {
+            "command": self.command,
+            "allowed_subcommands": (
+                sorted(self.allowed_subcommands)
+                if self.allowed_subcommands is not None
+                else None
+            ),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FileRule:
+    path: Path
+    access: str
+
+    def canonical(self) -> dict[str, str]:
+        return {"path": str(self.path), "access": self.access}
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceRule:
+    name: str
+    unit: str
+    actions: frozenset[str]
+
+    def canonical(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "unit": self.unit,
+            "actions": sorted(self.actions),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyLimits:
+    max_timeout_seconds: int = 120
+    max_output_bytes: int = 65536
+    max_read_bytes: int = 262144
+    max_write_bytes: int = 262144
+    max_parallel_jobs: int = 2
+    job_cache_size: int = 128
+
+    def canonical(self) -> dict[str, int]:
+        return {
+            "max_timeout_seconds": self.max_timeout_seconds,
+            "max_output_bytes": self.max_output_bytes,
+            "max_read_bytes": self.max_read_bytes,
+            "max_write_bytes": self.max_write_bytes,
+            "max_parallel_jobs": self.max_parallel_jobs,
+            "job_cache_size": self.job_cache_size,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LocalPolicy:
+    capabilities: frozenset[str] = field(default_factory=frozenset)
+    command_rules: tuple[CommandRule, ...] = ()
+    file_rules: tuple[FileRule, ...] = ()
+    service_rules: tuple[ServiceRule, ...] = ()
+    limits: PolicyLimits = field(default_factory=PolicyLimits)
+
+    READ_ONLY_GIT_ACTIONS = frozenset({"status", "diff", "log", "rev-parse"})
+    MUTATING_GIT_ACTIONS = frozenset({"add", "commit"})
+
+    def canonical(self) -> dict[str, object]:
+        return {
+            "capabilities": sorted(self.capabilities),
+            "command_rules": [rule.canonical() for rule in self.command_rules],
+            "file_rules": [rule.canonical() for rule in self.file_rules],
+            "service_rules": [rule.canonical() for rule in self.service_rules],
+            "limits": self.limits.canonical(),
+        }
+
+    def require_capability(self, capability: str) -> None:
+        if capability not in self.capabilities:
+            raise PolicyDenied(f"capability not enabled: {capability}")
+
+    def authorize_exec(self, argv: Iterable[str]) -> None:
+        self.require_capability("exec")
+        values = list(argv)
+        if not values or not values[0].strip():
+            raise PolicyDenied("empty command")
+        command = Path(values[0]).name
+        for rule in self.command_rules:
+            if rule.command != command:
+                continue
+            if rule.allowed_subcommands is None:
+                return
+            if len(values) >= 2 and values[1] in rule.allowed_subcommands:
+                return
+            raise PolicyDenied("subcommand denied")
+        raise PolicyDenied("command denied")
+
+    def authorize_script(self, interpreter: str) -> None:
+        self.require_capability("script_run")
+        command = Path(interpreter).name
+        for rule in self.command_rules:
+            if rule.command == command and rule.allowed_subcommands is None:
+                return
+        raise PolicyDenied("interpreter denied")
+
+    def authorize_read(self, path: str | Path) -> Path:
+        self.require_capability("files")
+        return self._authorize_path(path, write=False)
+
+    def authorize_write(self, path: str | Path) -> Path:
+        self.require_capability("files")
+        return self._authorize_path(path, write=True)
+
+    def _authorize_path(self, path: str | Path, *, write: bool) -> Path:
+        candidate = self._resolve_candidate(path)
+        for rule in self.file_rules:
+            if write and rule.access != "rw":
+                continue
+            if self._inside(candidate, rule.path):
+                return candidate
+        raise PolicyDenied("write path denied" if write else "path denied")
+
+    def resolve_service(self, name: str, action: str) -> str:
+        self.require_capability("services")
+        for rule in self.service_rules:
+            if rule.name == name:
+                if action not in rule.actions:
+                    raise PolicyDenied("service action denied")
+                return rule.unit
+        raise PolicyDenied("service denied")
+
+    def authorize_git(self, repo_path: str | Path, action: str) -> Path:
+        self.require_capability("git")
+        if action in self.READ_ONLY_GIT_ACTIONS:
+            return self._authorize_path(repo_path, write=False)
+        if action in self.MUTATING_GIT_ACTIONS:
+            return self._authorize_path(repo_path, write=True)
+        raise PolicyDenied("git action denied")
+
+    @staticmethod
+    def _resolve_candidate(path: str | Path) -> Path:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            raise PolicyDenied("path must be absolute")
+        try:
+            return candidate.resolve(strict=False)
+        except OSError as exc:
+            raise PolicyDenied("path resolution failed") from exc
+
+    @staticmethod
+    def _inside(candidate: Path, root: Path) -> bool:
+        return candidate == root or root in candidate.parents

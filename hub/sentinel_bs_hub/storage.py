@@ -20,6 +20,9 @@ class SQLiteStorage:
         connection.execute("PRAGMA journal_mode=WAL")
         return connection
 
+    def connect(self) -> sqlite3.Connection:
+        return self._connect()
+
     def initialize(self) -> None:
         with self._connect() as connection:
             connection.execute(

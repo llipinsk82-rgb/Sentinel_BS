@@ -8,6 +8,14 @@ from typing import Any
 
 import yaml
 
+from .policy import (
+    CommandRule,
+    FileRule,
+    LocalPolicy,
+    PolicyLimits,
+    ServiceRule,
+)
+
 
 class ConfigError(ValueError):
     pass
@@ -19,9 +27,14 @@ class AgentConfigSnapshot:
     capabilities: list[str]
     capabilities_hash: str
     revision: int
+    policy: LocalPolicy
 
 
 class ConfigManager:
+    _ALLOWED_SERVICE_ACTIONS = frozenset(
+        {"status", "start", "stop", "restart", "reload", "is-active"}
+    )
+
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._snapshot: AgentConfigSnapshot | None = None
@@ -33,14 +46,18 @@ class ConfigManager:
     def load(self) -> AgentConfigSnapshot:
         try:
             raw = yaml.safe_load(self.path.read_text(encoding="utf-8"))
-            label, capabilities = self._validate(raw)
+            label, capabilities, policy = self._validate(raw)
         except ConfigError:
             raise
         except Exception as exc:
             raise ConfigError("invalid agent config") from exc
 
         canonical = json.dumps(
-            {"label": label, "capabilities": capabilities},
+            {
+                "label": label,
+                "capabilities": capabilities,
+                "policy": policy.canonical(),
+            },
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -58,12 +75,13 @@ class ConfigManager:
             capabilities=capabilities,
             capabilities_hash=capabilities_hash,
             revision=revision,
+            policy=policy,
         )
         self._snapshot = snapshot
         return snapshot
 
-    @staticmethod
-    def _validate(raw: Any) -> tuple[str | None, list[str]]:
+    @classmethod
+    def _validate(cls, raw: Any) -> tuple[str | None, list[str], LocalPolicy]:
         if raw is None:
             raw = {}
         if not isinstance(raw, dict):
@@ -89,4 +107,116 @@ class ConfigManager:
             if enabled:
                 capabilities.append(name.strip())
         capabilities.sort()
-        return label, capabilities
+
+        command_rules = cls._parse_command_rules(raw.get("allowed_commands", []))
+        file_rules = cls._parse_file_rules(raw.get("file_ops", {}))
+        service_rules = cls._parse_service_rules(raw.get("services", {}))
+        limits = cls._parse_limits(raw.get("limits", {}))
+        policy = LocalPolicy(
+            capabilities=frozenset(capabilities),
+            command_rules=tuple(command_rules),
+            file_rules=tuple(file_rules),
+            service_rules=tuple(service_rules),
+            limits=limits,
+        )
+        return label, capabilities, policy
+
+    @staticmethod
+    def _parse_command_rules(raw: Any) -> list[CommandRule]:
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ConfigError("allowed_commands must be a list")
+        rules: list[CommandRule] = []
+        seen: set[str] = set()
+        for item in raw:
+            if isinstance(item, str):
+                command = item.strip()
+                allowed = None
+            elif isinstance(item, dict):
+                command = item.get("command")
+                subcommands = item.get("allowed_subcommands")
+                if not isinstance(command, str) or not command.strip():
+                    raise ConfigError("command rule requires command")
+                if not isinstance(subcommands, list) or not subcommands:
+                    raise ConfigError("structured command rule requires allowed_subcommands")
+                if not all(isinstance(value, str) and value.strip() for value in subcommands):
+                    raise ConfigError("allowed_subcommands must contain non-empty strings")
+                allowed = frozenset(value.strip() for value in subcommands)
+                command = command.strip()
+            else:
+                raise ConfigError("invalid command rule")
+            if not command:
+                raise ConfigError("command must not be blank")
+            command = Path(command).name
+            if command in seen:
+                raise ConfigError("duplicate command rule")
+            seen.add(command)
+            rules.append(CommandRule(command=command, allowed_subcommands=allowed))
+        return rules
+
+    @staticmethod
+    def _parse_file_rules(raw: Any) -> list[FileRule]:
+        if raw is None:
+            return []
+        if not isinstance(raw, dict):
+            raise ConfigError("file_ops must be a mapping")
+        paths = raw.get("paths", [])
+        if not isinstance(paths, list):
+            raise ConfigError("file_ops.paths must be a list")
+        rules: list[FileRule] = []
+        for item in paths:
+            if not isinstance(item, dict):
+                raise ConfigError("file rule must be a mapping")
+            path = item.get("path")
+            access = item.get("access")
+            if not isinstance(path, str) or not Path(path).is_absolute():
+                raise ConfigError("file rule path must be absolute")
+            if access not in {"r", "rw"}:
+                raise ConfigError("file rule access must be r or rw")
+            rules.append(FileRule(path=Path(path).resolve(strict=False), access=access))
+        return rules
+
+    @classmethod
+    def _parse_service_rules(cls, raw: Any) -> list[ServiceRule]:
+        if raw is None:
+            return []
+        if not isinstance(raw, dict):
+            raise ConfigError("services must be a mapping")
+        rules: list[ServiceRule] = []
+        for name, value in raw.items():
+            if not isinstance(name, str) or not name.strip() or not isinstance(value, dict):
+                raise ConfigError("invalid service rule")
+            unit = value.get("unit")
+            actions = value.get("actions")
+            if not isinstance(unit, str) or not unit.strip():
+                raise ConfigError("service unit must be non-empty")
+            if not isinstance(actions, list) or not actions:
+                raise ConfigError("service actions must be a non-empty list")
+            normalized = frozenset(actions)
+            if not all(isinstance(action, str) for action in actions):
+                raise ConfigError("service actions must be strings")
+            if not normalized <= cls._ALLOWED_SERVICE_ACTIONS:
+                raise ConfigError("unsupported service action")
+            rules.append(
+                ServiceRule(name=name.strip(), unit=unit.strip(), actions=normalized)
+            )
+        return rules
+
+    @staticmethod
+    def _parse_limits(raw: Any) -> PolicyLimits:
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise ConfigError("limits must be a mapping")
+        defaults = PolicyLimits()
+        values: dict[str, int] = {}
+        for field_name in defaults.canonical():
+            value = raw.get(field_name, getattr(defaults, field_name))
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ConfigError(f"{field_name} must be a positive integer")
+            values[field_name] = value
+        unknown = set(raw) - set(values)
+        if unknown:
+            raise ConfigError("unknown policy limit")
+        return PolicyLimits(**values)

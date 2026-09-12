@@ -1,0 +1,76 @@
+from sentinel_bs_hub.audit import AuditEvent, AuditLog, redact_text, safe_args_summary
+from sentinel_bs_hub.storage import SQLiteStorage
+
+
+def _audit(tmp_path) -> AuditLog:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    return audit
+
+
+def test_audit_is_append_only_and_filterable(tmp_path) -> None:
+    audit = _audit(tmp_path)
+    event = AuditEvent(
+        timestamp="2026-09-12T22:00:00+00:00",
+        actor="operator:test",
+        host_id="host-1",
+        operation="edit",
+        args_summary={"path": "/safe/config", "mode": "write", "bytes": 3},
+        job_id="job-1",
+        result="success",
+        duration_ms=12,
+        correlation_id="corr-1",
+    )
+    audit.append(event)
+
+    assert audit.recent(host_id="host-1") == [event]
+    assert audit.recent(operation="edit") == [event]
+    assert not hasattr(audit, "update")
+    assert not hasattr(audit, "delete")
+
+
+def test_safe_args_summary_never_contains_script_or_edit_content() -> None:
+    secret = "password=UltraSecret123"
+    script = safe_args_summary(
+        "script_run", {"interpreter": "/usr/bin/python3", "content": secret}
+    )
+    edit = safe_args_summary(
+        "edit",
+        {"path": "/etc/demo.conf", "mode": "write", "content": secret, "old": "old-secret"},
+    )
+
+    assert secret not in str(script)
+    assert secret not in str(edit)
+    assert "old-secret" not in str(edit)
+    assert script["interpreter"] == "python3"
+    assert script["bytes"] == len(secret.encode())
+    assert edit["path"] == "/etc/demo.conf"
+    assert "sha256" in script and "sha256" in edit
+
+
+def test_exec_summary_hashes_full_argv_but_does_not_store_arguments() -> None:
+    summary = safe_args_summary("exec", {"argv": ["curl", "-H", "Authorization: Bearer secret"]})
+    assert summary["command"] == "curl"
+    assert summary["argc"] == 3
+    assert "secret" not in str(summary)
+    assert len(summary["sha256"]) == 64
+
+
+def test_redact_text_removes_common_secret_patterns_and_private_keys() -> None:
+    raw = """password=hunter2
+token: abc123
+api_key = XYZ
+Authorization: Bearer qwerty
+-----BEGIN OPENSSH PRIVATE KEY-----
+VERYSECRET
+-----END OPENSSH PRIVATE KEY-----
+normal=visible
+"""
+    redacted = redact_text(raw)
+
+    for secret in ["hunter2", "abc123", "XYZ", "qwerty", "VERYSECRET"]:
+        assert secret not in redacted
+    assert "normal=visible" in redacted
+    assert redact_text(redacted) == redacted

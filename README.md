@@ -1,26 +1,24 @@
 # Sentinel_BS
 
-Wewnętrzny BlackServ control plane: jeden stabilny Hub oraz lekkie agenty łączące się outbound. Dokument źródłowy architektury: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`.
+Wewnętrzny BlackServ control plane: jeden stabilny Hub i lekkie agenty łączące się outbound. Architektura source-of-truth: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`.
 
-## Stan: M1 Dynamic Host Plane
+## Stan: M2 Operations Control Plane
 
-M1 dostarcza:
+M0 zbudowało minimalny Hub/Agent, M1 dodało dynamiczny host plane, enrollment, identity, reconnect i hot reload. M2 dodaje bezpieczny rdzeń operacyjny:
 
-- SQLite WAL jako trwały registry hostów,
-- jednorazowe tokeny enrollment z TTL,
-- trwały `host_id` UUID i indywidualny credential per host,
-- wyłącznie hashe tokenów/credentiali w bazie Huba,
-- identity agenta zapisywaną atomowo z mode `0600`,
-- uwierzytelniony outbound WebSocket Agent → Hub,
-- heartbeat oraz statusy `online`, `reconnecting`, `offline`, `disabled`, `revoked`,
-- grace period po rozłączeniu,
-- reconnect z exponential backoff + jitter,
-- lokalny YAML config z rewizją semantyczną,
-- hot reload capabilities bez restartu Huba,
-- `GET /api/hosts` bez danych credentialowych,
-- realny test dwóch agentów, restartu jednego hosta i zmiany capabilities przy nieprzerwanym działaniu Huba.
+- lokalnie egzekwowaną politykę agenta,
+- `exec` bez `shell=True` — wyłącznie argv,
+- `script_run` tylko przez jawnie dozwolony interpreter,
+- scoped `read` i `edit` z ochroną przed `..`/symlink escape,
+- strukturalne `service` actions,
+- zamknięty subset Git: `status`, `diff`, `log`, `rev-parse`, `add`, `commit`,
+- timeout, kill process-group i bounded output,
+- trwałe jobs w SQLite WAL,
+- replay cache po `job_id`, więc duplicate dispatch nie wykonuje side-effectu drugi raz,
+- append-only audit i redakcję sekretów,
+- osobne profile przykładowe VPS i Proxmox.
 
-M1 nadal nie zawiera operacji `exec/read/edit/service/git`, systemu jobs/audit, publicznego MCP, panelu WWW ani produkcyjnego pakowania/systemd. To kolejne milestone'y.
+Publiczny MCP i panel WWW nadal nie są częścią M2. Mutujące joby nie mają publicznego HTTP endpointu; Hub udostępnia `JobBroker` jako wewnętrzny rdzeń pod późniejszy MCP/panel.
 
 ## Development
 
@@ -32,7 +30,7 @@ python3.12 -m venv .venv
 ./RUN_TESTS.sh
 ```
 
-### Uruchomienie lokalnego Huba
+### Lokalny Hub
 
 ```bash
 mkdir -p .dev
@@ -42,71 +40,81 @@ mkdir -p .dev
   --port 8780
 ```
 
-Health:
+Health i registry:
 
 ```bash
 curl -fsS http://127.0.0.1:8780/healthz
-```
-
-Registry hostów:
-
-```bash
 curl -fsS http://127.0.0.1:8780/api/hosts
 ```
 
-### Enrollment lokalnego agenta
-
-W drugim terminalu utwórz token jednorazowy:
+### Enrollment agenta
 
 ```bash
 TOKEN="$(.venv/bin/sentinel-bs-hub token create --db .dev/hub.db --ttl 600)"
-```
+cp config/examples/vps.yaml .dev/agent.yaml
 
-Utwórz przykładowy config:
-
-```bash
-cat > .dev/os1.yaml <<'YAML'
-agent:
-  label: os1
-features:
-  ping: true
-YAML
-```
-
-Pierwszy start agenta wykonuje enrollment i zapisuje identity:
-
-```bash
-SENTINEL_BS_IDENTITY_PATH=.dev/os1-identity.json \
-SENTINEL_BS_CONFIG_PATH=.dev/os1.yaml \
+SENTINEL_BS_IDENTITY_PATH=.dev/identity.json \
+SENTINEL_BS_CONFIG_PATH=.dev/agent.yaml \
 SENTINEL_BS_HUB_HTTP_URL=http://127.0.0.1:8780 \
 SENTINEL_BS_HUB_WS_URL=ws://127.0.0.1:8780/agent/ws \
 SENTINEL_BS_ENROLLMENT_TOKEN="$TOKEN" \
 .venv/bin/sentinel-bs-agent
 ```
 
-Przy kolejnych uruchomieniach token enrollment nie jest potrzebny, ponieważ agent korzysta z zapisanej identity.
+Po pierwszym enrollment agent korzysta z zapisanej identity `0600`; token nie jest już potrzebny.
 
-`.dev/` jest ignorowane przez Git. Nie commitujemy identity, tokenów, credentiali ani lokalnych baz danych.
+## Polityka lokalna
 
-## Hot reload configu
-
-Agent obserwuje config podczas aktywnej sesji. Zmiana semantyczna, np.:
+Przykładowy profil VPS: `config/examples/vps.yaml`.
 
 ```yaml
-agent:
-  label: os1-new
+allowed_commands:
+  - journalctl
+
+file_ops:
+  paths:
+    - path: /opt/blackserv-app
+      access: rw
+
+services:
+  app:
+    unit: blackserv-app.service
+    actions: [status, restart, is-active]
+
 features:
-  heartbeat: true
-  ping: true
+  exec: true
+  files: true
+  services: true
+  git: true
 ```
 
-zwiększa `config_revision` i wysyła `capabilities_update` do działającego Huba. Błędny YAML nie zastępuje ostatniego poprawnego snapshotu.
+Zmiana semantyczna configu zwiększa `config_revision`, atomowo podmienia policy dla nowych jobów i wysyła `capabilities_update`. Błędny YAML nie zastępuje ostatniego poprawnego snapshotu.
+
+### Profil Proxmox
+
+`config/examples/proxmox.yaml` jest celowo ostrzejszy. `pct`, `qm`, `pvesh`, `pvesm` są regułami strukturalnymi z listą dozwolonych subcommandów. Domyślny profil pozwala m.in. na inventory/status/start/reboot/get, ale nie pozwala na `pct destroy`, `qm destroy`, wipe storage ani kasowanie backupów.
+
+## Jobs i audit
+
+Hub jest właścicielem rekordu joba:
+
+`queued → dispatched → running → success | failed | timed_out | cancelled`
+
+Agent utrzymuje bounded cache ostatnich wyników. Replay tego samego `job_id` zwraca wynik z cache zamiast wykonywać operację ponownie.
+
+Audit przechowuje actor, host, operation, bezpieczne `args_summary`, job/correlation id, result i duration. Pełny script/edit content, credentials, private keys i typowe token/password values nie są zapisywane do auditu.
 
 ## Testy
 
 ```bash
 ./RUN_TESTS.sh
+python -m compileall -q agent hub shared
 git diff --check
 ```
 
-Kluczowy test M1 znajduje się w `tests/test_m1_multi_agent_integration.py` i uruchamia realny Uvicorn, realne HTTP enrollment oraz dwa równoległe WebSocket agenty.
+Kluczowe testy integracyjne:
+
+- `tests/test_m1_multi_agent_integration.py` — dynamiczne hosty/reconnect/hot reload bez restartu Huba,
+- `tests/test_m2_operations_integration.py` — realny Uvicorn + AgentRuntime + broker + exec/read/edit/git + policy denial + replay + audit.
+
+`.dev/`, identity, tokeny, credentials, lokalne DB i klucze prywatne nie trafiają do Git.

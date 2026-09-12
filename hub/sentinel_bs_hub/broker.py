@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Protocol
+
+from pydantic import ValidationError
+
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    JobAckPayload,
+    JobDispatchPayload,
+    JobResultPayload,
+    MessageType,
+)
+from sentinel_bs_shared.redaction import redact_text
+
+from .audit import AuditEvent, AuditLog, safe_args_summary
+from .jobs import FINAL_JOB_STATUSES, JobRecord, JobStatus, JobStore
+from .models import HostStatus
+from .storage import SQLiteStorage
+
+
+class SessionSender(Protocol):
+    def is_connected(self, host_id: str) -> bool: ...
+
+    async def send(self, host_id: str, message: Envelope) -> None: ...
+
+
+class JobDispatchError(RuntimeError):
+    pass
+
+
+class JobProtocolError(ValueError):
+    pass
+
+
+class JobBroker:
+    def __init__(self, storage: SQLiteStorage, sessions: SessionSender) -> None:
+        self.storage = storage
+        self.sessions = sessions
+        self.store = JobStore(storage)
+        self.store.initialize()
+        self.audit = AuditLog(storage)
+        self.audit.initialize()
+
+    async def submit(
+        self,
+        host_id: str,
+        operation: str,
+        args: dict,
+        *,
+        actor: str,
+        timeout_seconds: float,
+        correlation_id: str | None = None,
+    ) -> JobRecord:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise JobDispatchError("unknown host")
+        if host.status is not HostStatus.ONLINE or not self.sessions.is_connected(host_id):
+            raise JobDispatchError("host is not online")
+        if timeout_seconds <= 0:
+            raise JobDispatchError("timeout must be positive")
+
+        job = self.store.create(
+            host_id=host_id,
+            operation=operation,
+            args_summary=safe_args_summary(operation, args),
+            actor=actor,
+            timeout_seconds=timeout_seconds,
+            correlation_id=correlation_id,
+        )
+        dispatch = Envelope.new(
+            MessageType.JOB_DISPATCH,
+            host_id=host_id,
+            job_id=job.job_id,
+            payload=JobDispatchPayload(
+                operation=operation,
+                args=args,
+                timeout_seconds=timeout_seconds,
+            ).model_dump(),
+        )
+        try:
+            await self.sessions.send(host_id, dispatch)
+        except Exception as exc:
+            failed = self.store.transition(
+                job.job_id,
+                JobStatus.FAILED,
+                error_code="dispatch_failed",
+                duration_ms=0,
+            )
+            self._append_audit(failed)
+            raise JobDispatchError("job dispatch failed") from exc
+        return self.store.transition(job.job_id, JobStatus.DISPATCHED)
+
+    def handle_ack(self, message: Envelope) -> JobRecord:
+        job = self._job_for_message(message, MessageType.JOB_ACK)
+        try:
+            JobAckPayload.model_validate(message.payload)
+        except ValidationError as exc:
+            raise JobProtocolError("invalid job_ack") from exc
+        if job.status in FINAL_JOB_STATUSES or job.status is JobStatus.RUNNING:
+            return job
+        if job.status is not JobStatus.DISPATCHED:
+            raise JobProtocolError("job_ack in invalid state")
+        return self.store.transition(job.job_id, JobStatus.RUNNING)
+
+    def handle_result(self, message: Envelope) -> JobRecord:
+        job = self._job_for_message(message, MessageType.JOB_RESULT)
+        try:
+            payload = JobResultPayload.model_validate(message.payload)
+        except ValidationError as exc:
+            raise JobProtocolError("invalid job_result") from exc
+        if job.status in FINAL_JOB_STATUSES:
+            return job
+        if job.status not in {JobStatus.DISPATCHED, JobStatus.RUNNING}:
+            raise JobProtocolError("job_result in invalid state")
+
+        target = JobStatus(payload.status)
+        done = self.store.transition(
+            job.job_id,
+            target,
+            exit_code=payload.exit_code,
+            stdout=redact_text(payload.stdout),
+            stderr=redact_text(payload.stderr),
+            truncated=payload.truncated,
+            duration_ms=payload.duration_ms,
+            error_code=payload.error_code,
+        )
+        self._append_audit(done)
+        return done
+
+    def get(self, job_id: str) -> JobRecord | None:
+        return self.store.get(job_id)
+
+    def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]:
+        return self.store.list_recent(host_id=host_id, limit=limit)
+
+    def _job_for_message(self, message: Envelope, expected: MessageType) -> JobRecord:
+        if message.message_type is not expected or not message.job_id:
+            raise JobProtocolError(f"expected {expected.value} with job_id")
+        job = self.store.get(message.job_id)
+        if job is None:
+            raise JobProtocolError("unknown job_id")
+        if job.host_id != message.host_id:
+            raise JobProtocolError("job host mismatch")
+        return job
+
+    def _append_audit(self, job: JobRecord) -> None:
+        self.audit.append(
+            AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(),
+                actor=job.actor,
+                host_id=job.host_id,
+                operation=job.operation,
+                args_summary=job.args_summary,
+                job_id=job.job_id,
+                result=job.status.value,
+                duration_ms=job.duration_ms or 0,
+                correlation_id=job.correlation_id,
+            )
+        )

@@ -4,7 +4,7 @@ Aktualizacja: 2026-09-12
 
 ## Stan
 
-M0 pozostaje historycznym baseline. M1 Dynamic Host Plane jest zakończony, zweryfikowany i przygotowany do publikacji na GitHub `main`.
+M0 i M1 są stabilnymi baseline na GitHub `main`. M2 Operations Control Plane jest zaimplementowany lokalnie na `feature/m2-operations` i przechodzi finalny gate przed publikacją.
 
 Source of truth:
 
@@ -83,9 +83,49 @@ FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings związane
 - brak niedokończonych markerów w kodzie,
 - realny test dwóch agentów/reconnect/hot reload bez restartu Huba: PASS.
 
+
+## M2 rozpoczęte lokalnie
+
+- branch/worktree: `feature/m2-operations` / `.worktrees/m2-operations`,
+- baza: GitHub `main` `8e3d338961a1f304f2e5fad8c0728f7449495182`,
+- baseline: Python 3.12.14 `34 passed`,
+- plan: `docs/superpowers/plans/2026-09-12-m2-operations.md`,
+- push dopiero po pełnym zielonym M2.
+
+
+### Checkpoint M2-A — local operations foundation
+
+- `23cb7b8` local policy model + path/command/service guardrails,
+- `3b6bd62` bounded executor: exec/script/read/edit/service/git,
+- `2e24c5b` persistent job state + job protocol,
+- `db6c586` append-only audit + redaction,
+- pełny regression: `59 passed` na Python 3.12.14,
+- branch nadal lokalny; brak pushu przed końcem M2.
+
 ## Następny milestone — M2 Operations
 
 M2 ma dodać lokalną politykę wykonania i operacje infrastrukturalne: `exec`, `script_run`, `read`, `edit`, `service`, `git`, następnie model jobs, timeout/output limits, idempotency tam gdzie potrzebna oraz append-only audit/redaction. Proxmox dostaje osobny restrykcyjny profil. Destrukcyjne operacje nie będą zwykłą capability.
+
+
+## M2 wykonane lokalnie
+
+- policy model: command/file/service rules + hard limits,
+- `exec` bez shella, `script_run`, scoped `read/edit`, structured `service`, safe Git subset,
+- timeout + kill process-group + bounded output,
+- persistent job states/protocol,
+- AgentJobRunner: concurrency semaphore + bounded replay cache,
+- heartbeat/config maintenance działa równolegle z jobami,
+- Hub JobBroker: dispatch/ACK/result lifecycle,
+- append-only audit + args summary + secret/private-key redaction,
+- realny M2 integration: Uvicorn + AgentRuntime + SQLite + exec/read/edit/git + denial + replay exactly-once,
+- przykładowe profile `config/examples/vps.yaml` i restrykcyjny `config/examples/proxmox.yaml`,
+- Proxmox default policy jawnie nie dopuszcza `pct destroy` ani `qm destroy`.
+
+Lokalne kluczowe commity M2: `23cb7b8`, `3b6bd62`, `2e24c5b`, `db6c586`, `2a19e88`, `2fde6ad`, `a34a95c`.
+
+## Następny milestone — M3 Stable MCP + Packaging
+
+M3 ma wystawić stały host-agnostyczny MCP toolset nad istniejącym JobBrokerem, dodać `job_get`/audit read, przygotować systemd/deb/install workflow dla Huba i agentów oraz dopiero potem wykonać kontrolowany deploy do dedykowanego LXC i floty. Schemat MCP nie może zależeć od liczby hostów. Panel WWW/Cloudflare pozostaje kolejnym etapem po działającym MCP.
 
 ## Automatyzacja /loop
 

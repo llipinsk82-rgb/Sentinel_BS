@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .storage import SQLiteStorage
+
+
+from sentinel_bs_shared.redaction import redact_text
+
+
+def _sha256_json(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
+    if operation == "exec":
+        argv = args.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            return {"kind": "invalid_exec_args"}
+        return {
+            "command": Path(argv[0]).name,
+            "argc": len(argv),
+            "sha256": _sha256_json(argv),
+        }
+
+    if operation == "script_run":
+        interpreter = args.get("interpreter")
+        content = args.get("content")
+        if not isinstance(interpreter, str) or not isinstance(content, str):
+            return {"kind": "invalid_script_args"}
+        return {
+            "interpreter": Path(interpreter).name,
+            "bytes": len(content.encode("utf-8")),
+            "sha256": _sha256_text(content),
+        }
+
+    if operation == "edit":
+        path = args.get("path")
+        mode = args.get("mode")
+        content = args.get("content")
+        if not isinstance(path, str) or not isinstance(mode, str) or not isinstance(content, str):
+            return {"kind": "invalid_edit_args"}
+        return {
+            "path": path,
+            "mode": mode,
+            "bytes": len(content.encode("utf-8")),
+            "sha256": _sha256_text(content),
+        }
+
+    if operation == "read":
+        return {
+            "path": args.get("path") if isinstance(args.get("path"), str) else None,
+            "max_bytes": args.get("max_bytes") if isinstance(args.get("max_bytes"), int) else None,
+        }
+
+    if operation == "service":
+        return {
+            "service": args.get("service") if isinstance(args.get("service"), str) else None,
+            "action": args.get("action") if isinstance(args.get("action"), str) else None,
+        }
+
+    if operation == "git":
+        repo_path = args.get("repo_path")
+        action = args.get("action")
+        extras = {k: v for k, v in args.items() if k not in {"repo_path", "action"}}
+        return {
+            "repo_path": repo_path if isinstance(repo_path, str) else None,
+            "action": action if isinstance(action, str) else None,
+            "extra_keys": sorted(extras),
+            "extra_sha256": _sha256_json(extras) if extras else None,
+        }
+
+    return {"keys": sorted(str(key) for key in args)}
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvent:
+    timestamp: str
+    actor: str
+    host_id: str
+    operation: str
+    args_summary: dict[str, Any]
+    job_id: str
+    result: str
+    duration_ms: int
+    correlation_id: str
+
+
+class AuditLog:
+    def __init__(self, storage: SQLiteStorage) -> None:
+        self.storage = storage
+
+    def initialize(self) -> None:
+        with self.storage.connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    host_id TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    args_summary_json TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    duration_ms INTEGER NOT NULL,
+                    correlation_id TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_host_time ON audit_events(host_id, timestamp DESC)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_operation_time ON audit_events(operation, timestamp DESC)"
+            )
+
+    def append(self, event: AuditEvent) -> None:
+        if event.duration_ms < 0:
+            raise ValueError("duration_ms must be non-negative")
+        with self.storage.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO audit_events (
+                    timestamp, actor, host_id, operation, args_summary_json,
+                    job_id, result, duration_ms, correlation_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.timestamp,
+                    event.actor,
+                    event.host_id,
+                    event.operation,
+                    json.dumps(event.args_summary, sort_keys=True, separators=(",", ":")),
+                    event.job_id,
+                    event.result,
+                    event.duration_ms,
+                    event.correlation_id,
+                ),
+            )
+
+    def recent(
+        self,
+        *,
+        host_id: str | None = None,
+        operation: str | None = None,
+        limit: int = 100,
+    ) -> list[AuditEvent]:
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be 1..500")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if host_id is not None:
+            clauses.append("host_id = ?")
+            params.append(host_id)
+        if operation is not None:
+            clauses.append("operation = ?")
+            params.append(operation)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = (
+            "SELECT timestamp, actor, host_id, operation, args_summary_json, job_id, "
+            "result, duration_ms, correlation_id FROM audit_events"
+            f"{where} ORDER BY id DESC LIMIT ?"
+        )
+        params.append(limit)
+        with self.storage.connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [
+            AuditEvent(
+                timestamp=row["timestamp"],
+                actor=row["actor"],
+                host_id=row["host_id"],
+                operation=row["operation"],
+                args_summary=dict(json.loads(row["args_summary_json"])),
+                job_id=row["job_id"],
+                result=row["result"],
+                duration_ms=int(row["duration_ms"]),
+                correlation_id=row["correlation_id"],
+            )
+            for row in rows
+        ]

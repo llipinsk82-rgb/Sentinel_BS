@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+from uuid import uuid4
+
+from .storage import SQLiteStorage
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    CANCELLED = "cancelled"
+
+
+FINAL_JOB_STATUSES = frozenset(
+    {JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMED_OUT, JobStatus.CANCELLED}
+)
+
+
+class JobTransitionError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class JobRecord:
+    job_id: str
+    host_id: str
+    operation: str
+    args_summary: dict[str, Any]
+    status: JobStatus
+    created_at: datetime
+    updated_at: datetime
+    timeout_seconds: float
+    actor: str
+    correlation_id: str
+    exit_code: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    truncated: bool = False
+    duration_ms: int | None = None
+    error_code: str | None = None
+
+
+class JobStore:
+    _TRANSITIONS = {
+        JobStatus.QUEUED: frozenset(
+            {JobStatus.DISPATCHED, JobStatus.CANCELLED, JobStatus.TIMED_OUT}
+        ),
+        JobStatus.DISPATCHED: frozenset(
+            {
+                JobStatus.RUNNING,
+                JobStatus.SUCCESS,
+                JobStatus.FAILED,
+                JobStatus.TIMED_OUT,
+                JobStatus.CANCELLED,
+            }
+        ),
+        JobStatus.RUNNING: FINAL_JOB_STATUSES,
+        JobStatus.SUCCESS: frozenset(),
+        JobStatus.FAILED: frozenset(),
+        JobStatus.TIMED_OUT: frozenset(),
+        JobStatus.CANCELLED: frozenset(),
+    }
+
+    def __init__(self, storage: SQLiteStorage) -> None:
+        self.storage = storage
+
+    def initialize(self) -> None:
+        with self.storage.connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    host_id TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    args_summary_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    timeout_seconds REAL NOT NULL,
+                    actor TEXT NOT NULL,
+                    correlation_id TEXT NOT NULL,
+                    exit_code INTEGER,
+                    stdout TEXT NOT NULL DEFAULT '',
+                    stderr TEXT NOT NULL DEFAULT '',
+                    truncated INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER,
+                    error_code TEXT
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_host_created ON jobs(host_id, created_at DESC)"
+            )
+
+    def create(
+        self,
+        *,
+        host_id: str,
+        operation: str,
+        args_summary: dict[str, Any],
+        actor: str,
+        timeout_seconds: float,
+        correlation_id: str | None = None,
+        job_id: str | None = None,
+    ) -> JobRecord:
+        if not host_id.strip() or not operation.strip() or not actor.strip():
+            raise ValueError("host_id, operation and actor are required")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        now = datetime.now(UTC)
+        record = JobRecord(
+            job_id=job_id or str(uuid4()),
+            host_id=host_id,
+            operation=operation,
+            args_summary=args_summary,
+            status=JobStatus.QUEUED,
+            created_at=now,
+            updated_at=now,
+            timeout_seconds=float(timeout_seconds),
+            actor=actor,
+            correlation_id=correlation_id or str(uuid4()),
+        )
+        with self.storage.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO jobs (
+                    job_id, host_id, operation, args_summary_json, status,
+                    created_at, updated_at, timeout_seconds, actor, correlation_id,
+                    exit_code, stdout, stderr, truncated, duration_ms, error_code
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', 0, NULL, NULL)
+                """,
+                (
+                    record.job_id,
+                    record.host_id,
+                    record.operation,
+                    json.dumps(record.args_summary, sort_keys=True, separators=(",", ":")),
+                    record.status.value,
+                    record.created_at.isoformat(),
+                    record.updated_at.isoformat(),
+                    record.timeout_seconds,
+                    record.actor,
+                    record.correlation_id,
+                ),
+            )
+        return record
+
+    def get(self, job_id: str) -> JobRecord | None:
+        with self.storage.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]:
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be 1..500")
+        with self.storage.connect() as connection:
+            if host_id is None:
+                rows = connection.execute(
+                    "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM jobs WHERE host_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (host_id, limit),
+                ).fetchall()
+        return [self._row_to_record(row) for row in rows]
+
+    def transition(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
+        truncated: bool | None = None,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> JobRecord:
+        current = self.get(job_id)
+        if current is None:
+            raise KeyError(job_id)
+        if status is current.status:
+            return current
+        if status not in self._TRANSITIONS[current.status]:
+            raise JobTransitionError(f"illegal job transition {current.status} -> {status}")
+        if duration_ms is not None and duration_ms < 0:
+            raise ValueError("duration_ms must be non-negative")
+        now = datetime.now(UTC)
+        with self.storage.connect() as connection:
+            connection.execute(
+                """
+                UPDATE jobs SET
+                    status = ?, updated_at = ?, exit_code = ?, stdout = ?, stderr = ?,
+                    truncated = ?, duration_ms = ?, error_code = ?
+                WHERE job_id = ?
+                """,
+                (
+                    status.value,
+                    now.isoformat(),
+                    exit_code if exit_code is not None else current.exit_code,
+                    stdout if stdout is not None else current.stdout,
+                    stderr if stderr is not None else current.stderr,
+                    int(truncated if truncated is not None else current.truncated),
+                    duration_ms if duration_ms is not None else current.duration_ms,
+                    error_code if error_code is not None else current.error_code,
+                    job_id,
+                ),
+            )
+        updated = self.get(job_id)
+        assert updated is not None
+        return updated
+
+    @staticmethod
+    def _row_to_record(row) -> JobRecord:
+        return JobRecord(
+            job_id=row["job_id"],
+            host_id=row["host_id"],
+            operation=row["operation"],
+            args_summary=dict(json.loads(row["args_summary_json"])),
+            status=JobStatus(row["status"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            timeout_seconds=float(row["timeout_seconds"]),
+            actor=row["actor"],
+            correlation_id=row["correlation_id"],
+            exit_code=row["exit_code"],
+            stdout=row["stdout"],
+            stderr=row["stderr"],
+            truncated=bool(row["truncated"]),
+            duration_ms=row["duration_ms"],
+            error_code=row["error_code"],
+        )

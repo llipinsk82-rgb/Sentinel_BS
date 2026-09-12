@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import tempfile
+import time
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from .policy import LocalPolicy, PolicyDenied
+
+
+class ExecutionStatus(StrEnum):
+    SUCCESS = "success"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationRequest:
+    operation: str
+    args: dict[str, Any]
+    timeout_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    status: ExecutionStatus
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    truncated: bool
+    duration_ms: int
+    error_code: str | None = None
+
+
+class _OutputBudget:
+    def __init__(self, limit: int) -> None:
+        self.remaining = limit
+        self.truncated = False
+
+    def consume(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return b""
+        if self.remaining <= 0:
+            self.truncated = True
+            return b""
+        kept = chunk[: self.remaining]
+        self.remaining -= len(kept)
+        if len(kept) != len(chunk):
+            self.truncated = True
+        return kept
+
+
+class OperationExecutor:
+    def __init__(self, policy: LocalPolicy) -> None:
+        self.policy = policy
+
+    async def execute(self, request: OperationRequest) -> ExecutionResult:
+        started = time.monotonic()
+        try:
+            handler = {
+                "exec": self._exec,
+                "script_run": self._script_run,
+                "read": self._read,
+                "edit": self._edit,
+                "service": self._service,
+                "git": self._git,
+            }.get(request.operation)
+            if handler is None:
+                return self._failure_result("unsupported_operation", started)
+            return await handler(request, started)
+        except PolicyDenied as exc:
+            return self._failure_result("policy_denied", started, stderr=str(exc))
+        except (TypeError, ValueError, KeyError) as exc:
+            return self._failure_result("invalid_request", started, stderr=str(exc))
+        except OSError as exc:
+            return self._failure_result("os_error", started, stderr=str(exc))
+
+    def _effective_timeout(self, requested: float | None) -> float:
+        maximum = float(self.policy.limits.max_timeout_seconds)
+        if requested is None:
+            return maximum
+        if isinstance(requested, bool) or not isinstance(requested, (int, float)):
+            raise ValueError("timeout_seconds must be numeric")
+        if requested <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        return min(float(requested), maximum)
+
+    async def _exec(self, request: OperationRequest, started: float) -> ExecutionResult:
+        argv = request.args.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            raise ValueError("exec.argv must be a non-empty string list")
+        self.policy.authorize_exec(argv)
+        return await self._run_process(
+            argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
+        )
+
+    async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
+        interpreter = request.args.get("interpreter")
+        content = request.args.get("content")
+        if not isinstance(interpreter, str) or not interpreter:
+            raise ValueError("script interpreter is required")
+        if not isinstance(content, str):
+            raise ValueError("script content must be text")
+        encoded = content.encode("utf-8")
+        if len(encoded) > self.policy.limits.max_write_bytes:
+            return self._failure_result("input_too_large", started)
+        self.policy.authorize_script(interpreter)
+        return await self._run_process(
+            [interpreter],
+            timeout_seconds=self._effective_timeout(request.timeout_seconds),
+            stdin=encoded,
+        )
+
+    async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
+        path = request.args.get("path")
+        if not isinstance(path, str):
+            raise ValueError("read.path is required")
+        target = self.policy.authorize_read(path)
+        requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
+        if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
+            raise ValueError("max_bytes must be positive integer")
+        limit = min(requested, self.policy.limits.max_read_bytes)
+        with target.open("rb") as handle:
+            data = handle.read(limit + 1)
+        truncated = len(data) > limit
+        data = data[:limit]
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=data.decode("utf-8", errors="replace"),
+            stderr="",
+            truncated=truncated,
+            duration_ms=self._duration_ms(started),
+        )
+
+    async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
+        path = request.args.get("path")
+        mode = request.args.get("mode")
+        content = request.args.get("content")
+        if not isinstance(path, str) or mode not in {"write", "append", "replace"}:
+            raise ValueError("invalid edit path/mode")
+        if not isinstance(content, str):
+            raise ValueError("edit.content must be text")
+        if len(content.encode("utf-8")) > self.policy.limits.max_write_bytes:
+            return self._failure_result("input_too_large", started)
+        target = self.policy.authorize_write(path)
+        if not target.parent.exists():
+            raise ValueError("target parent does not exist")
+
+        if mode == "write":
+            self._atomic_write(target, content)
+        elif mode == "append":
+            with target.open("a", encoding="utf-8") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            old = request.args.get("old")
+            if not isinstance(old, str) or not old:
+                raise ValueError("replace.old must be non-empty text")
+            current = target.read_text(encoding="utf-8")
+            if old not in current:
+                return self._failure_result("replace_not_found", started)
+            updated = current.replace(old, content, 1)
+            if len(updated.encode("utf-8")) > self.policy.limits.max_write_bytes:
+                return self._failure_result("result_too_large", started)
+            self._atomic_write(target, updated)
+
+        return self._success_result(started_at=started)
+
+    async def _service(self, request: OperationRequest, started: float) -> ExecutionResult:
+        service = request.args.get("service")
+        action = request.args.get("action")
+        if not isinstance(service, str) or not isinstance(action, str):
+            raise ValueError("service and action are required")
+        unit = self.policy.resolve_service(service, action)
+        return await self._run_process(
+            ["systemctl", action, unit],
+            timeout_seconds=self._effective_timeout(request.timeout_seconds),
+        )
+
+    async def _git(self, request: OperationRequest, started: float) -> ExecutionResult:
+        repo_path = request.args.get("repo_path")
+        action = request.args.get("action")
+        if not isinstance(repo_path, str) or not isinstance(action, str):
+            raise ValueError("git repo_path/action are required")
+        repo = self.policy.authorize_git(repo_path, action)
+        base = ["git", "-C", str(repo)]
+
+        if action == "status":
+            argv = base + ["status", "--short"]
+        elif action == "diff":
+            argv = base + ["diff"]
+            if request.args.get("staged") is True:
+                argv.append("--cached")
+        elif action == "log":
+            limit = request.args.get("limit", 20)
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+                raise ValueError("git log limit must be 1..100")
+            argv = base + ["log", "--oneline", f"-{limit}"]
+        elif action == "rev-parse":
+            ref = request.args.get("ref", "HEAD")
+            if not isinstance(ref, str) or not ref or ref.startswith("-"):
+                raise ValueError("invalid git ref")
+            argv = base + ["rev-parse", ref]
+        elif action == "add":
+            paths = request.args.get("paths")
+            if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+                raise ValueError("git add paths required")
+            safe_paths = [self._safe_repo_relative(repo, value) for value in paths]
+            argv = base + ["add", "--", *safe_paths]
+        elif action == "commit":
+            message = request.args.get("message")
+            if not isinstance(message, str) or not message.strip() or len(message) > 2000:
+                raise ValueError("invalid commit message")
+            argv = base + ["commit", "-m", message]
+        else:
+            raise PolicyDenied("git action denied")
+
+        return await self._run_process(
+            argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
+        )
+
+    @staticmethod
+    def _safe_repo_relative(repo: Path, value: str) -> str:
+        item = Path(value)
+        if item.is_absolute() or value in {"", ".", ".."}:
+            raise ValueError("invalid git path")
+        resolved = (repo / item).resolve(strict=False)
+        if resolved != repo and repo not in resolved.parents:
+            raise ValueError("git path escapes repository")
+        return value
+
+    def _atomic_write(self, target: Path, content: str) -> None:
+        existing_mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+        fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        temp = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp, existing_mode)
+            os.replace(temp, target)
+        finally:
+            if temp.exists():
+                temp.unlink()
+
+    async def _run_process(
+        self,
+        argv: list[str],
+        *,
+        timeout_seconds: float,
+        stdin: bytes | None = None,
+    ) -> ExecutionResult:
+        started = time.monotonic()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        except FileNotFoundError as exc:
+            return self._failure_result("not_found", started, stderr=str(exc))
+        except PermissionError as exc:
+            return self._failure_result("permission_denied_os", started, stderr=str(exc))
+
+        budget = _OutputBudget(self.policy.limits.max_output_bytes)
+
+        async def drain(stream: asyncio.StreamReader | None) -> bytes:
+            if stream is None:
+                return b""
+            kept: list[bytes] = []
+            while True:
+                chunk = await stream.read(4096)
+                if not chunk:
+                    break
+                selected = budget.consume(chunk)
+                if selected:
+                    kept.append(selected)
+            return b"".join(kept)
+
+        async def communicate() -> tuple[int, bytes, bytes]:
+            if stdin is not None and process.stdin is not None:
+                process.stdin.write(stdin)
+                await process.stdin.drain()
+                process.stdin.close()
+            stdout_task = asyncio.create_task(drain(process.stdout))
+            stderr_task = asyncio.create_task(drain(process.stderr))
+            return_code = await process.wait()
+            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+            return return_code, stdout, stderr
+
+        try:
+            return_code, stdout, stderr = await asyncio.wait_for(
+                communicate(), timeout=timeout_seconds
+            )
+        except TimeoutError:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                process.kill()
+            await process.wait()
+            return ExecutionResult(
+                status=ExecutionStatus.TIMED_OUT,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                truncated=budget.truncated,
+                duration_ms=self._duration_ms(started),
+                error_code="timeout",
+            )
+
+        status = ExecutionStatus.SUCCESS if return_code == 0 else ExecutionStatus.FAILED
+        return ExecutionResult(
+            status=status,
+            exit_code=return_code,
+            stdout=stdout.decode("utf-8", errors="replace"),
+            stderr=stderr.decode("utf-8", errors="replace"),
+            truncated=budget.truncated,
+            duration_ms=self._duration_ms(started),
+            error_code=None if return_code == 0 else "exit_nonzero",
+        )
+
+    def _success_result(self, *, stdout: str = "", started_at: float) -> ExecutionResult:
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            truncated=False,
+            duration_ms=self._duration_ms(started_at),
+        )
+
+    def _failure_result(
+        self, error_code: str, started_at: float, *, stderr: str = ""
+    ) -> ExecutionResult:
+        return ExecutionResult(
+            status=ExecutionStatus.FAILED,
+            exit_code=None,
+            stdout="",
+            stderr=stderr,
+            truncated=False,
+            duration_ms=self._duration_ms(started_at),
+            error_code=error_code,
+        )
+
+    @staticmethod
+    def _duration_ms(started_at: float) -> int:
+        return max(0, int((time.monotonic() - started_at) * 1000))
