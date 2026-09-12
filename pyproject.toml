@@ -12,13 +12,14 @@ dependencies = [
   "uvicorn[standard]>=0.35,<1",
   "pydantic>=2,<3",
   "websockets>=13,<18",
+  "PyYAML>=6,<7",
+  "httpx>=0.28,<1",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8,<9",
   "pytest-asyncio>=1,<2",
-  "httpx>=0.28,<1",
 ]
 
 [project.scripts]

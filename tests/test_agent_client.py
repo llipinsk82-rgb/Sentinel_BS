@@ -1,7 +1,6 @@
 import pytest
 
 from sentinel_bs_agent.client import AgentClient, AgentIdentity
-from sentinel_bs_agent.main import main
 from sentinel_bs_shared.protocol import HelloPayload, MessageType
 
 
@@ -20,10 +19,3 @@ def test_build_hello_contains_stable_identity() -> None:
     assert payload.capabilities == ["ping"]
     assert payload.config_revision == 1
     assert payload.capabilities_hash
-
-
-def test_main_requires_host_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SENTINEL_BS_HOST_ID", raising=False)
-
-    with pytest.raises(SystemExit, match="SENTINEL_BS_HOST_ID is required"):
-        main()

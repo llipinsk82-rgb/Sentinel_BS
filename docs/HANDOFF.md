@@ -4,73 +4,78 @@ Aktualizacja: 2026-09-12
 
 ## Stan
 
-M0 Bootstrap jest zaimplementowany i zweryfikowany na gałęzi `feature/m0-bootstrap`.
+M0 jest stabilnym baseline. M1 Dynamic Host Plane jest zaimplementowany lokalnie na `feature/m1-host-plane` i przeszedł pełne testy funkcjonalne; przed publikacją do GitHub `main` wykonywany jest końcowy gate weryfikacyjny.
 
 Source of truth:
 
 - repo: `llipinsk82-rgb/Sentinel_BS`
 - design: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`
 - M0 plan: `docs/superpowers/plans/2026-09-12-m0-bootstrap.md`
-- M0 implementation code head przed aktualizacją tego handoffu: `d7be0dfb9db8e74ac52438e6a7a9ec7cf839e2de`
+- M1 plan: `docs/superpowers/plans/2026-09-12-m1-dynamic-host-plane.md`
+- aktywny lokalny branch: `feature/m1-host-plane`
 
-## M0 wykonane
+## Workflow CTO
 
-- monorepo Python dla `hub/`, `agent/`, `shared/`,
-- wymaganie runtime `Python >=3.12,<4`,
-- shared protocol v1 z typami hello/heartbeat/capabilities/jobs/error/ping/pong,
-- walidowany `Envelope` z UUID message id i UTC timestamp,
-- Hub FastAPI `GET /healthz`,
-- Hub WebSocket `/agent/ws`,
-- in-memory M0 registry sesji agentów,
-- walidacja hello + ping/pong + close `1008` dla invalid protocol,
-- outbound Agent client (`websockets.asyncio.client.connect`),
-- CLI Hub i Agent,
-- realny integration test Uvicorn ↔ WebSocket Agent,
-- samodzielny `RUN_TESTS.sh`,
-- `.gitignore` dla lokalnych artefaktów.
+Pracujemy lokalnie w izolowanym worktree. Lokalne commity są częste i małe; GitHub aktualizujemy po ważnym, kompletnie zielonym milestone. `HANDOFF.md` jest aktualizowany przy istotnych checkpointach i przed zmianą sesji. `main` na GitHub ma reprezentować ostatni stabilny milestone.
 
-## Weryfikacja
+Domyślny tryb: `/cto /loop /minimal /handoff`, z krytycznym review `/roast`.
 
-- Python 3.13.5 na matce: `12 passed`,
-- izolowany Python 3.12.14: `12 passed`,
-- `git diff --check`: clean,
-- real-network Hub ↔ Agent hello/pong: PASS.
+## M1 wykonane
 
-Znany nieblokujący warning: aktualne FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings dotyczące `httpx`/AnyIO. Nie wyciszono ich sztucznie; nie dotyczą ścieżki runtime Hub ↔ Agent.
+- SQLite WAL host registry,
+- `HostStatus`: online/reconnecting/offline/disabled/revoked,
+- single-use enrollment token z TTL,
+- trwały UUID `host_id`,
+- indywidualny credential per host; DB przechowuje tylko SHA-256 hash,
+- HTTP `POST /api/enroll`, generic 401 dla invalid/used/expired tokenu,
+- atomowa identity agenta `0600`, bez credentialu w `repr`,
+- WebSocket `/agent/ws` z `Authorization: Bearer`,
+- cross-host credential rejection,
+- hello aktualizuje hostname/version/capabilities/revision/last_seen,
+- heartbeat aktualizuje `last_seen`,
+- disconnect => `reconnecting`, po grace => `offline`,
+- startup Huba resetuje transient online/reconnecting do offline do czasu reconnectu,
+- `GET /api/hosts` wystawia tylko publiczne runtime metadata,
+- dynamic `capabilities_update` bez restartu Huba,
+- lokalny YAML config z semantycznym hash/revision,
+- invalid reload zachowuje ostatni poprawny snapshot,
+- AgentRuntime: identity reuse, enrollment tylko przy braku identity, persistent WS, heartbeat, reconnect exponential backoff + jitter,
+- realny hot reload configu podczas aktywnego połączenia,
+- CLI: `sentinel-bs-hub token create` oraz `sentinel-bs-hub serve`,
+- realny integration test 2 agentów: enrollment, równoległe online, capability change, restart jednego agenta, drugi pozostaje online, Hub nie restartuje się.
+
+## Bezpieczeństwo M1
+
+- plaintext enrollment token jest emitowany tylko przy utworzeniu i nie trafia do DB,
+- plaintext host credential wraca tylko podczas enrollment i lokalnie trafia do identity `0600`,
+- credential hash nie jest zwracany przez `/api/hosts`,
+- `.dev/`, `.venv*`, cache i egg-info są ignorowane przez Git,
+- bootstrap SSH key ani private key path/material nie są commitowane.
 
 ## Bootstrap SSH floty
 
-Dedykowany klucz bootstrap Sentinel_BS jest aktywny na koncie `debian`; private key i jego materiał NIE są w repo.
+Ujednolicony dostęp bootstrapowy:
 
-- VM100: `os1.blackserv.eu` — `192.168.0.100` — `debian` + passwordless sudo,
-- VM101: `os2.blackserv.eu` — `192.168.1.100` — `debian` + passwordless sudo,
-- VM102: `franek.blackserv.eu` — `192.168.2.100` — `debian` + passwordless sudo.
+- VM100 `os1.blackserv.eu` — `192.168.0.100` — użytkownik `debian` + passwordless sudo,
+- VM101 `os2.blackserv.eu` — `192.168.1.100` — użytkownik `debian` + passwordless sudo,
+- VM102 `franek.blackserv.eu` — `192.168.2.100` — użytkownik `debian` + passwordless sudo.
 
-Klucz Sentinel_BS został usunięty z kont root na tych VM; model bootstrapu jest ujednolicony na `debian + sudo`.
+Dedykowany klucz Sentinel_BS jest na kontach `debian`; wpisy Sentinel_BS z kont root zostały usunięte. Sekretów nie przechowujemy w repo.
 
-## Serwer-matka
+## Serwer-matka / narzędzia
 
-SentinelX działa na `blackserv.eu` i ma świadomie rozszerzony profil administracyjny na czas budowy Sentinel_BS. Zweryfikowano wcześniej, że restart agenta SentinelX reconnectuje w tej samej sesji ChatGPT bez utraty narzędzia — to jest wymagane zachowanie docelowego Sentinel_BS.
+SentinelX działa na `blackserv.eu` i służy jako bootstrap/administracja podczas budowy. Udowodniono wcześniej, że restart jego agenta reconnectuje w tej samej sesji ChatGPT bez utraty toola — to zachowanie jest wymaganiem docelowego Sentinel_BS.
 
-## Co NIE jest jeszcze M0
+Dostępne workflow: SentinelX + GitHub + Superpowers + Context7. Bridge'y pozostają równolegle i nie są wyłączane podczas M1/M2.
 
-Brak produkcyjnego deployu Huba/agenta. Nie ma jeszcze enrollment, trwałych credentials, reconnect/backoff, heartbeat/grace status, dynamic capabilities/hot reload, persistent registry/SQLite, jobs, lokalnej polityki, audit, MCP endpointu, panelu ani pakietów systemd/deb.
+## Znane nieblokujące rzeczy
 
-## Następny krok — M1 Dynamic Host Plane
+FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings związane z `httpx`/AnyIO. Realny Uvicorn/WebSocket runtime nie korzysta z tej deprecated ścieżki; warningów nie maskujemy.
 
-Kolejność CTO:
+## Następny milestone — M2 Operations
 
-1. osobny plan M1,
-2. single-use enrollment + per-host identity,
-3. persistent Agent WebSocket z reconnect/backoff,
-4. registry + heartbeat + `online/reconnecting/offline/disabled/revoked`,
-5. dynamic capabilities + config revision,
-6. SQLite WAL storage abstraction,
-7. test 2+ agentów oraz add/restart bez restartu Huba,
-8. commit/push + aktualizacja handoff.
-
-Bridge'y pozostają bez zmian; nie wyłączamy ich w M1.
+M2 ma dodać lokalną politykę wykonania i operacje infrastrukturalne: `exec`, `script_run`, `read`, `edit`, `service`, `git`, następnie model jobs, timeout/output limits, idempotency tam gdzie potrzebna oraz append-only audit/redaction. Proxmox dostaje osobny restrykcyjny profil. Destrukcyjne operacje nie będą zwykłą capability.
 
 ## Automatyzacja /loop
 
-Aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy. Domyślny tryb projektu: `/cto /loop /minimal /handoff` z krytyczną oceną `/roast`.
+Aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy i kontynuuje z aktualnego handoff/checkpointu. Zatrzymuje się tylko przy krytycznym ryzyku, braku wymaganej autoryzacji albo decyzji biznesowej użytkownika.

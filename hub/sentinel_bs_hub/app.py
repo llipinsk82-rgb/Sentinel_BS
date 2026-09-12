@@ -1,15 +1,48 @@
 from __future__ import annotations
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from pydantic import ValidationError
+import hmac
+import tempfile
+from pathlib import Path
 
-from sentinel_bs_shared.protocol import Envelope, HelloPayload, MessageType, PROTOCOL_VERSION
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ValidationError
 
+from sentinel_bs_shared.protocol import (
+    CapabilitiesUpdatePayload,
+    Envelope,
+    HeartbeatPayload,
+    HelloPayload,
+    MessageType,
+    PROTOCOL_VERSION,
+)
+
+from .enrollment import EnrollmentError, EnrollmentService, secret_hash
+from .registry import HostRegistry
 from .sessions import AgentSessionRegistry
+from .storage import SQLiteStorage
 
 
-def create_app() -> FastAPI:
+class EnrollmentRequest(BaseModel):
+    token: str
+    hostname: str
+    agent_version: str
+
+
+class EnrollmentResponse(BaseModel):
+    host_id: str
+    credential: str
+
+
+def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
     app = FastAPI(title="Sentinel_BS Hub", version="0.1.0")
+    if storage is None:
+        temp_dir = tempfile.TemporaryDirectory(prefix="sentinel-bs-hub-")
+        app.state.temp_storage_dir = temp_dir
+        storage = SQLiteStorage(Path(temp_dir.name) / "hub.db")
+    storage.initialize()
+    app.state.storage = storage
+    app.state.enrollment = EnrollmentService(storage)
+    app.state.registry = HostRegistry(storage)
     app.state.sessions = AgentSessionRegistry()
 
     @app.get("/healthz")
@@ -20,10 +53,30 @@ def create_app() -> FastAPI:
             "protocol_version": PROTOCOL_VERSION,
         }
 
+    @app.get("/api/hosts")
+    async def list_hosts() -> list[dict[str, object]]:
+        return app.state.registry.public_hosts()
+
+    @app.post("/api/enroll", response_model=EnrollmentResponse, status_code=201)
+    async def enroll(request: EnrollmentRequest) -> EnrollmentResponse:
+        try:
+            result = app.state.enrollment.enroll(
+                request.token, request.hostname, request.agent_version
+            )
+        except EnrollmentError as exc:
+            raise HTTPException(status_code=401, detail="invalid enrollment token") from exc
+        return EnrollmentResponse(host_id=result.host_id, credential=result.credential)
+
     @app.websocket("/agent/ws")
     async def agent_ws(websocket: WebSocket) -> None:
         await websocket.accept()
         connected_host_id: str | None = None
+        authorization = websocket.headers.get("authorization", "")
+        credential = (
+            authorization[len("Bearer ") :]
+            if authorization.startswith("Bearer ")
+            else None
+        )
         try:
             while True:
                 try:
@@ -37,14 +90,29 @@ def create_app() -> FastAPI:
                         await websocket.close(code=1008)
                         return
                     try:
-                        HelloPayload.model_validate(message.payload)
+                        hello = HelloPayload.model_validate(message.payload)
                     except ValidationError:
                         await websocket.close(code=1008)
                         return
+
+                    host = app.state.storage.get_host(message.host_id)
+                    if (
+                        credential is None
+                        or host is None
+                        or not hmac.compare_digest(
+                            secret_hash(credential), host.credential_hash
+                        )
+                    ):
+                        await websocket.close(code=1008)
+                        return
+
                     connected_host_id = message.host_id
+                    app.state.registry.mark_online(connected_host_id, hello)
                     app.state.sessions.connect(connected_host_id, websocket)
                     await websocket.send_text(
-                        Envelope.new(MessageType.PONG, host_id=connected_host_id).model_dump_json()
+                        Envelope.new(
+                            MessageType.PONG, host_id=connected_host_id
+                        ).model_dump_json()
                     )
                     continue
 
@@ -52,9 +120,29 @@ def create_app() -> FastAPI:
                     await websocket.close(code=1008)
                     return
 
+                if message.message_type is MessageType.CAPABILITIES_UPDATE:
+                    try:
+                        update = CapabilitiesUpdatePayload.model_validate(message.payload)
+                    except ValidationError:
+                        await websocket.close(code=1008)
+                        return
+                    app.state.registry.update_capabilities(connected_host_id, update)
+                    continue
+
+                if message.message_type is MessageType.HEARTBEAT:
+                    try:
+                        HeartbeatPayload.model_validate(message.payload)
+                    except ValidationError:
+                        await websocket.close(code=1008)
+                        return
+                    app.state.registry.heartbeat(connected_host_id)
+                    continue
+
                 if message.message_type is MessageType.PING:
                     await websocket.send_text(
-                        Envelope.new(MessageType.PONG, host_id=connected_host_id).model_dump_json()
+                        Envelope.new(
+                            MessageType.PONG, host_id=connected_host_id
+                        ).model_dump_json()
                     )
                     continue
 
@@ -65,5 +153,6 @@ def create_app() -> FastAPI:
         finally:
             if connected_host_id is not None:
                 app.state.sessions.disconnect(connected_host_id)
+                app.state.registry.mark_reconnecting(connected_host_id)
 
     return app

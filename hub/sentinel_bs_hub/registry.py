@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+from sentinel_bs_shared.protocol import CapabilitiesUpdatePayload, HelloPayload
+
+from .models import HostRecord, HostStatus
+from .storage import SQLiteStorage
+
+
+class HostRegistry:
+    def __init__(
+        self,
+        storage: SQLiteStorage,
+        reconnect_grace_seconds: int = 10,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.storage = storage
+        self.reconnect_grace_seconds = reconnect_grace_seconds
+        self._now = now_fn or (lambda: datetime.now(UTC))
+        self._reconnect_deadlines: dict[str, datetime] = {}
+        self._reset_transient_statuses()
+
+    def _reset_transient_statuses(self) -> None:
+        for host in self.storage.list_hosts():
+            if host.status in {HostStatus.ONLINE, HostStatus.RECONNECTING}:
+                self.storage.set_host_status(host.host_id, HostStatus.OFFLINE)
+
+    def mark_online(self, host_id: str, hello: HelloPayload) -> None:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise KeyError(host_id)
+        now = self._now()
+        self.storage.update_host_runtime(
+            host_id,
+            hostname=hello.hostname,
+            label=host.label,
+            agent_version=hello.agent_version,
+            last_seen_at=now,
+            capabilities=hello.capabilities,
+            capabilities_hash=hello.capabilities_hash,
+            config_revision=hello.config_revision,
+        )
+        self.storage.set_host_status(host_id, HostStatus.ONLINE)
+        self._reconnect_deadlines.pop(host_id, None)
+
+    def heartbeat(self, host_id: str) -> None:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise KeyError(host_id)
+        self.storage.touch_host(host_id, self._now())
+
+    def update_capabilities(
+        self, host_id: str, update: CapabilitiesUpdatePayload
+    ) -> None:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise KeyError(host_id)
+        self.storage.update_host_capabilities(
+            host_id,
+            label=update.label,
+            capabilities=update.capabilities,
+            capabilities_hash=update.capabilities_hash,
+            config_revision=update.config_revision,
+            last_seen_at=self._now(),
+        )
+
+    def mark_reconnecting(self, host_id: str) -> None:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            return
+        self.storage.set_host_status(host_id, HostStatus.RECONNECTING)
+        self._reconnect_deadlines[host_id] = self._now() + timedelta(
+            seconds=self.reconnect_grace_seconds
+        )
+
+    def expire_reconnecting(self) -> None:
+        now = self._now()
+        for host_id, deadline in list(self._reconnect_deadlines.items()):
+            if now < deadline:
+                continue
+            host = self.storage.get_host(host_id)
+            if host is not None and host.status is HostStatus.RECONNECTING:
+                self.storage.set_host_status(host_id, HostStatus.OFFLINE)
+            self._reconnect_deadlines.pop(host_id, None)
+
+    def public_hosts(self) -> list[dict[str, object]]:
+        self.expire_reconnecting()
+        return [self._public_host(host) for host in self.storage.list_hosts()]
+
+    @staticmethod
+    def _public_host(host: HostRecord) -> dict[str, object]:
+        return {
+            "host_id": host.host_id,
+            "hostname": host.hostname,
+            "label": host.label,
+            "agent_version": host.agent_version,
+            "status": host.status.value,
+            "last_seen_at": host.last_seen_at,
+            "capabilities": host.capabilities,
+            "capabilities_hash": host.capabilities_hash,
+            "config_revision": host.config_revision,
+        }

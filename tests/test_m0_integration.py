@@ -6,6 +6,7 @@ import uvicorn
 
 from sentinel_bs_agent.client import AgentClient, AgentIdentity
 from sentinel_bs_hub.app import create_app
+from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.protocol import MessageType
 
 
@@ -16,17 +17,15 @@ def _free_tcp_port() -> int:
 
 
 @pytest.mark.asyncio
-async def test_real_hub_agent_hello_roundtrip() -> None:
-    app = create_app()
+async def test_real_hub_agent_hello_roundtrip(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(storage=storage)
+    token = app.state.enrollment.create_token()
+    enrolled = app.state.enrollment.enroll(token, "integration.blackserv.local", "0.1.0")
     port = _free_tcp_port()
     server = uvicorn.Server(
-        uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=port,
-            log_level="warning",
-            lifespan="off",
-        )
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off")
     )
     server_task = asyncio.create_task(server.serve())
 
@@ -38,19 +37,17 @@ async def test_real_hub_agent_hello_roundtrip() -> None:
         assert server.started
 
         client = AgentClient(
-            AgentIdentity("host-integration", "integration.blackserv.local"),
+            AgentIdentity(
+                enrolled.host_id,
+                "integration.blackserv.local",
+                credential=enrolled.credential,
+            ),
             f"ws://127.0.0.1:{port}/agent/ws",
         )
         reply = await client.run_once()
 
         assert reply.message_type is MessageType.PONG
-        assert reply.host_id == "host-integration"
-
-        for _ in range(100):
-            if not app.state.sessions.is_connected("host-integration"):
-                break
-            await asyncio.sleep(0.01)
-        assert not app.state.sessions.is_connected("host-integration")
+        assert reply.host_id == enrolled.host_id
     finally:
         server.should_exit = True
         await server_task

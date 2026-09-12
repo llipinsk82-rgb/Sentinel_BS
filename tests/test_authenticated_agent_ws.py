@@ -1,0 +1,81 @@
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from sentinel_bs_hub.app import create_app
+from sentinel_bs_hub.models import HostStatus
+from sentinel_bs_hub.storage import SQLiteStorage
+from sentinel_bs_shared.protocol import Envelope, HelloPayload, MessageType
+
+
+def _hello(host_id: str, hostname: str = "os1-live.blackserv.eu") -> Envelope:
+    return Envelope.new(
+        MessageType.HELLO,
+        host_id=host_id,
+        payload=HelloPayload(
+            hostname=hostname,
+            agent_version="0.1.1",
+            capabilities=["ping", "heartbeat"],
+            capabilities_hash="caps-new",
+            config_revision=2,
+        ).model_dump(),
+    )
+
+
+def _app_and_two_hosts(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(storage=storage)
+    token_a = app.state.enrollment.create_token()
+    token_b = app.state.enrollment.create_token()
+    host_a = app.state.enrollment.enroll(token_a, "old-a", "0.1.0")
+    host_b = app.state.enrollment.enroll(token_b, "old-b", "0.1.0")
+    return app, storage, host_a, host_b
+
+
+def _expect_policy_close(client: TestClient, *, headers=None, message: Envelope) -> int:
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/agent/ws", headers=headers or {}) as ws:
+            ws.send_text(message.model_dump_json())
+            ws.receive_text()
+    return exc_info.value.code
+
+
+def test_valid_credential_updates_runtime_and_disconnect_marks_reconnecting(tmp_path) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(_hello(host_a.host_id).model_dump_json())
+            reply = Envelope.model_validate_json(ws.receive_text())
+            assert reply.message_type is MessageType.PONG
+            online = storage.get_host(host_a.host_id)
+            assert online is not None
+            assert online.status is HostStatus.ONLINE
+            assert online.hostname == "os1-live.blackserv.eu"
+            assert online.agent_version == "0.1.1"
+            assert online.capabilities == ["ping", "heartbeat"]
+            assert online.capabilities_hash == "caps-new"
+            assert online.config_revision == 2
+            assert online.last_seen_at is not None
+
+    reconnecting = storage.get_host(host_a.host_id)
+    assert reconnecting is not None
+    assert reconnecting.status is HostStatus.RECONNECTING
+
+
+def test_missing_wrong_and_cross_host_credentials_are_rejected(tmp_path) -> None:
+    app, _, host_a, host_b = _app_and_two_hosts(tmp_path)
+    with TestClient(app) as client:
+        assert _expect_policy_close(client, message=_hello(host_a.host_id)) == 1008
+        assert _expect_policy_close(
+            client,
+            headers={"Authorization": "Bearer wrong"},
+            message=_hello(host_a.host_id),
+        ) == 1008
+        assert _expect_policy_close(
+            client,
+            headers={"Authorization": f"Bearer {host_a.credential}"},
+            message=_hello(host_b.host_id),
+        ) == 1008

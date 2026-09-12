@@ -35,6 +35,13 @@ class HeartbeatPayload(BaseModel):
     status: str
 
 
+class CapabilitiesUpdatePayload(BaseModel):
+    capabilities: list[str]
+    capabilities_hash: str
+    config_revision: int = Field(ge=1)
+    label: str | None = None
+
+
 class Envelope(BaseModel):
     protocol_version: Literal[1] = PROTOCOL_VERSION
     message_id: str
