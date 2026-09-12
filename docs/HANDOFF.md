@@ -4,7 +4,7 @@ Aktualizacja: 2026-09-12
 
 ## Stan
 
-M0 jest stabilnym baseline. M1 Dynamic Host Plane jest zaimplementowany lokalnie na `feature/m1-host-plane` i przeszedł pełne testy funkcjonalne; przed publikacją do GitHub `main` wykonywany jest końcowy gate weryfikacyjny.
+M0 pozostaje historycznym baseline. M1 Dynamic Host Plane jest zakończony, zweryfikowany i przygotowany do publikacji na GitHub `main`.
 
 Source of truth:
 
@@ -13,6 +13,8 @@ Source of truth:
 - M0 plan: `docs/superpowers/plans/2026-09-12-m0-bootstrap.md`
 - M1 plan: `docs/superpowers/plans/2026-09-12-m1-dynamic-host-plane.md`
 - aktywny lokalny branch: `feature/m1-host-plane`
+- publikacyjny commit M1: `3c4b021f923d78d99a7a2e443cb853cc0edd7c9f`
+- finalny `main` po publikacji zawiera M1 + ten handoff.
 
 ## Workflow CTO
 
@@ -71,6 +73,15 @@ Dostępne workflow: SentinelX + GitHub + Superpowers + Context7. Bridge'y pozost
 ## Znane nieblokujące rzeczy
 
 FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings związane z `httpx`/AnyIO. Realny Uvicorn/WebSocket runtime nie korzysta z tej deprecated ścieżki; warningów nie maskujemy.
+
+## Weryfikacja końcowa M1
+
+- Python 3.12.14: `34 passed`,
+- Python 3.13.5: `34 passed`,
+- `compileall`: PASS na obu runtime,
+- `git diff --check`: clean,
+- brak niedokończonych markerów w kodzie,
+- realny test dwóch agentów/reconnect/hot reload bez restartu Huba: PASS.
 
 ## Następny milestone — M2 Operations
 
