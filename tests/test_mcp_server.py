@@ -1,0 +1,83 @@
+import pytest
+
+from sentinel_bs_hub.mcp_server import build_mcp_server
+
+EXPECTED_TOOLS = {
+    "hosts_list",
+    "host_capabilities",
+    "host_exec",
+    "host_script_run",
+    "host_read",
+    "host_edit",
+    "host_service",
+    "host_git",
+    "job_get",
+    "audit_recent",
+}
+
+
+class DummyService:
+    def hosts_list(self):
+        return []
+
+    def host_capabilities(self, host_id):
+        return {"host_id": host_id}
+
+    async def host_exec(self, host_id, argv, timeout_seconds=30):
+        return {"job_id": "job-exec"}
+
+    async def host_script_run(self, host_id, interpreter, content, timeout_seconds=30):
+        return {"job_id": "job-script"}
+
+    async def host_read(self, host_id, path, max_bytes=None, timeout_seconds=30):
+        return {"job_id": "job-read"}
+
+    async def host_edit(self, host_id, path, operation, content, old=None, timeout_seconds=30):
+        return {"job_id": "job-edit"}
+
+    async def host_service(self, host_id, service, action, timeout_seconds=30):
+        return {"job_id": "job-service"}
+
+    async def host_git(
+        self,
+        host_id,
+        operation,
+        path,
+        paths=None,
+        message=None,
+        staged=False,
+        limit=20,
+        ref="HEAD",
+        timeout_seconds=30,
+    ):
+        return {"job_id": "job-git"}
+
+    def job_get(self, job_id):
+        return {"found": False, "job_id": job_id}
+
+    def audit_recent(self, host_id=None, operation=None, limit=50):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
+    server = build_mcp_server(DummyService())
+    tools = await server.list_tools()
+
+    names = {tool.name for tool in tools}
+    assert names == EXPECTED_TOOLS
+    assert not any("os1" in name or "franek" in name for name in names)
+
+
+@pytest.mark.asyncio
+async def test_registered_tools_delegate_to_service() -> None:
+    server = build_mcp_server(DummyService())
+
+    result = await server.call_tool(
+        "host_exec",
+        {"host_id": "host-1", "argv": ["echo", "ok"], "timeout_seconds": 5},
+    )
+
+    content, structured = result
+    assert content
+    assert structured == {"job_id": "job-exec"}

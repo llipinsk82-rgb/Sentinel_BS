@@ -2,145 +2,97 @@
 
 Aktualizacja: 2026-09-12
 
-## Stan
+## Stan bieżący
 
-M0 i M1 są historycznymi baseline. M2 Operations Control Plane jest zakończony, zweryfikowany i przygotowany do publikacji na GitHub `main`.
+GitHub `main` zawiera stabilne M2 Operations Control Plane na `05b64ecc77f7080f3a83fd62246cfecef661ed4b`.
 
-Source of truth:
+M3A Stable MCP jest zaimplementowane lokalnie na branchu/worktree:
+
+- branch: `feature/m3a-mcp`
+- worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m3a-mcp`
+- baza: GitHub `main` `05b64ecc77f7080f3a83fd62246cfecef661ed4b`
+- plan: `docs/superpowers/plans/2026-09-12-m3a-stable-mcp.md`
+- ostatni funkcjonalny commit przed finalnymi docs: `0785bb6`
+- finalny lokalny gate: Python 3.12.14 `77 passed`; Python 3.13.5 `77 passed`; compileall/diff/marker scan PASS
+
+Przed publikacją M3A pozostał już tylko publish-tree verification + push. Do tego czasu GitHub `main` nadal reprezentuje M2.
+
+## Source of truth
 
 - repo: `llipinsk82-rgb/Sentinel_BS`
 - design: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`
 - M0 plan: `docs/superpowers/plans/2026-09-12-m0-bootstrap.md`
 - M1 plan: `docs/superpowers/plans/2026-09-12-m1-dynamic-host-plane.md`
-- aktywny lokalny branch: `feature/m1-host-plane`
-- publikacyjny commit M1: `3c4b021f923d78d99a7a2e443cb853cc0edd7c9f`
-- finalny `main` po publikacji zawiera M1 + ten handoff.
+- M2 plan: `docs/superpowers/plans/2026-09-12-m2-operations.md`
+- M3A plan: `docs/superpowers/plans/2026-09-12-m3a-stable-mcp.md`
 
 ## Workflow CTO
 
-Pracujemy lokalnie w izolowanym worktree. Lokalne commity są częste i małe; GitHub aktualizujemy po ważnym, kompletnie zielonym milestone. `HANDOFF.md` jest aktualizowany przy istotnych checkpointach i przed zmianą sesji. `main` na GitHub ma reprezentować ostatni stabilny milestone.
+Domyślnie `/cto /loop /minimal /handoff`. Praca odbywa się w izolowanym worktree. Lokalne commity są częste, GitHub dostaje milestone squash dopiero po pełnym zielonym gate. `main` zawsze oznacza ostatni stabilny milestone. Stop tylko przy krytycznym ryzyku, braku autoryzacji lub decyzji biznesowej.
 
-Domyślny tryb: `/cto /loop /minimal /handoff`, z krytycznym review `/roast`.
+## M0–M2 skrót
 
-## M1 wykonane
+M0: versioned Hub/Agent protocol i realny WebSocket handshake.
 
-- SQLite WAL host registry,
-- `HostStatus`: online/reconnecting/offline/disabled/revoked,
-- single-use enrollment token z TTL,
-- trwały UUID `host_id`,
-- indywidualny credential per host; DB przechowuje tylko SHA-256 hash,
-- HTTP `POST /api/enroll`, generic 401 dla invalid/used/expired tokenu,
-- atomowa identity agenta `0600`, bez credentialu w `repr`,
-- WebSocket `/agent/ws` z `Authorization: Bearer`,
-- cross-host credential rejection,
-- hello aktualizuje hostname/version/capabilities/revision/last_seen,
-- heartbeat aktualizuje `last_seen`,
-- disconnect => `reconnecting`, po grace => `offline`,
-- startup Huba resetuje transient online/reconnecting do offline do czasu reconnectu,
-- `GET /api/hosts` wystawia tylko publiczne runtime metadata,
-- dynamic `capabilities_update` bez restartu Huba,
-- lokalny YAML config z semantycznym hash/revision,
-- invalid reload zachowuje ostatni poprawny snapshot,
-- AgentRuntime: identity reuse, enrollment tylko przy braku identity, persistent WS, heartbeat, reconnect exponential backoff + jitter,
-- realny hot reload configu podczas aktywnego połączenia,
-- CLI: `sentinel-bs-hub token create` oraz `sentinel-bs-hub serve`,
-- realny integration test 2 agentów: enrollment, równoległe online, capability change, restart jednego agenta, drugi pozostaje online, Hub nie restartuje się.
+M1: SQLite WAL host registry, single-use enrollment, per-host credential, identity `0600`, heartbeat/reconnect/grace, dynamic capabilities/hot reload oraz multi-agent test bez restartu Huba.
 
-## Bezpieczeństwo M1
+M2: lokalna policy, `exec/script_run/read/edit/service/git`, timeout/output limits, persistent jobs, ACK/result lifecycle, concurrency, replay protection, append-only audit/redaction oraz restrykcyjny profil Proxmox. Final M2 gate: `69 passed` na Pythonie 3.12.14 i 3.13.5.
 
-- plaintext enrollment token jest emitowany tylko przy utworzeniu i nie trafia do DB,
-- plaintext host credential wraca tylko podczas enrollment i lokalnie trafia do identity `0600`,
-- credential hash nie jest zwracany przez `/api/hosts`,
-- `.dev/`, `.venv*`, cache i egg-info są ignorowane przez Git,
-- bootstrap SSH key ani private key path/material nie są commitowane.
+## M3A wykonane lokalnie
+
+- oficjalny Python MCP SDK pin: `mcp>=1.12.4,<2`; środowisko testowe używa `1.30.0`,
+- `MCPToolService` oddziela domenę od SDK,
+- dokładnie 10 stałych, host-agnostycznych tools: `hosts_list`, `host_capabilities`, `host_exec`, `host_script_run`, `host_read`, `host_edit`, `host_service`, `host_git`, `job_get`, `audit_recent`,
+- mutacje idą wyłącznie przez istniejący `JobBroker`; brak alternatywnego bypassu policy,
+- `host_exec` przyjmuje argv, nie shell string,
+- FastMCP działa w stateless/json-response mode,
+- Streamable HTTP działa dokładnie na `/mcp` bez `/mcp/mcp` i bez 307 redirectu,
+- top-level FastAPI lifespan jawnie uruchamia `mcp.session_manager.run()`,
+- istniejące `/healthz`, `/api/hosts`, `/api/enroll`, `/agent/ws` zachowują priorytet przed końcowym MCP mountem,
+- realny MCP ClientSession wykonuje `host_exec`, polluje `job_get` do success i czyta zredagowany audit,
+- hot reload capabilities nie zmienia listy MCP tools,
+- restart agenta nie restartuje Huba/MCP i ta sama sesja MCP dalej widzi identyczne 10 tools.
+
+## Ważna bramka bezpieczeństwa
+
+M3A **nie jest jeszcze publicznym produkcyjnym MCP**. `/mcp` nie jest wystawione na Internet i nie uznajemy braku auth za stan produkcyjny. Publiczny auth, reverse proxy/DNS, packaging/systemd i kontrolowany deploy należą do M3B.
 
 ## Bootstrap SSH floty
 
-Ujednolicony dostęp bootstrapowy:
+Dedykowany bootstrap key Sentinel_BS działa na kontach `debian` + passwordless sudo:
 
-- VM100 `os1.blackserv.eu` — `192.168.0.100` — użytkownik `debian` + passwordless sudo,
-- VM101 `os2.blackserv.eu` — `192.168.1.100` — użytkownik `debian` + passwordless sudo,
-- VM102 `franek.blackserv.eu` — `192.168.2.100` — użytkownik `debian` + passwordless sudo.
+- VM100 `os1.blackserv.eu` — `192.168.0.100`,
+- VM101 `os2.blackserv.eu` — `192.168.1.100`,
+- VM102 `franek.blackserv.eu` — `192.168.2.100`.
 
-Dedykowany klucz Sentinel_BS jest na kontach `debian`; wpisy Sentinel_BS z kont root zostały usunięte. Sekretów nie przechowujemy w repo.
+Klucz Sentinel_BS został usunięty z kont root. Materiał prywatny nie jest w repo.
 
-## Serwer-matka / narzędzia
+## GitHub access
 
-SentinelX działa na `blackserv.eu` i służy jako bootstrap/administracja podczas budowy. Udowodniono wcześniej, że restart jego agenta reconnectuje w tej samej sesji ChatGPT bez utraty toola — to zachowanie jest wymaganiem docelowego Sentinel_BS.
+Dedykowany write deploy key dla repo `llipinsk82-rgb/Sentinel_BS` jest skonfigurowany na matce przez alias SSH `github-sentinel-bs`. Pozwala na normalny `git fetch/push` bez PAT i bez przechowywania sekretów w repo.
 
-Dostępne workflow: SentinelX + GitHub + Superpowers + Context7. Bridge'y pozostają równolegle i nie są wyłączane podczas M1/M2.
+## Następny etap — M3B
 
-## Znane nieblokujące rzeczy
+Kolejność CTO:
 
-FastAPI/Starlette TestClient emituje dwa upstream deprecation warnings związane z `httpx`/AnyIO. Realny Uvicorn/WebSocket runtime nie korzysta z tej deprecated ścieżki; warningów nie maskujemy.
+1. packaging/install layout Huba i agenta,
+2. systemd units + dedicated users/permissions,
+3. reproducible install/upgrade/rollback workflow,
+4. dedykowany lekki LXC dla Huba na Proxmoxie,
+5. kontrolowany deploy Huba i agentów do 3 VM + Proxmox,
+6. osobny auth gate dla MCP,
+7. dopiero po auth: reverse proxy + `mcp.blackserv.eu`,
+8. test z prawdziwej sesji ChatGPT/Codex: restart/add host bez utraty stałego MCP toolsetu.
 
-## Weryfikacja końcowa M1
+Nie wyłączamy istniejących Bridge/SentinelX podczas migracji.
 
-- Python 3.12.14: `34 passed`,
-- Python 3.13.5: `34 passed`,
-- `compileall`: PASS na obu runtime,
-- `git diff --check`: clean,
-- brak niedokończonych markerów w kodzie,
-- realny test dwóch agentów/reconnect/hot reload bez restartu Huba: PASS.
+## Narzędzia i continuity
 
+- SentinelX na matce pozostaje bootstrap/admin plane podczas budowy,
+- GitHub = source-of-truth,
+- Superpowers = planning/TDD/debug/verification/worktrees,
+- Context7 = aktualne API bibliotek,
+- aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy,
+- continuity checkpoint: `sentinelx_context_sxc_DH6PYTRD`.
 
-## M2 rozpoczęte lokalnie
-
-- branch/worktree: `feature/m2-operations` / `.worktrees/m2-operations`,
-- baza: GitHub `main` `8e3d338961a1f304f2e5fad8c0728f7449495182`,
-- baseline: Python 3.12.14 `34 passed`,
-- plan: `docs/superpowers/plans/2026-09-12-m2-operations.md`,
-- push dopiero po pełnym zielonym M2.
-- publikacyjny commit M2: `76f6888a421ab38c087200d05303bd7fdb88ee22`
-- lokalna szczegółowa historia M2 pozostaje w worktree `feature/m2-operations`; GitHub dostaje milestone squash.
-
-
-### Checkpoint M2-A — local operations foundation
-
-- `23cb7b8` local policy model + path/command/service guardrails,
-- `3b6bd62` bounded executor: exec/script/read/edit/service/git,
-- `2e24c5b` persistent job state + job protocol,
-- `db6c586` append-only audit + redaction,
-- pełny regression: `59 passed` na Python 3.12.14,
-- branch nadal lokalny; brak pushu przed końcem M2.
-
-## Następny milestone — M2 Operations
-
-M2 ma dodać lokalną politykę wykonania i operacje infrastrukturalne: `exec`, `script_run`, `read`, `edit`, `service`, `git`, następnie model jobs, timeout/output limits, idempotency tam gdzie potrzebna oraz append-only audit/redaction. Proxmox dostaje osobny restrykcyjny profil. Destrukcyjne operacje nie będą zwykłą capability.
-
-
-## M2 wykonane lokalnie
-
-- policy model: command/file/service rules + hard limits,
-- `exec` bez shella, `script_run`, scoped `read/edit`, structured `service`, safe Git subset,
-- timeout + kill process-group + bounded output,
-- persistent job states/protocol,
-- AgentJobRunner: concurrency semaphore + bounded replay cache,
-- heartbeat/config maintenance działa równolegle z jobami,
-- Hub JobBroker: dispatch/ACK/result lifecycle,
-- append-only audit + args summary + secret/private-key redaction,
-- realny M2 integration: Uvicorn + AgentRuntime + SQLite + exec/read/edit/git + denial + replay exactly-once,
-- przykładowe profile `config/examples/vps.yaml` i restrykcyjny `config/examples/proxmox.yaml`,
-- Proxmox default policy jawnie nie dopuszcza `pct destroy` ani `qm destroy`.
-
-Lokalne kluczowe commity M2: `23cb7b8`, `3b6bd62`, `2e24c5b`, `db6c586`, `2a19e88`, `2fde6ad`, `a34a95c`.
-
-
-## Weryfikacja końcowa M2
-
-- Python 3.12.14: `69 passed`,
-- Python 3.13.5: `69 passed`,
-- `compileall`: PASS na obu runtime,
-- `git diff --check`: clean,
-- brak niedokończonych markerów w kodzie/config/tests,
-- realny M2 integration Uvicorn ↔ AgentRuntime ↔ JobBroker: PASS,
-- replay `job_id` nie powtarza side-effectu,
-- Proxmox example profile: `pct/qm destroy` DENY.
-
-## Następny milestone — M3 Stable MCP + Packaging
-
-M3 ma wystawić stały host-agnostyczny MCP toolset nad istniejącym JobBrokerem, dodać `job_get`/audit read, przygotować systemd/deb/install workflow dla Huba i agentów oraz dopiero potem wykonać kontrolowany deploy do dedykowanego LXC i floty. Schemat MCP nie może zależeć od liczby hostów. Panel WWW/Cloudflare pozostaje kolejnym etapem po działającym MCP.
-
-## Automatyzacja /loop
-
-Aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy i kontynuuje z aktualnego handoff/checkpointu. Zatrzymuje się tylko przy krytycznym ryzyku, braku wymaganej autoryzacji albo decyzji biznesowej użytkownika.
+Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream deprecation warnings (`httpx`/AnyIO). Real Uvicorn/MCP/WebSocket integration działa poza tą deprecated ścieżką; warningów nie maskujemy.

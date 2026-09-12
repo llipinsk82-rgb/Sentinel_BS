@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from mcp.server.fastmcp import FastMCP
+
+from .mcp_tools import MCPToolService
+
+
+def build_mcp_server(service: MCPToolService) -> FastMCP:
+    mcp = FastMCP("Sentinel_BS", stateless_http=True, json_response=True)
+
+    @mcp.tool()
+    def hosts_list() -> list[dict[str, object]]:
+        """List enrolled hosts and their current public runtime metadata."""
+        return service.hosts_list()
+
+    @mcp.tool()
+    def host_capabilities(host_id: str) -> dict[str, object]:
+        """Return public metadata and advertised capabilities for one host."""
+        return service.host_capabilities(host_id)
+
+    @mcp.tool()
+    async def host_exec(
+        host_id: str,
+        argv: list[str],
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit an allowlisted argv command job to a host."""
+        return await service.host_exec(
+            host_id, argv, timeout_seconds=timeout_seconds
+        )
+
+    @mcp.tool()
+    async def host_script_run(
+        host_id: str,
+        interpreter: str,
+        content: str,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit an allowlisted script job to a host."""
+        return await service.host_script_run(
+            host_id,
+            interpreter,
+            content,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @mcp.tool()
+    async def host_read(
+        host_id: str,
+        path: str,
+        max_bytes: int | None = None,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit a policy-scoped file read job to a host."""
+        return await service.host_read(
+            host_id,
+            path,
+            max_bytes=max_bytes,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @mcp.tool()
+    async def host_edit(
+        host_id: str,
+        path: str,
+        operation: Literal["write", "append", "replace"],
+        content: str,
+        old: str | None = None,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit a policy-scoped atomic file edit job to a host."""
+        return await service.host_edit(
+            host_id,
+            path,
+            operation,
+            content,
+            old=old,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @mcp.tool()
+    async def host_service(
+        host_id: str,
+        service: str,
+        action: str,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit an allowlisted service action job to a host."""
+        return await service.host_service(
+            host_id,
+            service,
+            action,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @mcp.tool()
+    async def host_git(
+        host_id: str,
+        operation: str,
+        path: str,
+        paths: list[str] | None = None,
+        message: str | None = None,
+        staged: bool = False,
+        limit: int = 20,
+        ref: str = "HEAD",
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        """Submit a policy-scoped Git job using the safe M2 action subset."""
+        return await service.host_git(
+            host_id,
+            operation,
+            path,
+            paths=paths,
+            message=message,
+            staged=staged,
+            limit=limit,
+            ref=ref,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @mcp.tool()
+    def job_get(job_id: str) -> dict[str, object]:
+        """Return current state and bounded output for a submitted job."""
+        return service.job_get(job_id)
+
+    @mcp.tool()
+    def audit_recent(
+        host_id: str | None = None,
+        operation: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """Return recent redacted audit events with optional filters."""
+        return service.audit_recent(
+            host_id=host_id,
+            operation=operation,
+            limit=limit,
+        )
+
+    return mcp

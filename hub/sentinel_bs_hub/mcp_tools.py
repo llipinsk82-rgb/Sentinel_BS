@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from .jobs import JobRecord
+
+
+class MCPToolError(ValueError):
+    pass
+
+
+class MCPToolService:
+    def __init__(self, storage, registry, jobs, *, actor: str = "mcp:internal") -> None:
+        self.storage = storage
+        self.registry = registry
+        self.jobs = jobs
+        self.actor = actor
+
+    def hosts_list(self) -> list[dict[str, object]]:
+        return [self._json_safe_dict(item) for item in self.registry.public_hosts()]
+
+    def host_capabilities(self, host_id: str) -> dict[str, object]:
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise MCPToolError("unknown host")
+        public = next(
+            (item for item in self.registry.public_hosts() if item["host_id"] == host_id),
+            None,
+        )
+        if public is None:
+            raise MCPToolError("unknown host")
+        return self._json_safe_dict(public)
+
+    async def host_exec(
+        self,
+        host_id: str,
+        argv: list[str],
+        *,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        if not argv or not all(isinstance(value, str) and value for value in argv):
+            raise MCPToolError("argv must be a non-empty list of strings")
+        return await self._submit(
+            host_id, "exec", {"argv": argv}, timeout_seconds=timeout_seconds
+        )
+
+    async def host_script_run(
+        self,
+        host_id: str,
+        interpreter: str,
+        content: str,
+        *,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        return await self._submit(
+            host_id,
+            "script_run",
+            {"interpreter": interpreter, "content": content},
+            timeout_seconds=timeout_seconds,
+        )
+
+    async def host_read(
+        self,
+        host_id: str,
+        path: str,
+        *,
+        max_bytes: int | None = None,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        args: dict[str, Any] = {"path": path}
+        if max_bytes is not None:
+            args["max_bytes"] = max_bytes
+        return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds)
+
+    async def host_edit(
+        self,
+        host_id: str,
+        path: str,
+        operation: str,
+        content: str,
+        *,
+        old: str | None = None,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        if operation not in {"write", "append", "replace"}:
+            raise MCPToolError("edit operation must be write, append, or replace")
+        args: dict[str, Any] = {"path": path, "mode": operation, "content": content}
+        if old is not None:
+            args["old"] = old
+        return await self._submit(host_id, "edit", args, timeout_seconds=timeout_seconds)
+
+    async def host_service(
+        self,
+        host_id: str,
+        service: str,
+        action: str,
+        *,
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        return await self._submit(
+            host_id,
+            "service",
+            {"service": service, "action": action},
+            timeout_seconds=timeout_seconds,
+        )
+
+    async def host_git(
+        self,
+        host_id: str,
+        operation: str,
+        path: str,
+        *,
+        paths: list[str] | None = None,
+        message: str | None = None,
+        staged: bool = False,
+        limit: int = 20,
+        ref: str = "HEAD",
+        timeout_seconds: float = 30,
+    ) -> dict[str, object]:
+        args: dict[str, Any] = {"repo_path": path, "action": operation}
+        if operation == "diff" and staged:
+            args["staged"] = True
+        elif operation == "log":
+            args["limit"] = limit
+        elif operation == "rev-parse":
+            args["ref"] = ref
+        elif operation == "add" and paths is not None:
+            args["paths"] = paths
+        elif operation == "commit" and message is not None:
+            args["message"] = message
+        return await self._submit(host_id, "git", args, timeout_seconds=timeout_seconds)
+
+    def job_get(self, job_id: str) -> dict[str, object]:
+        job = self.jobs.get(job_id)
+        if job is None:
+            return {"found": False, "job_id": job_id}
+        result = self._serialize_job(job)
+        result["found"] = True
+        return result
+
+    def audit_recent(
+        self,
+        *,
+        host_id: str | None = None,
+        operation: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        events = self.jobs.audit.recent(
+            host_id=host_id, operation=operation, limit=limit
+        )
+        return [
+            {
+                "timestamp": event.timestamp,
+                "actor": event.actor,
+                "host_id": event.host_id,
+                "operation": event.operation,
+                "args_summary": event.args_summary,
+                "job_id": event.job_id,
+                "result": event.result,
+                "duration_ms": event.duration_ms,
+                "correlation_id": event.correlation_id,
+            }
+            for event in events
+        ]
+
+    async def _submit(
+        self,
+        host_id: str,
+        operation: str,
+        args: dict[str, Any],
+        *,
+        timeout_seconds: float,
+    ) -> dict[str, object]:
+        if self.storage.get_host(host_id) is None:
+            raise MCPToolError("unknown host")
+        if timeout_seconds <= 0:
+            raise MCPToolError("timeout_seconds must be positive")
+        job = await self.jobs.submit(
+            host_id,
+            operation,
+            args,
+            actor=self.actor,
+            timeout_seconds=timeout_seconds,
+        )
+        return self._serialize_job(job)
+
+    @classmethod
+    def _serialize_job(cls, job: JobRecord) -> dict[str, object]:
+        return {
+            "job_id": job.job_id,
+            "host_id": job.host_id,
+            "operation": job.operation,
+            "args_summary": job.args_summary,
+            "status": job.status.value,
+            "created_at": cls._json_value(job.created_at),
+            "updated_at": cls._json_value(job.updated_at),
+            "timeout_seconds": job.timeout_seconds,
+            "actor": job.actor,
+            "correlation_id": job.correlation_id,
+            "exit_code": job.exit_code,
+            "stdout": job.stdout,
+            "stderr": job.stderr,
+            "truncated": job.truncated,
+            "duration_ms": job.duration_ms,
+            "error_code": job.error_code,
+        }
+
+    @classmethod
+    def _json_safe_dict(cls, value: dict[str, object]) -> dict[str, object]:
+        return {key: cls._json_value(item) for key, item in value.items()}
+
+    @staticmethod
+    def _json_value(value: object) -> object:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return value

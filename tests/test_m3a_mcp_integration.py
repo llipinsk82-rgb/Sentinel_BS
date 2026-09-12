@@ -1,0 +1,248 @@
+import asyncio
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+import uvicorn
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from sentinel_bs_agent.config import ConfigManager
+from sentinel_bs_agent.runtime import AgentRuntime, enroll_once
+from sentinel_bs_hub.app import create_app
+from sentinel_bs_hub.storage import SQLiteStorage
+
+EXPECTED_TOOLS = {
+    "hosts_list",
+    "host_capabilities",
+    "host_exec",
+    "host_script_run",
+    "host_read",
+    "host_edit",
+    "host_service",
+    "host_git",
+    "job_get",
+    "audit_recent",
+}
+
+
+def _free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def _wait_for_tool_value(session, tool_name: str, args: dict, predicate, timeout: float = 3.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    last = None
+    while asyncio.get_running_loop().time() < deadline:
+        result = await session.call_tool(tool_name, args)
+        assert not result.isError
+        last = result.structuredContent
+        if predicate(last):
+            return last
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{tool_name} did not reach expected state; last={last!r}")
+
+
+async def _stop_agent(stop: asyncio.Event, task: asyncio.Task | None) -> None:
+    stop.set()
+    if task is None:
+        return
+    try:
+        await asyncio.wait_for(task, timeout=2)
+    except Exception:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_real_mcp_control_plane_survives_capability_reload_and_agent_restart(tmp_path) -> None:
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    config_path = tmp_path / "agent.yaml"
+    config_path.write_text(
+        f"""
+agent:
+  label: mcp-host
+allowed_commands:
+  - {Path(sys.executable).name}
+file_ops:
+  paths:
+    - path: {managed}
+      access: rw
+features:
+  exec: true
+  heartbeat: true
+limits:
+  max_timeout_seconds: 2
+  max_output_bytes: 4096
+  max_read_bytes: 4096
+  max_write_bytes: 4096
+  max_parallel_jobs: 2
+  job_cache_size: 32
+""",
+        encoding="utf-8",
+    )
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(storage=storage)
+    token = app.state.enrollment.create_token()
+    port = _free_tcp_port()
+    http_url = f"http://127.0.0.1:{port}"
+    ws_url = f"ws://127.0.0.1:{port}/agent/ws"
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    )
+    server_task = asyncio.create_task(server.serve())
+    stop1 = asyncio.Event()
+    stop2 = asyncio.Event()
+    agent1 = agent2 = None
+
+    try:
+        for _ in range(200):
+            if server.started:
+                break
+            await asyncio.sleep(0.01)
+        assert server.started
+
+        identity = await enroll_once(
+            http_url,
+            token,
+            "mcp-integration.blackserv.local",
+            "0.1.0",
+        )
+        config_manager = ConfigManager(config_path)
+        runtime1 = AgentRuntime(
+            identity=identity,
+            hostname="mcp-integration.blackserv.local",
+            hub_ws_url=ws_url,
+            config_manager=config_manager,
+            heartbeat_interval=0.03,
+            config_poll_interval=0.01,
+            jitter_fn=lambda: 0.0,
+        )
+        agent1 = asyncio.create_task(runtime1.run(stop1))
+
+        async with streamable_http_client(f"{http_url}/mcp") as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+
+                tools_before = await session.list_tools()
+                assert {tool.name for tool in tools_before.tools} == EXPECTED_TOOLS
+
+                hosts = await _wait_for_tool_value(
+                    session,
+                    "hosts_list",
+                    {},
+                    lambda value: bool(value)
+                    and any(
+                        item["host_id"] == identity.host_id
+                        and item["status"] == "online"
+                        for item in value["result"]
+                    ),
+                )
+                assert len(hosts["result"]) == 1
+
+                secret_arg = "mcp-supersecret-token"
+                submitted = await session.call_tool(
+                    "host_exec",
+                    {
+                        "host_id": identity.host_id,
+                        "argv": [
+                            sys.executable,
+                            "-c",
+                            "print('mcp-ok')",
+                            secret_arg,
+                        ],
+                        "timeout_seconds": 1,
+                    },
+                )
+                assert not submitted.isError
+                job_id = submitted.structuredContent["job_id"]
+
+                job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": job_id},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert "mcp-ok" in job["stdout"]
+
+                audit = await _wait_for_tool_value(
+                    session,
+                    "audit_recent",
+                    {"host_id": identity.host_id, "operation": "exec", "limit": 20},
+                    lambda value: bool(value["result"]),
+                )
+                assert audit["result"][0]["job_id"] == job_id
+                assert secret_arg not in str(audit)
+
+                config_path.write_text(
+                    f"""
+agent:
+  label: mcp-host-reloaded
+allowed_commands:
+  - {Path(sys.executable).name}
+file_ops:
+  paths:
+    - path: {managed}
+      access: rw
+features:
+  exec: true
+  files: true
+  heartbeat: true
+limits:
+  max_timeout_seconds: 2
+  max_output_bytes: 4096
+  max_read_bytes: 4096
+  max_write_bytes: 4096
+  max_parallel_jobs: 2
+  job_cache_size: 32
+""",
+                    encoding="utf-8",
+                )
+                caps = await _wait_for_tool_value(
+                    session,
+                    "host_capabilities",
+                    {"host_id": identity.host_id},
+                    lambda value: value["config_revision"] == 2
+                    and value["label"] == "mcp-host-reloaded"
+                    and "files" in value["capabilities"],
+                )
+                assert caps["status"] == "online"
+                tools_after_reload = await session.list_tools()
+                assert {tool.name for tool in tools_after_reload.tools} == EXPECTED_TOOLS
+
+                await _stop_agent(stop1, agent1)
+                agent1 = None
+
+                runtime2 = AgentRuntime(
+                    identity=identity,
+                    hostname="mcp-integration.blackserv.local",
+                    hub_ws_url=ws_url,
+                    config_manager=config_manager,
+                    heartbeat_interval=0.03,
+                    config_poll_interval=0.01,
+                    jitter_fn=lambda: 0.0,
+                )
+                agent2 = asyncio.create_task(runtime2.run(stop2))
+
+                restarted = await _wait_for_tool_value(
+                    session,
+                    "host_capabilities",
+                    {"host_id": identity.host_id},
+                    lambda value: value["status"] == "online",
+                )
+                assert restarted["config_revision"] == 2
+                assert restarted["label"] == "mcp-host-reloaded"
+
+                tools_after_restart = await session.list_tools()
+                assert {tool.name for tool in tools_after_restart.tools} == EXPECTED_TOOLS
+    finally:
+        await _stop_agent(stop1, agent1)
+        await _stop_agent(stop2, agent2)
+        server.should_exit = True
+        await server_task

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hmac
 import tempfile
 from pathlib import Path
@@ -18,6 +19,8 @@ from sentinel_bs_shared.protocol import (
 
 from .broker import JobBroker, JobProtocolError
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
+from .mcp_server import build_mcp_server
+from .mcp_tools import MCPToolService
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
@@ -35,17 +38,39 @@ class EnrollmentResponse(BaseModel):
 
 
 def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
-    app = FastAPI(title="Sentinel_BS Hub", version="0.1.0")
+    temp_dir = None
     if storage is None:
         temp_dir = tempfile.TemporaryDirectory(prefix="sentinel-bs-hub-")
-        app.state.temp_storage_dir = temp_dir
         storage = SQLiteStorage(Path(temp_dir.name) / "hub.db")
     storage.initialize()
+
+    enrollment = EnrollmentService(storage)
+    registry = HostRegistry(storage)
+    sessions = AgentSessionRegistry()
+    jobs = JobBroker(storage, sessions)
+    mcp_tools = MCPToolService(storage, registry, jobs)
+    mcp_server = build_mcp_server(mcp_tools)
+    mcp_http_app = mcp_server.streamable_http_app()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async with mcp_server.session_manager.run():
+            yield
+
+    app = FastAPI(
+        title="Sentinel_BS Hub",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    if temp_dir is not None:
+        app.state.temp_storage_dir = temp_dir
     app.state.storage = storage
-    app.state.enrollment = EnrollmentService(storage)
-    app.state.registry = HostRegistry(storage)
-    app.state.sessions = AgentSessionRegistry()
-    app.state.jobs = JobBroker(storage, app.state.sessions)
+    app.state.enrollment = enrollment
+    app.state.registry = registry
+    app.state.sessions = sessions
+    app.state.jobs = jobs
+    app.state.mcp_tools = mcp_tools
+    app.state.mcp_server = mcp_server
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -171,5 +196,10 @@ def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
             if connected_host_id is not None:
                 app.state.sessions.disconnect(connected_host_id)
                 app.state.registry.mark_reconnecting(connected_host_id)
+
+    # Keep this catch-all mount last so FastAPI HTTP/WebSocket routes above
+    # retain priority. The child itself owns the exact /mcp route, which avoids
+    # Starlette's /mcp -> /mcp/ redirect behavior.
+    app.mount("/", mcp_http_app, name="mcp")
 
     return app
