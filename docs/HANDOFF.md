@@ -4,15 +4,16 @@ Aktualizacja: 2026-09-12
 
 ## Stan bieżący
 
-GitHub `main` ma stabilne M3A Stable MCP: `073bd286bc5622d06da18ec1158bed5f6d25b698`.
+GitHub `main` zawiera opublikowane M3B Packaging & Privilege Separation: `403e9341ef9428abb20b7260462666e726e216e3`.
 
-M3B Packaging & Privilege Separation przeszło publish-tree gate i jest gotowe do fast-forward GitHub `main`:
+M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + Auth:
 
 - branch: `feature/m3b-packaging`
 - worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m3b-packaging`
-- baza: GitHub `main` `073bd286bc5622d06da18ec1158bed5f6d25b698`
+- baza historyczna M3B: GitHub `main` `073bd286bc5622d06da18ec1158bed5f6d25b698`
 - plan: `docs/superpowers/plans/2026-09-12-m3b-packaging.md`
 - publikacyjny milestone code commit: `e11b82457ba306ccfa70dfc526ea238e30de5461`
+- finalny GitHub `main` po handoff: `403e9341ef9428abb20b7260462666e726e216e3`
 - finalny lokalny gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS
 
 Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS.
