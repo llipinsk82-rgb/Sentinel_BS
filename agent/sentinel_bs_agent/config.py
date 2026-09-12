@@ -133,9 +133,16 @@ class ConfigManager:
             if isinstance(item, str):
                 command = item.strip()
                 allowed = None
+                privileged = False
             elif isinstance(item, dict):
+                unknown = set(item) - {"command", "allowed_subcommands", "privileged"}
+                if unknown:
+                    raise ConfigError("unknown command rule field")
                 command = item.get("command")
                 subcommands = item.get("allowed_subcommands")
+                privileged = item.get("privileged", False)
+                if not isinstance(privileged, bool):
+                    raise ConfigError("command privileged must be boolean")
                 if not isinstance(command, str) or not command.strip():
                     raise ConfigError("command rule requires command")
                 if not isinstance(subcommands, list) or not subcommands:
@@ -152,7 +159,13 @@ class ConfigManager:
             if command in seen:
                 raise ConfigError("duplicate command rule")
             seen.add(command)
-            rules.append(CommandRule(command=command, allowed_subcommands=allowed))
+            rules.append(
+                CommandRule(
+                    command=command,
+                    allowed_subcommands=allowed,
+                    privileged=privileged,
+                )
+            )
         return rules
 
     @staticmethod
@@ -187,8 +200,14 @@ class ConfigManager:
         for name, value in raw.items():
             if not isinstance(name, str) or not name.strip() or not isinstance(value, dict):
                 raise ConfigError("invalid service rule")
+            unknown = set(value) - {"unit", "actions", "privileged"}
+            if unknown:
+                raise ConfigError("unknown service rule field")
             unit = value.get("unit")
             actions = value.get("actions")
+            privileged = value.get("privileged", False)
+            if not isinstance(privileged, bool):
+                raise ConfigError("service privileged must be boolean")
             if not isinstance(unit, str) or not unit.strip():
                 raise ConfigError("service unit must be non-empty")
             if not isinstance(actions, list) or not actions:
@@ -199,7 +218,12 @@ class ConfigManager:
             if not normalized <= cls._ALLOWED_SERVICE_ACTIONS:
                 raise ConfigError("unsupported service action")
             rules.append(
-                ServiceRule(name=name.strip(), unit=unit.strip(), actions=normalized)
+                ServiceRule(
+                    name=name.strip(),
+                    unit=unit.strip(),
+                    actions=normalized,
+                    privileged=privileged,
+                )
             )
         return rules
 

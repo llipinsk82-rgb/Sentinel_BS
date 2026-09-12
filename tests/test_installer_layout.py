@@ -1,0 +1,187 @@
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tools.install import InstallError, install_release, rollback_release
+from sentinel_bs_agent.identity import AgentIdentityFile, save_identity
+from tools.sentinel_bs_release import write_manifest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _release(tmp_path: Path, release_id: str) -> Path:
+    source = tmp_path / f"source-{release_id[:6]}"
+    (source / "runtime/bin").mkdir(parents=True)
+    (source / "wheelhouse").mkdir()
+    (source / "systemd").mkdir()
+    runtime = source / "runtime/bin/python3.12"
+    runtime.write_text("fixture-runtime", encoding="utf-8")
+    runtime.chmod(0o755)
+    (source / "wheelhouse/sentinel_bs.whl").write_bytes(b"fixture-wheel")
+    shutil.copy2(ROOT / "tools/install.py", source / "install.py")
+    for unit in (ROOT / "deploy/systemd").iterdir():
+        if unit.is_file():
+            shutil.copy2(unit, source / "systemd" / unit.name)
+    write_manifest(source, release_id=release_id)
+    return source
+
+
+def _fake_venv_builder(release_dir: Path) -> None:
+    bindir = release_dir / "venv/bin"
+    bindir.mkdir(parents=True)
+    for name in ("sentinel-bs-hub", "sentinel-bs-agent", "sentinel-bs-privileged"):
+        path = bindir / name
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(0o755)
+
+
+def _fake_enrollment_runner(release_dir: Path, identity_path: Path, hub_http_url: str, value: str) -> None:
+    assert release_dir.is_dir()
+    assert hub_http_url == "http://192.168.9.10:8780"
+    assert value == "fixture-value"
+    save_identity(identity_path, AgentIdentityFile("host-test", "local-value"))
+
+
+def test_agent_staging_layout_is_non_root_and_persists_no_enrollment_input(tmp_path) -> None:
+    release_id = "a" * 40
+    source = _release(tmp_path, release_id)
+    root = tmp_path / "root"
+    config = tmp_path / "agent.yaml"
+    config.write_text("agent:\n  label: os1\nfeatures:\n  heartbeat: true\n", encoding="utf-8")
+
+    release_dir = install_release(
+        source,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.9.10:8780/agent/ws",
+        hub_http_url="http://192.168.9.10:8780",
+        enrollment_value="fixture-value",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+        enrollment_runner=_fake_enrollment_runner,
+    )
+
+    current = root / "opt/sentinel-bs/current"
+    assert current.is_symlink()
+    assert current.resolve() == release_dir.resolve()
+    installed_config = root / "etc/sentinel-bs/config.yaml"
+    assert installed_config.read_text() == config.read_text()
+    assert installed_config.stat().st_mode & 0o777 == 0o640
+    env = root / "etc/sentinel-bs/agent.env"
+    env_text = env.read_text()
+    assert "SENTINEL_BS_HUB_WS_URL=ws://192.168.9.10:8780/agent/ws" in env_text
+    assert "TOKEN" not in env_text.upper()
+    assert "ENROLL" not in env_text.upper()
+    identity = root / "etc/sentinel-bs/identity.json"
+    assert identity.is_file()
+    assert identity.stat().st_mode & 0o777 == 0o600
+
+    agent_unit = (root / "etc/systemd/system/sentinel-bs-agent.service").read_text()
+    helper_unit = (root / "etc/systemd/system/sentinel-bs-privileged.service").read_text()
+    socket_unit = (root / "etc/systemd/system/sentinel-bs-privileged.socket").read_text()
+    assert "User=sentinel-bs-agent" in agent_unit
+    assert "NoNewPrivileges=yes" in agent_unit
+    assert "Environment=PYTHONDONTWRITEBYTECODE=1" in agent_unit
+    assert "User=root" not in agent_unit
+    assert "User=root" in helper_unit
+    assert "Environment=PYTHONDONTWRITEBYTECODE=1" in helper_unit
+    assert "ListenStream=/run/sentinel-bs/privileged.sock" in socket_unit
+    assert "SocketMode=0660" in socket_unit
+    assert "SocketGroup=sentinel-bs-agent" in socket_unit
+
+
+def test_hub_staging_layout_uses_dedicated_user_and_local_bind(tmp_path) -> None:
+    source = _release(tmp_path, "b" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    unit = (root / "etc/systemd/system/sentinel-bs-hub.service").read_text()
+    assert "User=sentinel-bs-hub" in unit
+    assert "--host 127.0.0.1" in unit
+    assert "--port 8780" in unit
+    assert "Environment=PYTHONDONTWRITEBYTECODE=1" in unit
+    assert (root / "var/lib/sentinel-bs").is_dir()
+
+
+def test_install_refuses_tampered_release_before_switching_current(tmp_path) -> None:
+    source = _release(tmp_path, "c" * 40)
+    (source / "wheelhouse/sentinel_bs.whl").write_bytes(b"tampered")
+    root = tmp_path / "root"
+
+    with pytest.raises(InstallError, match="verification"):
+        install_release(
+            source,
+            target_root=root,
+            role="hub",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert not (root / "opt/sentinel-bs/current").exists()
+
+
+def test_rollback_switches_only_to_verified_existing_release(tmp_path) -> None:
+    root = tmp_path / "root"
+    first = _release(tmp_path, "d" * 40)
+    second = _release(tmp_path, "e" * 40)
+    install_release(first, target_root=root, role="hub", no_systemctl=True, venv_builder=_fake_venv_builder)
+    install_release(second, target_root=root, role="hub", no_systemctl=True, venv_builder=_fake_venv_builder)
+
+    rollback_release(root, "d" * 40, role="hub", no_systemctl=True)
+    current = root / "opt/sentinel-bs/current"
+    assert current.resolve().name == "d" * 40
+
+    with pytest.raises(InstallError, match="release"):
+        rollback_release(root, "f" * 40, role="hub", no_systemctl=True)
+
+
+def test_first_agent_install_requires_enrollment_input(tmp_path) -> None:
+    source = _release(tmp_path, "1" * 40)
+    root = tmp_path / "root"
+    config = tmp_path / "agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    with pytest.raises(InstallError, match="enrollment"):
+        install_release(
+            source,
+            target_root=root,
+            role="agent",
+            config_source=config,
+            hub_ws_url="ws://127.0.0.1:8780/agent/ws",
+            hub_http_url="http://127.0.0.1:8780",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+            enrollment_runner=_fake_enrollment_runner,
+        )
+
+
+def test_venv_is_built_only_after_release_has_final_sha_path(tmp_path) -> None:
+    release_id = "3" * 40
+    source = _release(tmp_path, release_id)
+    root = tmp_path / "root"
+    seen: list[Path] = []
+
+    def record_builder(release_dir: Path) -> None:
+        seen.append(release_dir)
+        _fake_venv_builder(release_dir)
+
+    installed = install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=record_builder,
+    )
+
+    assert seen == [installed]
+    assert installed.name == release_id
+    assert ".staging-" not in str(installed)

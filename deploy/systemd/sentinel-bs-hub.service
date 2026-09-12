@@ -1,0 +1,22 @@
+[Unit]
+Description=Sentinel_BS Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
+Type=simple
+User=sentinel-bs-hub
+Group=sentinel-bs-hub
+ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-hub serve --db /var/lib/sentinel-bs/hub.db --host 127.0.0.1 --port 8780
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sentinel-bs
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

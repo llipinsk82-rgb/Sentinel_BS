@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .policy import LocalPolicy, PolicyDenied
 
@@ -37,6 +37,10 @@ class ExecutionResult:
     error_code: str | None = None
 
 
+class PrivilegedClient(Protocol):
+    async def execute(self, request: OperationRequest) -> ExecutionResult: ...
+
+
 class _OutputBudget:
     def __init__(self, limit: int) -> None:
         self.remaining = limit
@@ -56,8 +60,42 @@ class _OutputBudget:
 
 
 class OperationExecutor:
-    def __init__(self, policy: LocalPolicy) -> None:
+    def __init__(
+        self,
+        policy: LocalPolicy,
+        *,
+        privileged_client: PrivilegedClient | None = None,
+        execution_context: str = "agent",
+    ) -> None:
+        if execution_context not in {"agent", "privileged"}:
+            raise ValueError("invalid execution_context")
         self.policy = policy
+        self.privileged_client = privileged_client
+        self.execution_context = execution_context
+
+    def with_policy(self, policy: LocalPolicy) -> "OperationExecutor":
+        return OperationExecutor(
+            policy,
+            privileged_client=self.privileged_client,
+            execution_context=self.execution_context,
+        )
+
+    async def _route_privileged(
+        self,
+        request: OperationRequest,
+        *,
+        privileged: bool,
+        started: float,
+    ) -> ExecutionResult | None:
+        if self.execution_context == "privileged":
+            if not privileged:
+                raise PolicyDenied("operation is not marked privileged")
+            return None
+        if not privileged:
+            return None
+        if self.privileged_client is None:
+            return self._failure_result("privileged_helper_unavailable", started)
+        return await self.privileged_client.execute(request)
 
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
@@ -94,12 +132,19 @@ class OperationExecutor:
         argv = request.args.get("argv")
         if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
             raise ValueError("exec.argv must be a non-empty string list")
-        self.policy.authorize_exec(argv)
+        rule = self.policy.resolve_exec_rule(argv)
+        routed = await self._route_privileged(
+            request, privileged=rule.privileged, started=started
+        )
+        if routed is not None:
+            return routed
         return await self._run_process(
             argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
         )
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
+        if self.execution_context == "privileged":
+            raise PolicyDenied("privileged helper does not run scripts")
         interpreter = request.args.get("interpreter")
         content = request.args.get("content")
         if not isinstance(interpreter, str) or not interpreter:
@@ -117,6 +162,8 @@ class OperationExecutor:
         )
 
     async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
+        if self.execution_context == "privileged":
+            raise PolicyDenied("operation unsupported by privileged helper")
         path = request.args.get("path")
         if not isinstance(path, str):
             raise ValueError("read.path is required")
@@ -139,6 +186,8 @@ class OperationExecutor:
         )
 
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
+        if self.execution_context == "privileged":
+            raise PolicyDenied("operation unsupported by privileged helper")
         path = request.args.get("path")
         mode = request.args.get("mode")
         content = request.args.get("content")
@@ -178,13 +227,20 @@ class OperationExecutor:
         action = request.args.get("action")
         if not isinstance(service, str) or not isinstance(action, str):
             raise ValueError("service and action are required")
-        unit = self.policy.resolve_service(service, action)
+        rule = self.policy.resolve_service_rule(service, action)
+        routed = await self._route_privileged(
+            request, privileged=rule.privileged, started=started
+        )
+        if routed is not None:
+            return routed
         return await self._run_process(
-            ["systemctl", action, unit],
+            ["systemctl", action, rule.unit],
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
         )
 
     async def _git(self, request: OperationRequest, started: float) -> ExecutionResult:
+        if self.execution_context == "privileged":
+            raise PolicyDenied("operation unsupported by privileged helper")
         repo_path = request.args.get("repo_path")
         action = request.args.get("action")
         if not isinstance(repo_path, str) or not isinstance(action, str):

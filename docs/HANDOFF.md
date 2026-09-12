@@ -4,95 +4,131 @@ Aktualizacja: 2026-09-12
 
 ## Stan bieżący
 
-GitHub `main` zawiera stabilne M2 Operations Control Plane na `05b64ecc77f7080f3a83fd62246cfecef661ed4b`.
+GitHub `main` ma stabilne M3A Stable MCP: `073bd286bc5622d06da18ec1158bed5f6d25b698`.
 
-M3A Stable MCP jest zaimplementowane lokalnie na branchu/worktree:
+M3B Packaging & Privilege Separation jest funkcjonalnie zakończone lokalnie i czeka na finalny gate/publikację:
 
-- branch: `feature/m3a-mcp`
-- worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m3a-mcp`
-- baza: GitHub `main` `05b64ecc77f7080f3a83fd62246cfecef661ed4b`
-- plan: `docs/superpowers/plans/2026-09-12-m3a-stable-mcp.md`
-- ostatni funkcjonalny commit przed finalnymi docs: `0785bb6`
-- finalny lokalny gate: Python 3.12.14 `77 passed`; Python 3.13.5 `77 passed`; compileall/diff/marker scan PASS
-
-Publish-tree verification przeszło na Pythonie 3.12.14 i 3.13.5: `77 passed` na obu. Publikacyjny commit M3A: `316c6b0f315eaa4f83e9fe553b67640b69ebcb46`. Po finalnym handoff commit ten branch jest gotowy do fast-forward GitHub `main`.
+- branch: `feature/m3b-packaging`
+- worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m3b-packaging`
+- baza: GitHub `main` `073bd286bc5622d06da18ec1158bed5f6d25b698`
+- plan: `docs/superpowers/plans/2026-09-12-m3b-packaging.md`
+- ostatni kodowy HEAD przed finalnymi docs: `833a236f20de7d4f3d75cebdc816797a81727cfb`
+- finalny lokalny gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS
 
 ## Source of truth
 
 - repo: `llipinsk82-rgb/Sentinel_BS`
 - design: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`
-- M0 plan: `docs/superpowers/plans/2026-09-12-m0-bootstrap.md`
-- M1 plan: `docs/superpowers/plans/2026-09-12-m1-dynamic-host-plane.md`
-- M2 plan: `docs/superpowers/plans/2026-09-12-m2-operations.md`
-- M3A plan: `docs/superpowers/plans/2026-09-12-m3a-stable-mcp.md`
+- plany M0/M1/M2/M3A/M3B: `docs/superpowers/plans/`
+- GitHub deploy przez alias SSH `github-sentinel-bs`
+- continuity: `sentinelx_context_sxc_DH6PYTRD`
 
 ## Workflow CTO
 
-Domyślnie `/cto /loop /minimal /handoff`. Praca odbywa się w izolowanym worktree. Lokalne commity są częste, GitHub dostaje milestone squash dopiero po pełnym zielonym gate. `main` zawsze oznacza ostatni stabilny milestone. Stop tylko przy krytycznym ryzyku, braku autoryzacji lub decyzji biznesowej.
+Domyślnie `/cto /loop /minimal /handoff`. Praca w izolowanym worktree, małe lokalne commity, GitHub dopiero po pełnym zielonym milestone. `main` = ostatni stabilny milestone. Stop tylko przy krytycznym ryzyku, braku autoryzacji lub decyzji biznesowej.
 
-## M0–M2 skrót
+## M0–M3A w skrócie
 
-M0: versioned Hub/Agent protocol i realny WebSocket handshake.
+- M0: versioned Hub/Agent protocol + realny WebSocket handshake.
+- M1: SQLite registry, enrollment, per-host identity, heartbeat/reconnect/grace, hot reload capabilities.
+- M2: lokalna policy, exec/script/read/edit/service/git, persistent jobs, replay protection, audit/redaction, restrykcyjny Proxmox profile.
+- M3A: dokładnie 10 stałych host-agnostycznych MCP tools, Streamable HTTP `/mcp`, realny MCP → Hub → Agent → job/audit oraz restart agenta bez utraty toolsetu.
 
-M1: SQLite WAL host registry, single-use enrollment, per-host credential, identity `0600`, heartbeat/reconnect/grace, dynamic capabilities/hot reload oraz multi-agent test bez restartu Huba.
+## M3B wykonane
 
-M2: lokalna policy, `exec/script_run/read/edit/service/git`, timeout/output limits, persistent jobs, ACK/result lifecycle, concurrency, replay protection, append-only audit/redaction oraz restrykcyjny profil Proxmox. Final M2 gate: `69 passed` na Pythonie 3.12.14 i 3.13.5.
+### Privilege separation
 
-## M3A wykonane lokalnie
+- agent pozostaje non-root (`sentinel-bs-agent`) i ma `NoNewPrivileges=yes`,
+- root dostępny wyłącznie przez `sentinel-bs-privileged`,
+- helper ma tylko lokalny Unix socket `/run/sentinel-bs/privileged.sock`, mode `0660`, group `sentinel-bs-agent`,
+- helper ponownie ładuje root-owned config dla każdego requestu,
+- tylko command/service rules z `privileged: true` mogą wejść w root context,
+- root `script_run`, root files i root Git są DENY,
+- Proxmox `pct/qm/pvesh/pvesm` są privileged i mają jawne subcommand allowlists,
+- `pct destroy` i `qm destroy` nadal DENY.
 
-- oficjalny Python MCP SDK pin: `mcp>=1.12.4,<2`; środowisko testowe używa `1.30.0`,
-- `MCPToolService` oddziela domenę od SDK,
-- dokładnie 10 stałych, host-agnostycznych tools: `hosts_list`, `host_capabilities`, `host_exec`, `host_script_run`, `host_read`, `host_edit`, `host_service`, `host_git`, `job_get`, `audit_recent`,
-- mutacje idą wyłącznie przez istniejący `JobBroker`; brak alternatywnego bypassu policy,
-- `host_exec` przyjmuje argv, nie shell string,
-- FastMCP działa w stateless/json-response mode,
-- Streamable HTTP działa dokładnie na `/mcp` bez `/mcp/mcp` i bez 307 redirectu,
-- top-level FastAPI lifespan jawnie uruchamia `mcp.session_manager.run()`,
-- istniejące `/healthz`, `/api/hosts`, `/api/enroll`, `/agent/ws` zachowują priorytet przed końcowym MCP mountem,
-- realny MCP ClientSession wykonuje `host_exec`, polluje `job_get` do success i czyta zredagowany audit,
-- hot reload capabilities nie zmienia listy MCP tools,
-- restart agenta nie restartuje Huba/MCP i ta sama sesja MCP dalej widzi identyczne 10 tools.
+### Enrollment i systemd
 
-## Ważna bramka bezpieczeństwa
+- `sentinel-bs-agent enroll` jest oddzielone od normalnego `run`,
+- produkcyjny service nie przechowuje enrollment value,
+- installer przyjmuje pierwszy enrollment wyłącznie przez stdin,
+- identity `0600`, config `0640 root:sentinel-bs-agent`,
+- `/etc/sentinel-bs` pozostaje root-owned bez prawa zapisu dla agenta,
+- units: Hub, Agent, privileged `.socket` + `.service`,
+- `PYTHONDONTWRITEBYTECODE=1` chroni bundled runtime przed modyfikacją `.pyc` przez root helper/installer.
 
-M3A **nie jest jeszcze publicznym produkcyjnym MCP**. `/mcp` nie jest wystawione na Internet i nie uznajemy braku auth za stan produkcyjny. Publiczny auth, reverse proxy/DNS, packaging/systemd i kontrolowany deploy należą do M3B.
+### Portable release
+
+- portable CPython 3.12.14, linux x86_64,
+- runtime relokowalny; os1/franek nie muszą mieć systemowego Pythona 3.12,
+- offline wheelhouse,
+- manifest SHA-256 + modes + safe symlinks,
+- absolute/escape symlinks DENY,
+- tamper/unlisted file DENY,
+- builder odmawia dirty Git tree albo `release_id != HEAD`,
+- installer buduje venv dopiero pod finalnym `/opt/sentinel-bs/releases/<SHA>`, żeby shebangi nie wskazywały staging path,
+- `current` przełączany atomowo dopiero po verify/install/layout success,
+- rollback tylko do istniejącego release z poprawnym manifestem.
+
+## M3B real smoke evidence
+
+Wszystko wykonane wyłącznie w `/tmp`/staging na matce; żadnego rollout na VM ani produkcyjnych unitach:
+
+- portable Python relocation/venv: PASS,
+- final clean bundle tar.gz: ~50 MB, unpacked ~125 MB,
+- manifest verify z tar.gz: PASS,
+- offline install Huba z bundled Python/wheelhouse: PASS,
+- CLI Hub/Agent/Privileged: PASS,
+- installed release verify po venv: PASS,
+- real staging Hub start: PASS,
+- real jednorazowy enrollment staging Agenta: PASS,
+- real Agent outbound connect i status `online`: PASS,
+- identity mode `0600`: PASS,
+- persistent env bez enrollment markerów: PASS,
+- celowa modyfikacja wheel → tamper detected: PASS,
+- systemd parser gate przeciw systemd matki: PASS.
+
+Błędy złapane i naprawione podczas smoke przed rolloutem:
+
+1. import bundled verifier tworzył nieujęty `__pycache__`,
+2. rootowe tworzenie venv modyfikowało `.pyc` bundled runtime,
+3. venv budowany w `.staging-*` miał martwe absolutne shebangi po rename.
 
 ## Bootstrap SSH floty
 
-Dedykowany bootstrap key Sentinel_BS działa na kontach `debian` + passwordless sudo:
+Dedykowany bootstrap key na `debian` + passwordless sudo:
 
 - VM100 `os1.blackserv.eu` — `192.168.0.100`,
 - VM101 `os2.blackserv.eu` — `192.168.1.100`,
 - VM102 `franek.blackserv.eu` — `192.168.2.100`.
 
-Klucz Sentinel_BS został usunięty z kont root. Materiał prywatny nie jest w repo.
+Inventory: wszystkie Debian 12/x86_64/systemd 252; os1 i franek mają systemowy Python 3.11, os2 dodatkowo 3.12. Portable bundle rozwiązuje tę różnicę.
 
-## GitHub access
+## Nadal NIE wykonano
 
-Dedykowany write deploy key dla repo `llipinsk82-rgb/Sentinel_BS` jest skonfigurowany na matce przez alias SSH `github-sentinel-bs`. Pozwala na normalny `git fetch/push` bez PAT i bez przechowywania sekretów w repo.
+- nie utworzono dedykowanego Hub LXC,
+- nie zainstalowano Sentinel_BS na VM100/101/102 ani Proxmoxie,
+- nie zmieniono reverse proxy,
+- nie wystawiono publicznie `/mcp`,
+- nie wdrożono publicznego auth/OAuth/Cloudflare Access,
+- istniejące Bridge i SentinelX pozostają bez zmian.
 
-## Następny etap — M3B
+## Następny etap — M4 Controlled Rollout + Auth
 
 Kolejność CTO:
 
-1. packaging/install layout Huba i agenta,
-2. systemd units + dedicated users/permissions,
-3. reproducible install/upgrade/rollback workflow,
-4. dedykowany lekki LXC dla Huba na Proxmoxie,
-5. kontrolowany deploy Huba i agentów do 3 VM + Proxmox,
-6. osobny auth gate dla MCP,
-7. dopiero po auth: reverse proxy + `mcp.blackserv.eu`,
-8. test z prawdziwej sesji ChatGPT/Codex: restart/add host bez utraty stałego MCP toolsetu.
+1. zaplanować i utworzyć lekki Hub LXC na Proxmoxie z backup/rollback,
+2. zbudować release z opublikowanego M3B `main`,
+3. wdrożyć Hub prywatnie i wykonać health/MCP smoke po LAN,
+4. enrollment + agent rollout po jednym hoście: os1 → os2 → franek → Proxmox,
+5. na każdym hoście sprawdzić policy/capabilities/helper/reconnect,
+6. dodać właściwy auth dla publicznego MCP,
+7. dopiero wtedy reverse proxy/DNS `mcp.blackserv.eu`,
+8. test z prawdziwego ChatGPT/Codex: restart/add host bez utraty stałego toolsetu,
+9. istniejące Bridge wyłączać dopiero po równoważności i okresie obserwacji.
 
-Nie wyłączamy istniejących Bridge/SentinelX podczas migracji.
+## Narzędzia / continuity
 
-## Narzędzia i continuity
+SentinelX na matce pozostaje bootstrap/admin plane. GitHub jest source-of-truth. Superpowers prowadzi planning/TDD/debug/verification. Context7 służy do aktualnej dokumentacji. Automatyzacja `Sentinel_BS Loop` wraca co godzinę do aktualnego HANDOFF.
 
-- SentinelX na matce pozostaje bootstrap/admin plane podczas budowy,
-- GitHub = source-of-truth,
-- Superpowers = planning/TDD/debug/verification/worktrees,
-- Context7 = aktualne API bibliotek,
-- aktywne przypomnienie `Sentinel_BS Loop` wraca co godzinę do niezakończonej pracy,
-- continuity checkpoint: `sentinelx_context_sxc_DH6PYTRD`.
-
-Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream deprecation warnings (`httpx`/AnyIO). Real Uvicorn/MCP/WebSocket integration działa poza tą deprecated ścieżką; warningów nie maskujemy.
+Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream deprecation warnings (`httpx`/AnyIO); realne Uvicorn/MCP/WebSocket integration działa poza tą deprecated ścieżką.

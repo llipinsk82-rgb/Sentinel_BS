@@ -37,7 +37,7 @@ class AgentJobRunner:
         self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
 
     def set_policy(self, policy: LocalPolicy) -> None:
-        self._executor = OperationExecutor(policy)
+        self._executor = self._executor.with_policy(policy)
 
     async def handle_dispatch(self, message: Envelope, send: SendEnvelope) -> None:
         if message.message_type is not MessageType.JOB_DISPATCH:

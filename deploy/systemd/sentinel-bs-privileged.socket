@@ -1,0 +1,13 @@
+[Unit]
+Description=Sentinel_BS Privileged Helper Socket
+
+[Socket]
+ListenStream=/run/sentinel-bs/privileged.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=sentinel-bs-agent
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

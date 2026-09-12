@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+import argparse
+import os
+import pwd
+import grp
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Callable, Sequence
+
+sys.dont_write_bytecode = True
+
+try:
+    from .sentinel_bs_release import ReleaseVerificationError, verify_manifest, validate_release_id
+except ImportError:  # bundled standalone installer
+    from sentinel_bs_release import ReleaseVerificationError, verify_manifest, validate_release_id
+
+
+class InstallError(RuntimeError):
+    pass
+
+
+VenvBuilder = Callable[[Path], None]
+EnrollmentRunner = Callable[[Path, Path, str, str], None]
+
+
+def _under(root: Path, absolute: str) -> Path:
+    path = Path(absolute)
+    if not path.is_absolute():
+        raise InstallError("target path must be absolute")
+    if root == Path("/"):
+        return path
+    return root / path.relative_to("/")
+
+
+def _live_root(root: Path) -> bool:
+    return root.resolve() == Path("/")
+
+
+def _run(command: Sequence[str], *, env: dict[str, str] | None = None) -> None:
+    subprocess.run(list(command), check=True, env=env)
+
+
+def _ensure_system_user(name: str) -> None:
+    try:
+        pwd.getpwnam(name)
+        return
+    except KeyError:
+        pass
+    _run(
+        [
+            "useradd",
+            "--system",
+            "--user-group",
+            "--home-dir",
+            "/nonexistent",
+            "--shell",
+            "/usr/sbin/nologin",
+            name,
+        ]
+    )
+
+
+def _chown(path: Path, user: str, group: str) -> None:
+    uid = pwd.getpwnam(user).pw_uid
+    gid = grp.getgrnam(group).gr_gid
+    os.chown(path, uid, gid)
+
+
+def _write_atomic(path: Path, content: str, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+        os.chmod(path, mode)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
+def _copy_atomic(source: Path, destination: Path, mode: int) -> None:
+    _write_atomic(destination, source.read_text(encoding="utf-8"), mode)
+
+
+def _default_venv_builder(release_dir: Path) -> None:
+    runtime_python = release_dir / "runtime/bin/python3.12"
+    if not runtime_python.is_file():
+        raise InstallError("bundled Python 3.12 runtime missing")
+    venv = release_dir / "venv"
+    clean_env = os.environ.copy()
+    clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    _run([str(runtime_python), "-m", "venv", str(venv)], env=clean_env)
+    pip = venv / "bin/pip"
+    _run(
+        [
+            str(pip),
+            "install",
+            "--no-index",
+            "--find-links",
+            str(release_dir / "wheelhouse"),
+            "sentinel-bs",
+        ],
+        env=clean_env,
+    )
+
+
+
+def _default_enrollment_runner(release_dir: Path, identity_path: Path, hub_http_url: str, value: str) -> None:
+    agent = release_dir / "venv/bin/sentinel-bs-agent"
+    if not agent.is_file():
+        raise InstallError("agent CLI missing from installed release")
+    subprocess.run(
+        [str(agent), "enroll", "--identity-path", str(identity_path), "--hub-http-url", hub_http_url, "--token-stdin"],
+        input=value + "\n", text=True, check=True,
+    )
+
+
+def _atomic_current(link: Path, release_dir: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    temp = link.parent / f".{link.name}.new-{os.getpid()}"
+    if temp.exists() or temp.is_symlink():
+        temp.unlink()
+    relative = os.path.relpath(release_dir, link.parent)
+    temp.symlink_to(relative)
+    os.replace(temp, link)
+
+
+def _install_units(source_release: Path, root: Path, role: str) -> None:
+    units = (
+        ["sentinel-bs-hub.service"]
+        if role == "hub"
+        else [
+            "sentinel-bs-agent.service",
+            "sentinel-bs-privileged.socket",
+            "sentinel-bs-privileged.service",
+        ]
+    )
+    unit_dir = _under(root, "/etc/systemd/system")
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for name in units:
+        source = source_release / "systemd" / name
+        if not source.is_file():
+            raise InstallError(f"missing systemd unit: {name}")
+        _copy_atomic(source, unit_dir / name, 0o644)
+
+
+def _prepare_persistent_layout(
+    root: Path,
+    role: str,
+    *,
+    release_dir: Path,
+    config_source: Path | None,
+    hub_ws_url: str | None,
+    hub_http_url: str | None,
+    enrollment_value: str | None,
+    enrollment_runner: EnrollmentRunner,
+) -> None:
+    etc_dir = _under(root, "/etc/sentinel-bs")
+    state_dir = _under(root, "/var/lib/sentinel-bs")
+    etc_dir.mkdir(parents=True, exist_ok=True)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(etc_dir, 0o750)
+    os.chmod(state_dir, 0o750)
+
+    live = _live_root(root)
+    if live:
+        user = "sentinel-bs-hub" if role == "hub" else "sentinel-bs-agent"
+        _ensure_system_user(user)
+        _chown(state_dir, user, user)
+
+    if role == "agent":
+        if config_source is None or not config_source.is_file():
+            raise InstallError("agent install requires config_source")
+        if not hub_ws_url or not hub_ws_url.startswith(("ws://", "wss://")):
+            raise InstallError("agent install requires ws/wss hub_ws_url")
+
+        identity = etc_dir / "identity.json"
+        if not identity.exists():
+            if not hub_http_url or not hub_http_url.startswith(("http://", "https://")):
+                raise InstallError("first agent install requires http/https hub_http_url")
+            if not enrollment_value or not enrollment_value.strip():
+                raise InstallError("first agent install requires enrollment input")
+            enrollment_runner(release_dir, identity, hub_http_url, enrollment_value)
+        if not identity.is_file():
+            raise InstallError("agent enrollment did not create identity")
+        os.chmod(identity, 0o600)
+
+        _copy_atomic(config_source, etc_dir / "config.yaml", 0o640)
+        _write_atomic(
+            etc_dir / "agent.env",
+            f"SENTINEL_BS_HUB_WS_URL={hub_ws_url}\n",
+            0o640,
+        )
+
+        if live:
+            uid_root = pwd.getpwnam("root").pw_uid
+            gid_agent = grp.getgrnam("sentinel-bs-agent").gr_gid
+            os.chown(etc_dir, uid_root, gid_agent)
+            _chown(etc_dir / "config.yaml", "root", "sentinel-bs-agent")
+            _chown(etc_dir / "agent.env", "root", "sentinel-bs-agent")
+            _chown(identity, "sentinel-bs-agent", "sentinel-bs-agent")
+
+def install_release(
+    source_release: str | Path,
+    *,
+    target_root: str | Path = "/",
+    role: str,
+    config_source: str | Path | None = None,
+    hub_ws_url: str | None = None,
+    hub_http_url: str | None = None,
+    enrollment_value: str | None = None,
+    no_systemctl: bool = False,
+    venv_builder: VenvBuilder = _default_venv_builder,
+    enrollment_runner: EnrollmentRunner = _default_enrollment_runner,
+) -> Path:
+    if role not in {"hub", "agent"}:
+        raise InstallError("role must be hub or agent")
+    source = Path(source_release).resolve()
+    root = Path(target_root).resolve()
+    try:
+        manifest = verify_manifest(source)
+    except ReleaseVerificationError as exc:
+        raise InstallError("release verification failed") from exc
+    release_id = validate_release_id(manifest["release_id"])
+
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    releases.mkdir(parents=True, exist_ok=True)
+    release_dir = releases / release_id
+    if release_dir.exists():
+        raise InstallError("release already installed")
+
+    staging = releases / f".{release_id}.staging-{os.getpid()}"
+    promoted = False
+    try:
+        shutil.copytree(source, staging, symlinks=True)
+        verify_manifest(staging)
+        os.replace(staging, release_dir)
+        promoted = True
+        venv_builder(release_dir)
+        verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
+    except Exception:
+        if staging.exists():
+            shutil.rmtree(staging)
+        if promoted and release_dir.exists():
+            shutil.rmtree(release_dir)
+        raise
+
+    try:
+        _install_units(release_dir, root, role)
+        _prepare_persistent_layout(
+            root,
+            role,
+            release_dir=release_dir,
+            config_source=Path(config_source) if config_source is not None else None,
+            hub_ws_url=hub_ws_url,
+            hub_http_url=hub_http_url,
+            enrollment_value=enrollment_value,
+            enrollment_runner=enrollment_runner,
+        )
+        _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
+        if _live_root(root) and not no_systemctl:
+            _run(["systemctl", "daemon-reload"])
+    except Exception:
+        # Do not point current at a partially configured release.
+        raise
+    return release_dir
+
+
+def rollback_release(
+    target_root: str | Path,
+    release_id: str,
+    *,
+    role: str,
+    no_systemctl: bool = False,
+) -> Path:
+    if role not in {"hub", "agent"}:
+        raise InstallError("role must be hub or agent")
+    try:
+        validate_release_id(release_id)
+    except ValueError as exc:
+        raise InstallError("invalid release id") from exc
+    root = Path(target_root).resolve()
+    release_dir = _under(root, "/opt/sentinel-bs/releases") / release_id
+    if not release_dir.is_dir():
+        raise InstallError("release does not exist")
+    try:
+        verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
+    except ReleaseVerificationError as exc:
+        raise InstallError("release verification failed") from exc
+    _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
+    if _live_root(root) and not no_systemctl:
+        if role == "hub":
+            _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+        else:
+            _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
+            _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
+    return release_dir
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="install.py")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    install = subparsers.add_parser("install")
+    install.add_argument("--source", type=Path, default=Path(__file__).resolve().parent)
+    install.add_argument("--role", choices=["hub", "agent"], required=True)
+    install.add_argument("--root", type=Path, default=Path("/"))
+    install.add_argument("--no-systemctl", action="store_true")
+    install.add_argument("--config", type=Path, default=None)
+    install.add_argument("--hub-ws-url", default=None)
+    install.add_argument("--hub-http-url", default=None)
+    install.add_argument("--enrollment-stdin", action="store_true")
+
+    rollback = subparsers.add_parser("rollback")
+    rollback.add_argument("--role", choices=["hub", "agent"], required=True)
+    rollback.add_argument("--release-id", required=True)
+    rollback.add_argument("--root", type=Path, default=Path("/"))
+    rollback.add_argument("--no-systemctl", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    if args.command == "install":
+        enrollment_value = None
+        if args.enrollment_stdin:
+            enrollment_value = sys.stdin.readline().rstrip("\r\n")
+        result = install_release(
+            args.source,
+            target_root=args.root,
+            role=args.role,
+            config_source=args.config,
+            hub_ws_url=args.hub_ws_url,
+            hub_http_url=args.hub_http_url,
+            enrollment_value=enrollment_value,
+            no_systemctl=args.no_systemctl,
+        )
+    else:
+        result = rollback_release(
+            args.root,
+            args.release_id,
+            role=args.role,
+            no_systemctl=args.no_systemctl,
+        )
+    print(result)
+
+
+if __name__ == "__main__":
+    main()

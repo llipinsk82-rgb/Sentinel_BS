@@ -26,6 +26,7 @@ dev = [
 [project.scripts]
 sentinel-bs-hub = "sentinel_bs_hub.main:main"
 sentinel-bs-agent = "sentinel_bs_agent.main:main"
+sentinel-bs-privileged = "sentinel_bs_agent.privileged:main"
 
 [tool.setuptools.packages.find]
 where = ["shared", "hub", "agent"]

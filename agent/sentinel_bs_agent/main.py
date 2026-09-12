@@ -1,52 +1,130 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 import socket
+import sys
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
 from . import __version__
 from .config import ConfigManager
-from .runtime import AgentRuntime, ensure_identity
+from .identity import AgentIdentityFile, load_identity, save_identity
+from .runtime import AgentRuntime, enroll_once
+
+EnrollCallable = Callable[..., Awaitable[AgentIdentityFile]]
 
 
-async def _run() -> None:
-    hostname = socket.getfqdn()
-    identity_path = Path(
-        os.environ.get("SENTINEL_BS_IDENTITY_PATH", "/etc/sentinel-bs/identity.json")
-    )
-    config_path = Path(
-        os.environ.get("SENTINEL_BS_CONFIG_PATH", "/etc/sentinel-bs/config.yaml")
-    )
-    hub_http_url = os.environ.get(
-        "SENTINEL_BS_HUB_HTTP_URL", "http://127.0.0.1:8780"
-    )
-    hub_ws_url = os.environ.get(
-        "SENTINEL_BS_HUB_WS_URL", "ws://127.0.0.1:8780/agent/ws"
-    )
-    enrollment_token = os.environ.get("SENTINEL_BS_ENROLLMENT_TOKEN")
+def resolve_run_identity(identity_path: str | Path) -> AgentIdentityFile:
+    identity = load_identity(identity_path)
+    if identity is None:
+        raise RuntimeError("agent identity missing; enroll before run")
+    return identity
 
-    identity = await ensure_identity(
-        identity_path,
-        hub_http_url=hub_http_url,
-        enrollment_token=enrollment_token,
-        hostname=hostname,
-        agent_version=__version__,
+
+async def enroll_identity(
+    *,
+    identity_path: str | Path,
+    hub_http_url: str,
+    token: str,
+    hostname: str,
+    enroll_func: EnrollCallable = enroll_once,
+) -> AgentIdentityFile:
+    path = Path(identity_path)
+    if load_identity(path) is not None:
+        raise RuntimeError("identity already exists; rebind is a separate operation")
+    if not token.strip():
+        raise RuntimeError("enrollment value must not be blank")
+    identity = await enroll_func(
+        hub_http_url,
+        token,
+        hostname,
+        __version__,
     )
+    save_identity(path, identity)
+    return identity
+
+
+def _default_identity_path() -> str:
+    return os.environ.get("SENTINEL_BS_IDENTITY_PATH", "/etc/sentinel-bs/identity.json")
+
+
+def _default_config_path() -> str:
+    return os.environ.get("SENTINEL_BS_CONFIG_PATH", "/etc/sentinel-bs/config.yaml")
+
+
+def _default_hub_ws_url() -> str:
+    return os.environ.get("SENTINEL_BS_HUB_WS_URL", "ws://127.0.0.1:8780/agent/ws")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sentinel-bs-agent")
+    subparsers = parser.add_subparsers(dest="command")
+
+    run = subparsers.add_parser("run", help="uruchom enrolled agent")
+    run.add_argument("--identity-path", type=Path, default=Path(_default_identity_path()))
+    run.add_argument("--config-path", type=Path, default=Path(_default_config_path()))
+    run.add_argument("--hub-ws-url", default=_default_hub_ws_url())
+
+    enroll = subparsers.add_parser("enroll", help="wykonaj jednorazowy enrollment hosta")
+    enroll.add_argument("--identity-path", type=Path, default=Path(_default_identity_path()))
+    enroll.add_argument("--hub-http-url", required=True)
+    enroll.add_argument("--hostname", default=None)
+    token_group = enroll.add_mutually_exclusive_group(required=True)
+    token_group.add_argument("--token", default=None)
+    token_group.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="odczytaj enrollment value z jednej linii stdin",
+    )
+
+    return parser
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    values = list(sys.argv[1:] if argv is None else argv)
+    if not values:
+        values = ["run"]
+    return build_parser().parse_args(values)
+
+
+async def _run_agent(args: argparse.Namespace) -> None:
+    identity = resolve_run_identity(args.identity_path)
     runtime = AgentRuntime(
         identity=identity,
-        hostname=hostname,
-        hub_ws_url=hub_ws_url,
-        config_manager=ConfigManager(config_path),
+        hostname=socket.getfqdn(),
+        hub_ws_url=args.hub_ws_url,
+        config_manager=ConfigManager(args.config_path),
     )
     await runtime.run(asyncio.Event())
 
 
-def main() -> None:
+async def _run_enrollment(args: argparse.Namespace) -> None:
+    if args.token_stdin:
+        token = sys.stdin.readline().rstrip("\r\n")
+    else:
+        token = args.token or ""
+    identity = await enroll_identity(
+        identity_path=args.identity_path,
+        hub_http_url=args.hub_http_url,
+        token=token,
+        hostname=args.hostname or socket.getfqdn(),
+    )
+    print(f"enrolled host_id={identity.host_id}")
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
     try:
-        asyncio.run(_run())
+        if args.command == "enroll":
+            asyncio.run(_run_enrollment(args))
+        else:
+            asyncio.run(_run_agent(args))
     except KeyboardInterrupt:
         pass
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 if __name__ == "__main__":

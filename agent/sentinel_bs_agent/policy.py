@@ -13,6 +13,7 @@ class PolicyDenied(PermissionError):
 class CommandRule:
     command: str
     allowed_subcommands: frozenset[str] | None = None
+    privileged: bool = False
 
     def canonical(self) -> dict[str, object]:
         return {
@@ -22,6 +23,7 @@ class CommandRule:
                 if self.allowed_subcommands is not None
                 else None
             ),
+            "privileged": self.privileged,
         }
 
 
@@ -39,12 +41,14 @@ class ServiceRule:
     name: str
     unit: str
     actions: frozenset[str]
+    privileged: bool = False
 
     def canonical(self) -> dict[str, object]:
         return {
             "name": self.name,
             "unit": self.unit,
             "actions": sorted(self.actions),
+            "privileged": self.privileged,
         }
 
 
@@ -92,7 +96,7 @@ class LocalPolicy:
         if capability not in self.capabilities:
             raise PolicyDenied(f"capability not enabled: {capability}")
 
-    def authorize_exec(self, argv: Iterable[str]) -> None:
+    def resolve_exec_rule(self, argv: Iterable[str]) -> CommandRule:
         self.require_capability("exec")
         values = list(argv)
         if not values or not values[0].strip():
@@ -102,18 +106,24 @@ class LocalPolicy:
             if rule.command != command:
                 continue
             if rule.allowed_subcommands is None:
-                return
+                return rule
             if len(values) >= 2 and values[1] in rule.allowed_subcommands:
-                return
+                return rule
             raise PolicyDenied("subcommand denied")
         raise PolicyDenied("command denied")
+
+    def authorize_exec(self, argv: Iterable[str]) -> None:
+        self.resolve_exec_rule(argv)
 
     def authorize_script(self, interpreter: str) -> None:
         self.require_capability("script_run")
         command = Path(interpreter).name
         for rule in self.command_rules:
-            if rule.command == command and rule.allowed_subcommands is None:
-                return
+            if rule.command != command or rule.allowed_subcommands is not None:
+                continue
+            if rule.privileged:
+                raise PolicyDenied("privileged script_run denied")
+            return
         raise PolicyDenied("interpreter denied")
 
     def authorize_read(self, path: str | Path) -> Path:
@@ -133,14 +143,17 @@ class LocalPolicy:
                 return candidate
         raise PolicyDenied("write path denied" if write else "path denied")
 
-    def resolve_service(self, name: str, action: str) -> str:
+    def resolve_service_rule(self, name: str, action: str) -> ServiceRule:
         self.require_capability("services")
         for rule in self.service_rules:
             if rule.name == name:
                 if action not in rule.actions:
                     raise PolicyDenied("service action denied")
-                return rule.unit
+                return rule
         raise PolicyDenied("service denied")
+
+    def resolve_service(self, name: str, action: str) -> str:
+        return self.resolve_service_rule(name, action).unit
 
     def authorize_git(self, repo_path: str | Path, action: str) -> Path:
         self.require_capability("git")

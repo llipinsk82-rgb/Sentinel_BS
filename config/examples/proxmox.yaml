@@ -4,12 +4,16 @@ agent:
 allowed_commands:
   - command: pct
     allowed_subcommands: [list, status, start, reboot]
+    privileged: true
   - command: qm
     allowed_subcommands: [list, status, start, reboot]
+    privileged: true
   - command: pvesh
     allowed_subcommands: [get]
+    privileged: true
   - command: pvesm
     allowed_subcommands: [status]
+    privileged: true
 
 file_ops:
   paths:

@@ -17,6 +17,7 @@ services:
   app:
     unit: blackserv-app.service
     actions: [status, restart, is-active]
+    privileged: true
 
 features:
   exec: true
