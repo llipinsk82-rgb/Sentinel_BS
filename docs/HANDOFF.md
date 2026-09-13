@@ -30,7 +30,6 @@ GitHub `main` wskazuje zamknięte M4A Internal Rollout: `fb30158e76b1c37968c10b0
 - DNS `mcp.blackserv.eu` istnieje i obecnie wskazuje na publiczny origin `135.125.222.94`; publiczne 80/443 są DNAT do os2 `192.168.1.100`, gdzie działa istniejący Nginx.
 - Cloudflare oficjalny plugin/MCP na Codex CLI VM101 został OAuth-autoryzowany; `codex mcp list` pokazuje `cloudflare https://mcp.cloudflare.com/mcp enabled OAuth`.
 - Codex CLI VM101: `0.154.0`, `codex exec` zdalnie potwierdzony `CODEX_OK`; może być używany jako kontrolowany worker do Cloudflare inventory/config po spec gate.
-- VM101 była niespodziewanie `stopped`; została uruchomiona z Proxmoxa. Przyczyna zatrzymania nie została jeszcze ustalona. Po starcie QGA/Codex działają.
 - continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 9.
 - read-only Cloudflare inventory przez Codex/Cloudflare MCP PASS: account `BlackAngel`; zone `blackserv.eu`; `mcp.blackserv.eu` = A `135.125.222.94`, `proxied=false`; brak istniejącej Access app dla tego hostname; Team Domain `long-star-c310.cloudflareaccess.com`.
 - niezależny security review specu przez Codex PASS po poprawkach: blocker dotyczący peer-IP usunięty przez jawne `uvicorn proxy_headers=False`; dopisano CT103 network allowlist, ordered public rollback, Managed OAuth/RFC8707 client acceptance i explicit JWT forwarding/validation.
@@ -38,7 +37,7 @@ GitHub `main` wskazuje zamknięte M4A Internal Rollout: `fb30158e76b1c37968c10b0
 - bieżące guest RAM podczas diagnozy: os1 ~0.6 GiB used / 7.8 GiB; os2 ~1.3 GiB / 15 GiB; franek ~1.4 GiB / 7.8 GiB. VM configs nie mają ustawionego dynamicznego minimum `balloon`, więc host ma ryzykowny statyczny max 32 GiB VM na ~31 GiB fizycznego RAM plus CT/host. Remediation wymaga osobnego review; nocą nie zmieniono pamięci.
 - VM101 stop root cause ustalony: Proxmox global OOM 2026-09-13 21:42:18 zabił proces KVM VM101. Host ma ~31 GiB RAM + 2 GiB swap, podczas gdy statyczne max VM to 8+16+8 GiB plus CT103/host; swap był praktycznie wyczerpany. Nie zmieniono jeszcze alokacji/ballooningu bez osobnego review.
 
-Następny obowiązkowy gate: human review/akceptacja zapisanego spec M4B, następnie `writing-plans` -> TDD. Spec ma self-review + niezależny Codex security review i jest gotowy do tego gate. Do czasu akceptacji brak zmian live w Cloudflare/Nginx/Hubie.
+Spec M4B został zaakceptowany przez ownera (`GO`). Plan implementacyjny: `docs/superpowers/plans/2026-09-13-m4b-auth-public.md`; self-review PASS. Następny krok: Task 1 TDD (`PublicAuthSettings` + peer classifier), potem kolejne taski inline przez `executing-plans`. Live Cloudflare/Nginx/Hub rollout dopiero po pełnym zielonym code/release gate.
 
 ## Source of truth
 
@@ -142,7 +141,7 @@ Nadal NIE wykonano w M4B:
 
 ## Następny etap — M4B Auth/Public
 
-Kolejność CTO po wymaganej akceptacji specu:
+Kolejność CTO po zaakceptowanym specu:
 
 1. `writing-plans` i TDD implementacji MCP-only auth middleware/JWT verifier,
 2. pełny gate Python 3.12/3.13 i prywatny MCP regression,
