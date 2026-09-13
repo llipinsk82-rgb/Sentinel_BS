@@ -129,28 +129,28 @@ Dedykowany bootstrap key na `debian` + passwordless sudo:
 
 Inventory: wszystkie Debian 12/x86_64/systemd 252; os1 i franek mają systemowy Python 3.11, os2 dodatkowo 3.12. Portable bundle rozwiązuje tę różnicę.
 
-## Nadal NIE wykonano
+## M4 status po M4A
 
-- nie utworzono dedykowanego Hub LXC,
-- nie zainstalowano Sentinel_BS na VM100/101/102 ani Proxmoxie,
-- nie zmieniono reverse proxy,
+M4A zrealizowało wcześniejsze punkty rolloutowe: dedykowany Hub LXC CT103 istnieje, Sentinel_BS jest wdrożony na VM100/101/102 i Proxmoxie, a prywatny MCP acceptance/reconnect zakończył się PASS. Szczegóły i exact SHA są w sekcji `M4A — ZAKOŃCZONE` powyżej.
+
+Nadal NIE wykonano w M4B:
+
+- nie zmieniono reverse proxy dla publicznego Sentinel_BS MCP,
 - nie wystawiono publicznie `/mcp`,
 - nie wdrożono publicznego auth/OAuth/Cloudflare Access,
 - istniejące Bridge i SentinelX pozostają bez zmian.
 
-## Następny etap — M4 Controlled Rollout + Auth
+## Następny etap — M4B Auth/Public
 
-Kolejność CTO:
+Kolejność CTO po wymaganej akceptacji specu:
 
-1. zaplanować i utworzyć lekki Hub LXC na Proxmoxie z backup/rollback,
-2. zbudować release z opublikowanego M3B `main`,
-3. wdrożyć Hub prywatnie i wykonać health/MCP smoke po LAN,
-4. enrollment + agent rollout po jednym hoście: os1 → os2 → franek → Proxmox,
-5. na każdym hoście sprawdzić policy/capabilities/helper/reconnect,
-6. dodać właściwy auth dla publicznego MCP,
-7. dopiero wtedy reverse proxy/DNS `mcp.blackserv.eu`,
-8. test z prawdziwego ChatGPT/Codex: restart/add host bez utraty stałego toolsetu,
-9. istniejące Bridge wyłączać dopiero po równoważności i okresie obserwacji.
+1. `writing-plans` i TDD implementacji MCP-only auth middleware/JWT verifier,
+2. pełny gate Python 3.12/3.13 i prywatny MCP regression,
+3. release/upgrade CT103 z potwierdzonym private recovery,
+4. dedykowany, zamknięty Nginx vhost `mcp.blackserv.eu` z rollbackiem,
+5. osobna Cloudflare Access application + Managed OAuth zgodnie ze specem,
+6. publiczny acceptance Codex/ChatGPT, 10/10 tools, audit i invalid-auth deny,
+7. publikacja M4B do `main` dopiero po pełnym live gate.
 
 ## Narzędzia / continuity
 
