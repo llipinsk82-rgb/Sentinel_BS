@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from enum import Enum
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from typing import Protocol
+
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .cloudflare_access import CloudflareAccessError
 
 Network = IPv4Network | IPv6Network
 DEFAULT_INTERNAL_CIDRS = "127.0.0.0/8,::1/128"
@@ -84,3 +90,88 @@ def classify_peer(ip: str, settings: PublicAuthSettings) -> PeerKind:
     if any(peer in network for network in settings.trusted_proxy_networks):
         return PeerKind.PROXY
     return PeerKind.UNTRUSTED
+
+
+logger = logging.getLogger(__name__)
+_FORBIDDEN_BODY = b'{"detail":"forbidden"}'
+
+
+class AccessVerifier(Protocol):
+    async def verify(self, token: str) -> dict[str, object]: ...
+
+
+class MCPPublicAuthMiddleware:
+    def __init__(
+        self,
+        app: ASGIApp,
+        settings: PublicAuthSettings,
+        *,
+        verifier: AccessVerifier | None = None,
+    ) -> None:
+        self.app = app
+        self.settings = settings
+        self.verifier = verifier
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        client = scope.get("client")
+        peer_ip = client[0] if client else ""
+        peer_kind = classify_peer(peer_ip, self.settings)
+
+        if peer_kind is PeerKind.INTERNAL:
+            await self.app(scope, receive, send)
+            return
+
+        if peer_kind is PeerKind.PROXY:
+            token = _single_header(scope, b"cf-access-jwt-assertion")
+            if not token:
+                await self._deny(send, "missing_assertion")
+                return
+            if self.verifier is None:
+                await self._deny(send, "auth_unavailable")
+                return
+            try:
+                await self.verifier.verify(token)
+            except CloudflareAccessError as exc:
+                await self._deny(send, exc.reason)
+                return
+            await self.app(scope, receive, send)
+            return
+
+
+        await self._deny(send, "untrusted_peer")
+
+    async def _deny(self, send: Send, reason: str) -> None:
+        logger.warning("MCP public auth denied: %s", reason)
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(_FORBIDDEN_BODY)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": _FORBIDDEN_BODY})
+
+
+def _single_header(scope: Scope, name: bytes) -> str | None:
+    values = [
+        value
+        for key, value in scope.get("headers", [])
+        if key.lower() == name
+    ]
+    if len(values) != 1:
+        return None
+    try:
+        return values[0].decode("ascii")
+    except UnicodeDecodeError:
+        return None

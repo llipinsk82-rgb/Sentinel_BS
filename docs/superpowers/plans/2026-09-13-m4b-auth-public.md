@@ -147,7 +147,7 @@ git commit -m "feat: verify Cloudflare Access assertions"
 - Proxy peer -> require `Cf-Access-Jwt-Assertion` and await verifier.
 - Untrusted peer -> 403.
 
-- [ ] **Step 1: Write RED middleware tests**
+- [x] **Step 1: Write RED middleware tests**
 
 Use a minimal ASGI downstream app returning `200` and `httpx.ASGITransport(client=(ip, port))` where supported; otherwise invoke middleware directly with synthetic ASGI scopes. Cover:
 
@@ -162,21 +162,21 @@ Use a minimal ASGI downstream app returning `200` and `httpx.ASGITransport(clien
 
 Assert 403 body is generic and contains no token/error internals.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run: `./.venv/bin/python -m pytest tests/test_mcp_public_auth_middleware.py -q`
 Expected: FAIL due missing middleware.
 
-- [ ] **Step 3: Implement middleware**
+- [x] **Step 3: Implement middleware**
 
 Read only `scope["client"][0]` for peer trust. Header lookup may read `cf-access-jwt-assertion` solely as a credential, never as a trust source. On failure send a fixed JSON/plain response with status 403 and log only a reason category using module logger.
 
-- [ ] **Step 4: Run target and regression**
+- [x] **Step 4: Run target and regression**
 
 Run: `./.venv/bin/python -m pytest tests/test_mcp_public_auth_middleware.py -q && ./RUN_TESTS.sh`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hub/sentinel_bs_hub/public_auth.py tests/test_mcp_public_auth_middleware.py
