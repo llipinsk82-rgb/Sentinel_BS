@@ -39,7 +39,8 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - rollout ujawnił drugi bug: installer przełączał `current`, ale nie restartował już aktywnego procesu. Source-of-truth fix jest GREEN (`117 passed`): Hub restart po aktywacji release; enrolled agent restartuje się po upgrade, deferred agent pozostaje zatrzymany.
 - aktywny Hub został ręcznie zrestartowany na release `5772cc12a70390a8b76e1f549b3121d08ad4a6d0`; proces i env potwierdzone, 4/4 agenty wróciły online bez reenrollmentu.
 - realny prywatny MCP acceptance PASS: dokładnie 10 tools, `hostname` SUCCESS na os1/os2/franek/proxmox, `pvesh get /nodes` SUCCESS przez privileged helper, `qm destroy 100` DENY (`subcommand denied`), audit działa.
-- następny gate: restart tylko os1 agenta w trakcie żywej sesji MCP i potwierdzenie reconnect + niezmiennego 10-tool schema; potem SentinelX/Bridge health.
+- reconnect acceptance PASS w tej samej sesji MCP: os1 PID `318490 -> 318674`, host_id pozostał `d7f253f3-08ff-4820-bb8e-7b35035c5a37`, status wrócił `online`, post-reconnect `hostname` SUCCESS, tool schema nadal dokładnie 10/10.
+- następny gate: potwierdzić SentinelX i istniejący Franek Bridge po rollout, potem finalny 3.12/3.13 gate, final release alignment, publication M4A.
 - publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth
