@@ -41,7 +41,8 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - realny prywatny MCP acceptance PASS: dokładnie 10 tools, `hostname` SUCCESS na os1/os2/franek/proxmox, `pvesh get /nodes` SUCCESS przez privileged helper, `qm destroy 100` DENY (`subcommand denied`), audit działa.
 - reconnect acceptance PASS w tej samej sesji MCP: os1 PID `318490 -> 318674`, host_id pozostał `d7f253f3-08ff-4820-bb8e-7b35035c5a37`, status wrócił `online`, post-reconnect `hostname` SUCCESS, tool schema nadal dokładnie 10/10.
 - fallback plane PASS: SentinelX host `blackserv.eu` jest operational; `franek-bridge.service` active/running i właściwy prywatny health zwraca `status=ok`, version `0.3`.
-- Task 7 live acceptance jest kompletny. Następny gate: finalny regression Python 3.12/3.13, build jednego finalnego M4A release, wyrównanie Hub + 4 agentów do tego SHA i publication M4A.
+- Task 7 live acceptance jest kompletny. Finalny code gate PASS: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`; compileall/diff/marker scan PASS.
+- następny gate: build jednego finalnego M4A release z clean HEAD, wyrównanie Hub + 4 agentów do tego SHA, live health i publication M4A.
 - publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth
