@@ -36,10 +36,10 @@
 - Hub unit nie hardcoduje `--host 127.0.0.1`; używa istniejących defaultów CLI/env.
 - Default staging nadal pozostaje `127.0.0.1:8780`; rollout M4A jawnie ustawia `0.0.0.0:8780`.
 
-- [ ] Step 1 RED: test default hub.env oraz explicit private bind override.
-- [ ] Step 2 GREEN: minimalna implementacja installer/unit.
-- [ ] Step 3: target tests + full regression.
-- [ ] Step 4: commit `build: make hub bind deployment-configurable`.
+- [x] Step 1 RED: test default hub.env oraz explicit private bind override.
+- [x] Step 2 GREEN: minimalna implementacja installer/unit.
+- [x] Step 3: target tests + full regression.
+- [x] Step 4: commit `build: make hub bind deployment-configurable`.
 
 ### Task 2: Produkcyjne profile czterech hostów
 
@@ -56,10 +56,10 @@
 - Proxmox: `pct/qm/pvesh/pvesm` privileged z kontrolowanymi subcommandami; `destroy` DENY.
 - Smoke operation na każdym hoście: `hostname` oraz `uptime`; Proxmox dodatkowo `pvesh get /nodes`.
 
-- [ ] Step 1 RED: parse + expected capabilities + destructive Proxmox denial.
-- [ ] Step 2 GREEN: cztery profile bez sekretów.
-- [ ] Step 3: full regression + diff check.
-- [ ] Step 4: commit `config: add BlackServ production host profiles`.
+- [x] Step 1 RED: parse + expected capabilities + destructive Proxmox denial.
+- [x] Step 2 GREEN: cztery profile bez sekretów.
+- [x] Step 3: full regression + diff check.
+- [x] Step 4: commit `config: add BlackServ production host profiles`.
 
 ### Task 3: Release candidate M4A
 
@@ -70,9 +70,9 @@
 - Portable runtime: `/opt/bs-sandbox/.uv-python/cpython-3.12.14-linux-x86_64-gnu`.
 - Artifact lives under `/tmp/sentinel-bs-m4a-*` and manifest release id equals exact Git HEAD.
 
-- [ ] Step 1: full Python 3.12 regression + compile/diff gate.
-- [ ] Step 2: build tar.gz from clean committed HEAD.
-- [ ] Step 3: verify manifest and record SHA/path in operational checkpoint only, not Git secrets.
+- [x] Step 1: full Python 3.12 regression + compile/diff gate.
+- [x] Step 2: build tar.gz from clean committed HEAD.
+- [x] Step 3: verify manifest and record SHA/path in operational checkpoint only, not Git secrets.
 
 ### Task 4: Create private Hub LXC CT103
 
@@ -91,11 +91,11 @@
 - searchdomain: `blackserv.eu`
 - onboot: 1
 
-- [ ] Step 1: recheck VMID 103 and IP candidate immediately before create.
-- [ ] Step 2: download Debian template if missing.
-- [ ] Step 3: create and start CT103; no public interface.
-- [ ] Step 4: verify hostname/IP/gateway/DNS and memory footprint.
-- [ ] Step 5: confirm VM100/101/102 remain running with unchanged PIDs.
+- [x] Step 1: recheck VMID 103 and IP candidate immediately before create.
+- [x] Step 2: download Debian template if missing.
+- [x] Step 3: create and start CT103; no public interface.
+- [x] Step 4: verify hostname/IP/gateway/DNS and memory footprint.
+- [x] Step 5: confirm VM100/101/102 remain running with unchanged PIDs.
 
 ### Task 5: Deploy Hub internally
 
@@ -106,12 +106,14 @@
 - Health: `GET http://192.168.1.200:8780/healthz` from Proxmox and all 3 VMs.
 - `/mcp` remains private; no reverse proxy/DNS change.
 
-- [ ] Step 1: install verified bundle offline.
-- [ ] Step 2: enable/start Hub and verify systemd/journal.
-- [ ] Step 3: four-source private health checks.
-- [ ] Step 4: backup initial Hub DB before first fleet enrollment.
+- [x] Step 1: install verified bundle offline.
+- [x] Step 2: enable/start Hub and verify systemd/journal.
+- [x] Step 3: four-source private health checks.
+- [x] Step 4: backup initial Hub DB before first fleet enrollment.
 
 ### Task 6: Enroll and install four agents
+
+**Live checkpoint 2026-09-13:** release/profile/helper layout jest gotowy na os1, os2, franek i Proxmox; dołączenie hostów i online gate pozostają do wykonania.
 
 **Targets:**
 - VM100 `os1.blackserv.eu` / `192.168.0.100` via `debian` + sudo.

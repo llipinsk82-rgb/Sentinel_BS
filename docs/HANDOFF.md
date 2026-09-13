@@ -1,23 +1,6 @@
-## M4A Internal Rollout — stan bieżący
-
-- Proxmox node rename domknięty: node `blackserv`, FQDN `blackserv.eu`; stare `new` usunięte po health gate PASS.
-- Rollback backup rename: `/var/backups/pve-rename-20260913T094629Z`.
-- VM100/101/102 przeszły rename bez restartu guestów; PID-y zachowane.
-- M4A worktree: `feature/m4a-internal-rollout`.
-- plan: `docs/superpowers/plans/2026-09-13-m4a-internal-rollout.md`.
-- baseline M4A po Task 2: `111 passed` na Pythonie 3.12.14.
-- release candidate: `d13d42fb3f47703409d30007024ca265bdf210b5`, tar.gz ~50 MB, manifest PASS.
-- CT103 `hub.blackserv.eu` utworzony jako unprivileged Debian 12 LXC: `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
-- `sentinel-bs-hub.service` na CT103 jest active; prywatny bind `0.0.0.0:8780`; health PASS z matki i VM100/101/102.
-- Hub DB checkpoint sprzed enrollmentów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
-- QEMU Guest Agent działa na VM100/101/102 i jest preferowaną drogą rolloutową z matki.
-- os1 ma już staged: `/tmp/sentinel-bs-m4a.tar.gz`, `/tmp/sentinel-bs-profile.yaml`, `/tmp/sentinel-bs-enroll`; agent nie jest jeszcze potwierdzony jako zainstalowany/online.
-- os2/franek/proxmox agent rollout jeszcze nie wykonany.
-- publiczny `mcp.blackserv.eu` i auth należą do M4B i nie są jeszcze wystawione.
-
 # Sentinel_BS — HANDOFF
 
-Aktualizacja: 2026-09-12
+Aktualizacja: 2026-09-13
 
 ## Stan bieżący
 
@@ -34,6 +17,24 @@ M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + A
 - finalny lokalny gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS
 
 Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS.
+
+## M4A Internal Rollout — stan bieżący
+
+- Proxmox rename zakończony: node `blackserv`, FQDN `blackserv.eu`; stare `new` usunięte po pełnym health gate PASS.
+- Rollback backup rename: `/var/backups/pve-rename-20260913T094629Z`.
+- VM100/101/102 nie były restartowane podczas rename; PID-y pozostały 1929/1986/2093.
+- branch/worktree: `feature/m4a-internal-rollout` / `.worktrees/m4a-internal-rollout`.
+- plan: `docs/superpowers/plans/2026-09-13-m4a-internal-rollout.md`.
+- pełny suite po dodaniu deferred enrollment: Python 3.12.14 `112 passed`.
+- wspólny release Huba i czterech layoutów agentów: `f083c04fbbfac4360c6689b117dd3430decc1e88`.
+- CT103 `hub.blackserv.eu`: Debian 12 unprivileged LXC, `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
+- `sentinel-bs-hub.service` active na `0.0.0.0:8780`; private health PASS z matki i VM100/101/102.
+- Hub DB checkpoint sprzed dołączania hostów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
+- os1/os2/franek/proxmox mają release `f083c04...`, produkcyjny profile i aktywny `sentinel-bs-privileged.socket`.
+- na wszystkich 4 hostach identity jest celowo nieobecne; `sentinel-bs-agent.service` nie jest jeszcze uruchomiony.
+- QEMU Guest Agent działa na VM100/101/102 i jest rollout plane z matki.
+- następny gate: jednorazowe dołączenie 4 hostów, start agentów, Hub registry 4/4 online, MCP E2E i reconnect smoke.
+- publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth
 
