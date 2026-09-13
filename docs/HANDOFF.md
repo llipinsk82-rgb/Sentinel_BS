@@ -34,7 +34,9 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - enrollment zakończony: os1/os2/franek/proxmox mają osobne host_id i identity `0600`; wszystkie 4 `sentinel-bs-agent.service` są active.
 - Hub registry pokazuje dokładnie 4/4 production hosty `online`; Proxmoxowy pierwszy `curl` był race w tej samej sekundzie co WebSocket hello, kolejny odczyt potwierdził `online`.
 - QEMU Guest Agent działa na VM100/101/102 i pozostaje rollout plane z matki.
-- następny gate: MCP E2E na 4 hostach, Proxmox privileged allow/deny i reconnect os1 bez schema churn.
+- pierwszy realny MCP E2E na prywatnym IP ujawnił `421 Invalid Host header`; root cause: MCP SDK 1.30.0 auto-enabluje DNS-rebinding protection dla domyślnego `127.0.0.1`.
+- source-of-truth fix jest GREEN (`114 passed`): jawne `SENTINEL_BS_MCP_ALLOWED_HOSTS/ORIGINS`, ochrona pozostaje włączona; deployment fixu do CT103 jeszcze przed nami.
+- następny gate: zbudować/deploynąć clean release z allowlistą `192.168.1.200:8780`, ponowić MCP E2E, Proxmox privileged allow/deny i reconnect os1 bez schema churn.
 - publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth
