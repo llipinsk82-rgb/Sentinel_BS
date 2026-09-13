@@ -18,3 +18,61 @@ def test_token_create_prints_token_once_and_db_keeps_only_hash(tmp_path, capsys)
     assert len(rows) == 1
     assert rows[0][0] != token
     assert rows[0][2] is None
+
+
+def test_serve_disables_uvicorn_proxy_headers(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(app, **kwargs):
+        captured["app"] = app
+        captured.update(kwargs)
+
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)
+    main(["serve", "--db", str(tmp_path / "hub.db")])
+
+    assert captured["proxy_headers"] is False
+
+
+def test_cloudflare_mode_requires_team_domain_and_audience(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "sentinel_bs_hub.main.uvicorn.run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("uvicorn must not start")),
+    )
+    monkeypatch.setenv("SENTINEL_BS_MCP_PUBLIC_AUTH", "cloudflare-access")
+    monkeypatch.delenv("SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("SENTINEL_BS_CF_ACCESS_AUD", raising=False)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="Cloudflare"):
+        main(["serve", "--db", str(tmp_path / "hub.db")])
+
+
+def test_cloudflare_env_is_wired_into_app(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(app, **kwargs):
+        captured["app"] = app
+        captured.update(kwargs)
+
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)
+    monkeypatch.setenv("SENTINEL_BS_MCP_PUBLIC_AUTH", "cloudflare-access")
+    monkeypatch.setenv(
+        "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS",
+        "127.0.0.0/8,::1/128,192.168.1.254/32",
+    )
+    monkeypatch.setenv("SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS", "192.168.1.100/32")
+    monkeypatch.setenv(
+        "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN",
+        "https://long-star-c310.cloudflareaccess.com",
+    )
+    monkeypatch.setenv("SENTINEL_BS_CF_ACCESS_AUD", "fixture-aud")
+
+    main(["serve", "--db", str(tmp_path / "hub.db")])
+
+    settings = captured["app"].state.public_auth_settings
+    assert settings.mode == "cloudflare-access"
+    assert settings.team_domain == "https://long-star-c310.cloudflareaccess.com"
+    assert settings.audience == "fixture-aud"
+    assert str(settings.trusted_internal_networks[-1]) == "192.168.1.254/32"
+    assert str(settings.trusted_proxy_networks[0]) == "192.168.1.100/32"

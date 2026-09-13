@@ -8,8 +8,10 @@ from typing import Sequence
 import uvicorn
 
 from .app import create_app
+from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
+from .public_auth import DEFAULT_INTERNAL_CIDRS, PublicAuthSettings
 from .storage import SQLiteStorage
 
 
@@ -73,14 +75,36 @@ def main(argv: Sequence[str] | None = None) -> None:
     mcp_allowed_origins = _csv_env(
         "SENTINEL_BS_MCP_ALLOWED_ORIGINS", DEFAULT_MCP_ALLOWED_ORIGINS
     )
+    public_auth_settings = PublicAuthSettings.from_values(
+        mode=os.environ.get("SENTINEL_BS_MCP_PUBLIC_AUTH", "off"),
+        trusted_internal_cidrs=os.environ.get(
+            "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS", DEFAULT_INTERNAL_CIDRS
+        ),
+        trusted_proxy_cidrs=os.environ.get(
+            "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS", ""
+        ),
+        team_domain=os.environ.get("SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN"),
+        audience=os.environ.get("SENTINEL_BS_CF_ACCESS_AUD"),
+    )
+    access_verifier = None
+    if public_auth_settings.mode == "cloudflare-access":
+        assert public_auth_settings.team_domain is not None
+        assert public_auth_settings.audience is not None
+        access_verifier = CloudflareAccessVerifier(
+            team_domain=public_auth_settings.team_domain,
+            audience=public_auth_settings.audience,
+        )
     uvicorn.run(
         create_app(
             storage=storage,
             mcp_allowed_hosts=mcp_allowed_hosts,
             mcp_allowed_origins=mcp_allowed_origins,
+            public_auth_settings=public_auth_settings,
+            access_verifier=access_verifier,
         ),
         host=host,
         port=port,
+        proxy_headers=False,
     )
 
 

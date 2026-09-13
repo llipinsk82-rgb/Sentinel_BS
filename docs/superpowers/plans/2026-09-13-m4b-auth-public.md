@@ -198,24 +198,24 @@ git commit -m "feat: gate MCP requests by peer and Access JWT"
 - `main()` reads `SENTINEL_BS_MCP_PUBLIC_AUTH`, `SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS`, `SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS`, `SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN`, `SENTINEL_BS_CF_ACCESS_AUD`.
 - `uvicorn.run(..., proxy_headers=False)` is mandatory.
 
-- [ ] **Step 1: Write RED CLI/wiring tests**
+- [x] **Step 1: Write RED CLI/wiring tests**
 
 Patch `uvicorn.run` and assert `proxy_headers is False`. Assert Cloudflare mode without team domain/AUD exits before starting Uvicorn. Assert environment values produce expected `PublicAuthSettings`.
 
-- [ ] **Step 2: Write RED integration tests around real MCP child app**
+- [x] **Step 2: Write RED integration tests around real MCP child app**
 
 Create a Hub with `cloudflare-access` settings plus injected verifier. Test trusted internal peer can initialize/list tools and still sees exactly the existing 10 tools. Test proxy peer without JWT gets 403; proxy peer with accepted JWT reaches MCP. Test `/healthz` remains unaffected by MCP auth middleware.
 
-- [ ] **Step 3: Implement minimal wiring**
+- [x] **Step 3: Implement minimal wiring**
 
 Construct settings in `main.py`, construct verifier only for `cloudflare-access`, wrap `mcp_http_app` before the final mount, and leave every explicit FastAPI route above it untouched.
 
-- [ ] **Step 4: Run targeted and full suite**
+- [x] **Step 4: Run targeted and full suite**
 
 Run: `./.venv/bin/python -m pytest tests/test_hub_cli.py tests/test_mcp_transport.py tests/test_m4b_auth_integration.py -q && ./RUN_TESTS.sh`
 Expected: PASS and exact tool count unchanged.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hub/sentinel_bs_hub/app.py hub/sentinel_bs_hub/main.py tests/test_hub_cli.py tests/test_mcp_transport.py tests/test_m4b_auth_integration.py

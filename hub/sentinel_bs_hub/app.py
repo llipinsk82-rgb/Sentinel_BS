@@ -18,9 +18,11 @@ from sentinel_bs_shared.protocol import (
 )
 
 from .broker import JobBroker, JobProtocolError
+from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
+from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
@@ -42,6 +44,8 @@ def create_app(
     *,
     mcp_allowed_hosts: list[str] | None = None,
     mcp_allowed_origins: list[str] | None = None,
+    public_auth_settings: PublicAuthSettings | None = None,
+    access_verifier: CloudflareAccessVerifier | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -60,6 +64,12 @@ def create_app(
         allowed_origins=mcp_allowed_origins,
     )
     mcp_http_app = mcp_server.streamable_http_app()
+    if public_auth_settings is not None and public_auth_settings.mode == "cloudflare-access":
+        mcp_http_app = MCPPublicAuthMiddleware(
+            mcp_http_app,
+            public_auth_settings,
+            verifier=access_verifier,
+        )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -80,6 +90,7 @@ def create_app(
     app.state.jobs = jobs
     app.state.mcp_tools = mcp_tools
     app.state.mcp_server = mcp_server
+    app.state.public_auth_settings = public_auth_settings
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
