@@ -1,0 +1,40 @@
+agent:
+  label: proxmox
+
+allowed_commands:
+  - hostname
+  - uptime
+  - df
+  - free
+  - command: pct
+    allowed_subcommands: [list, status, start, reboot]
+    privileged: true
+  - command: qm
+    allowed_subcommands: [list, status, start, reboot]
+    privileged: true
+  - command: pvesh
+    allowed_subcommands: [get]
+    privileged: true
+  - command: pvesm
+    allowed_subcommands: [status]
+    privileged: true
+
+file_ops:
+  paths:
+    - path: /etc/pve
+      access: r
+    - path: /var/log
+      access: r
+
+features:
+  exec: true
+  files: true
+  heartbeat: true
+
+limits:
+  max_timeout_seconds: 60
+  max_output_bytes: 65536
+  max_read_bytes: 262144
+  max_write_bytes: 65536
+  max_parallel_jobs: 1
+  job_cache_size: 128

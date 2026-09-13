@@ -1,0 +1,38 @@
+agent:
+  label: franek
+
+allowed_commands:
+  - hostname
+  - uptime
+  - df
+  - free
+  - journalctl
+
+file_ops:
+  paths:
+    - path: /etc
+      access: r
+    - path: /var/log
+      access: r
+    - path: /opt
+      access: rw
+    - path: /srv
+      access: rw
+    - path: /var/www
+      access: rw
+    - path: /home/debian
+      access: rw
+
+features:
+  exec: true
+  files: true
+  git: true
+  heartbeat: true
+
+limits:
+  max_timeout_seconds: 120
+  max_output_bytes: 65536
+  max_read_bytes: 262144
+  max_write_bytes: 262144
+  max_parallel_jobs: 2
+  job_cache_size: 128
