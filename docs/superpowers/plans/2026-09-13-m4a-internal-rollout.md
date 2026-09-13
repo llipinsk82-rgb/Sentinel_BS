@@ -142,8 +142,8 @@
 - Proxmox privileged helper executes allowed `pvesh get /nodes`; destructive `pct/qm destroy` remains denied locally.
 - Restart os1 agent only; Hub/MCP and other three hosts remain online; os1 reconnects without tool schema change.
 
-- [ ] Step 1: run four-host MCP smoke.
-- [ ] Step 2: run Proxmox privileged helper smoke + denial test.
+- [x] Step 1: run four-host MCP smoke.
+- [x] Step 2: run Proxmox privileged helper smoke + denial test.
 - [ ] Step 3: restart one agent and verify reconnect continuity.
 - [ ] Step 4: verify existing SentinelX/Bridge still healthy.
 
