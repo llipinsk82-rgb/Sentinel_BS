@@ -208,3 +208,27 @@ def test_venv_is_built_only_after_release_has_final_sha_path(tmp_path) -> None:
     assert seen == [installed]
     assert installed.name == release_id
     assert ".staging-" not in str(installed)
+
+
+def test_agent_install_can_defer_enrollment_without_identity(tmp_path) -> None:
+    source = _release(tmp_path, "8" * 40)
+    root = tmp_path / "root"
+    config = tmp_path / "agent.yaml"
+    config.write_text("label: os1\ncapabilities: [exec]\npolicy: {}\n", encoding="utf-8")
+
+    installed = install_release(
+        source,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed.is_dir()
+    assert not (root / "etc/sentinel-bs/identity.json").exists()
+    assert (root / "etc/sentinel-bs/config.yaml").is_file()
+    assert (root / "etc/sentinel-bs/agent.env").read_text() == "SENTINEL_BS_HUB_WS_URL=ws://192.168.1.200:8780/agent/ws\n"
+    assert (root / "opt/sentinel-bs/current").resolve() == installed.resolve()

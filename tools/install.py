@@ -164,6 +164,7 @@ def _prepare_persistent_layout(
     hub_bind_host: str,
     hub_bind_port: int,
     enrollment_value: str | None,
+    defer_enrollment: bool,
     enrollment_runner: EnrollmentRunner,
 ) -> None:
     etc_dir = _under(root, "/etc/sentinel-bs")
@@ -202,15 +203,16 @@ def _prepare_persistent_layout(
             raise InstallError("agent install requires ws/wss hub_ws_url")
 
         identity = etc_dir / "identity.json"
-        if not identity.exists():
+        if not identity.exists() and not defer_enrollment:
             if not hub_http_url or not hub_http_url.startswith(("http://", "https://")):
                 raise InstallError("first agent install requires http/https hub_http_url")
             if not enrollment_value or not enrollment_value.strip():
                 raise InstallError("first agent install requires enrollment input")
             enrollment_runner(release_dir, identity, hub_http_url, enrollment_value)
-        if not identity.is_file():
-            raise InstallError("agent enrollment did not create identity")
-        os.chmod(identity, 0o600)
+        if identity.exists():
+            if not identity.is_file():
+                raise InstallError("agent identity path is not a file")
+            os.chmod(identity, 0o600)
 
         _copy_atomic(config_source, etc_dir / "config.yaml", 0o640)
         _write_atomic(
@@ -225,7 +227,8 @@ def _prepare_persistent_layout(
             os.chown(etc_dir, uid_root, gid_agent)
             _chown(etc_dir / "config.yaml", "root", "sentinel-bs-agent")
             _chown(etc_dir / "agent.env", "root", "sentinel-bs-agent")
-            _chown(identity, "sentinel-bs-agent", "sentinel-bs-agent")
+            if identity.exists():
+                _chown(identity, "sentinel-bs-agent", "sentinel-bs-agent")
 
 def install_release(
     source_release: str | Path,
@@ -238,6 +241,7 @@ def install_release(
     hub_bind_host: str = "127.0.0.1",
     hub_bind_port: int = 8780,
     enrollment_value: str | None = None,
+    defer_enrollment: bool = False,
     no_systemctl: bool = False,
     venv_builder: VenvBuilder = _default_venv_builder,
     enrollment_runner: EnrollmentRunner = _default_enrollment_runner,
@@ -286,6 +290,7 @@ def install_release(
             hub_bind_host=hub_bind_host,
             hub_bind_port=hub_bind_port,
             enrollment_value=enrollment_value,
+            defer_enrollment=defer_enrollment,
             enrollment_runner=enrollment_runner,
         )
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
@@ -343,6 +348,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--hub-bind-host", default="127.0.0.1")
     install.add_argument("--hub-bind-port", type=int, default=8780)
     install.add_argument("--enrollment-stdin", action="store_true")
+    install.add_argument("--defer-enrollment", action="store_true")
 
     rollback = subparsers.add_parser("rollback")
     rollback.add_argument("--role", choices=["hub", "agent"], required=True)
@@ -368,6 +374,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             hub_bind_host=args.hub_bind_host,
             hub_bind_port=args.hub_bind_port,
             enrollment_value=enrollment_value,
+            defer_enrollment=args.defer_enrollment,
             no_systemctl=args.no_systemctl,
         )
     else:
