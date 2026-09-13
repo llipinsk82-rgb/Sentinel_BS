@@ -82,7 +82,7 @@ JWKS is fetched over HTTPS from the configured team domain and cached in-process
 
 ### 4.4 Private recovery path
 
-Authentication decision is based on the actual peer IP from ASGI/socket state, never on caller-controlled `X-Forwarded-For`.
+Authentication decision is based on the raw TCP peer IP from ASGI/socket state, never on caller-controlled `X-Forwarded-For`. Production Hub startup explicitly disables Uvicorn proxy-header rewriting (`proxy_headers=False`), so `scope["client"]` cannot be rewritten from `X-Forwarded-For`/`X-Forwarded-Proto`.
 
 Trusted unauthenticated internal MCP peers in M4B:
 
@@ -102,6 +102,8 @@ Rules:
 
 The recovery list is configuration, not hard-coded business logic, and defaults fail-closed except loopback.
 
+Defense in depth at the CT103/network layer permits TCP/8780 only from the four known production agent addresses (os1 `192.168.0.100`, os2 `192.168.1.100`, franek `192.168.2.100`, Proxmox `192.168.1.254`) plus loopback/local container traffic as required. This network allowlist does **not** grant MCP recovery trust to os1/franek; application-layer peer classification still allows unauthenticated MCP only from loopback and Proxmox.
+
 ## 5. Hub configuration
 
 New Hub environment/config values:
@@ -119,6 +121,12 @@ SENTINEL_BS_MCP_ALLOWED_ORIGINS=https://mcp.blackserv.eu
 Secrets are not placed in Git. Team domain and AUD are identifiers rather than bearer credentials, but still remain deployment configuration because they are environment-specific.
 
 If `cloudflare-access` mode is enabled and team domain/AUD are missing, Hub startup fails rather than silently disabling auth.
+
+## 5.1 Implementation boundary in the current Hub
+
+The current Hub mounts `mcp_server.streamable_http_app()` as the final catch-all ASGI application after the explicit FastAPI routes. M4B should preserve that structure and wrap **only the MCP child ASGI app** with a dedicated peer/auth middleware before `app.mount("/", ...)`.
+
+This keeps `/agent/ws`, enrollment, health and internal API semantics unchanged and avoids accidentally applying Cloudflare user auth to agent credentials. Startup configuration validation belongs in Hub configuration/main wiring; JWT verification belongs in the MCP-only middleware/verifier unit.
 
 ## 6. Request scope
 
@@ -152,7 +160,8 @@ The HTTPS vhost:
 - accepts only official Cloudflare proxy source ranges once proxy mode is enabled,
 - proxies only `/mcp` to `http://192.168.1.200:8780/mcp`,
 - preserves `Host: mcp.blackserv.eu`,
-- forwards `Cf-Access-Jwt-Assertion` unchanged,
+- explicitly sets the upstream `Cf-Access-Jwt-Assertion` from the header received on the Cloudflare-originated request (no generic header inheritance is relied upon),
+- does not use `X-Forwarded-For`, `CF-Connecting-IP`, or other client-controlled forwarding metadata to authorize recovery access,
 - uses HTTP/1.1 and disables response buffering where required for MCP streaming,
 - has bounded connect/read/send timeouts suitable for long MCP calls,
 - denies all unrelated locations,
@@ -169,10 +178,10 @@ Only after Hub validation and the closed Nginx vhost are deployed:
 1. Ensure `mcp.blackserv.eu` DNS record is proxied through Cloudflare.
 2. Create a dedicated self-hosted Access application for `mcp.blackserv.eu`.
 3. Policy: allow only the owner's intended identity/account; require the configured identity-provider controls/MFA where available.
-4. Enable Managed OAuth for the Access application.
+4. Enable Managed OAuth for the Access application. No self-managed Cloudflare OAuth client is created for Sentinel_BS; standards-compliant MCP clients use Access discovery/Managed OAuth.
 5. Read the Team Domain and Application Audience (AUD) tag and configure them on CT103.
 6. Restart Hub using the normal versioned release/installer path.
-7. Validate public OAuth from an MCP client.
+7. Validate public OAuth from concrete MCP clients (Codex and ChatGPT where available), including the RFC 8707 resource parameter/discovery flow and their loopback/browser callback behavior.
 
 Cloudflare configuration is isolated to this hostname/application; existing BlackServ domains and Access policies are not broadened.
 
@@ -192,7 +201,7 @@ Use it with explicit task constraints and verification:
 
 ### Hub auth code failure
 
-Rollback CT103 `/opt/sentinel-bs/current` to the previous verified release. Private agents and private recovery MCP remain independent of the public reverse proxy.
+A rollback from M4B to a pre-M4B Hub release is **ordered**: first put the `mcp.blackserv.eu` Nginx vhost into a closed maintenance state (`503`/disabled upstream) and verify the public endpoint no longer reaches Hub tools; only then rollback CT103 `/opt/sentinel-bs/current` to the previous verified release. Re-opening the public vhost requires an auth-capable Hub release. Private agents and private recovery MCP remain available during the public maintenance window.
 
 ### Nginx failure
 
@@ -235,6 +244,7 @@ Public clients fail closed. Proxmox private recovery path remains available.
 - real ASGI/FastMCP request with trusted internal peer,
 - real ASGI/FastMCP request through simulated proxy peer + signed test JWT/JWKS,
 - stable 10-tool schema unchanged,
+- Uvicorn proxy-header rewriting is disabled and spoofed forwarding headers cannot alter the peer classification,
 - existing private M4A MCP integration remains green.
 
 ### Live acceptance
@@ -244,7 +254,7 @@ Before declaring M4B complete:
 - private MCP from Proxmox still works,
 - direct public origin bypass is blocked,
 - unauthenticated public `https://mcp.blackserv.eu/mcp` is denied/starts Managed OAuth rather than reaching tools,
-- authenticated OAuth MCP client lists exactly 10 tools,
+- authenticated Codex OAuth MCP client lists exactly 10 tools; ChatGPT OAuth MCP acceptance is also performed when the public connector surface is available,
 - read-only tool call works end-to-end,
 - one controlled mutation tool call works and is audited,
 - expired/invalid auth is rejected,
