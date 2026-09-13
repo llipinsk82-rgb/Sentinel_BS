@@ -4,40 +4,36 @@ Aktualizacja: 2026-09-13
 
 ## Stan bieżący
 
-GitHub `main` przed publikacją M4A wskazuje ostatni stabilny M3B/docs checkpoint: `59ecb0fa614758ab0b884681ea145e88a2b15888`.
+GitHub `main` wskazuje zamknięte M4A Internal Rollout: `fb30158e76b1c37968c10b00e346ee289a417932`.
 
-M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + Auth:
+### M4A — ZAKOŃCZONE
 
-- branch: `feature/m3b-packaging`
-- worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m3b-packaging`
-- baza historyczna M3B: GitHub `main` `073bd286bc5622d06da18ec1158bed5f6d25b698`
-- plan: `docs/superpowers/plans/2026-09-12-m3b-packaging.md`
-- publikacyjny milestone code commit: `e11b82457ba306ccfa70dfc526ea238e30de5461`
-- M3B milestone code/docs był później domknięty docs-only checkpointem `59ecb0fa614758ab0b884681ea145e88a2b15888`
-- finalny lokalny gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS
-
-Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS.
-
-## M4A Internal Rollout — ZAKOŃCZONE
-
-- Proxmox rename zakończony: node `blackserv`, FQDN `blackserv.eu`; rollback backup: `/var/backups/pve-rename-20260913T094629Z`.
-- CT103 `hub.blackserv.eu`: unprivileged Debian 12 LXC, `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
-- Hub prywatnie: `0.0.0.0:8780`; DNS-rebinding protection pozostaje włączone z jawną allowlistą `192.168.1.200:8780` + localhost.
-- Hub DB checkpoint sprzed enrollmentów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
-- production host IDs: os1 `d7f253f3-08ff-4820-bb8e-7b35035c5a37`; os2 `ee353d60-999b-4835-8cbd-e16951e80237`; franek `7d92df56-dcda-4fd6-ad16-4d9f38bc4e13`; proxmox `8c805e93-a098-4805-8514-c341329ec7fa`.
-- Wszystkie 4 agenty są enrolled, identity `0600`, services active i registry pokazuje 4/4 `online`.
+- Proxmox node: `blackserv`, FQDN `blackserv.eu`; rollback backup rename: `/var/backups/pve-rename-20260913T094629Z`.
+- Hub: CT103 `hub.blackserv.eu`, `192.168.1.200:8780`, unprivileged Debian 12 LXC.
+- Produkcyjne host IDs: os1 `d7f253f3-08ff-4820-bb8e-7b35035c5a37`; os2 `ee353d60-999b-4835-8cbd-e16951e80237`; franek `7d92df56-dcda-4fd6-ad16-4d9f38bc4e13`; proxmox `8c805e93-a098-4805-8514-c341329ec7fa`.
 - Finalny wspólny live release Huba + 4 agentów: `6926930081a2e57bef049aad4746801ee6500529`.
-- Upgrade path zweryfikowany live: atomowy `current` + automatyczny restart aktywnej roli; enrollment/host_id pozostają zachowane.
-- Realny prywatny MCP acceptance PASS: dokładnie 10 tools; `hostname` SUCCESS na os1/os2/franek/proxmox; `pvesh get /nodes` SUCCESS przez privileged helper; destructive `qm destroy` został wcześniej poprawnie DENY (`subcommand denied`); audit działa.
-- Reconnect PASS: restart os1 zmienił PID, zachował ten sam host_id, host wrócił online w tej samej sesji MCP, tool schema pozostało 10/10.
-- Finalny smoke już po wyrównaniu całej floty do `692693...`: 4/4 online, 10/10 tools, 4x `hostname` PASS, Proxmox `pvesh` PASS, audit PASS.
-- Fallback plane PASS: SentinelX operational; `franek-bridge.service` active/running i prywatny health `status=ok`, version `0.3`.
-- Finalny code gate: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`; compileall/diff/marker scan PASS.
-- branch/worktree: `feature/m4a-internal-rollout` / `.worktrees/m4a-internal-rollout`.
-- plan: `docs/superpowers/plans/2026-09-13-m4a-internal-rollout.md`.
-- M4A publication checkpoint na GitHub `main`: `eed6d6e105ebb31eef3d49daca080f6624b07f53` (fast-forward, bez force).
-- Continuity: `sentinelx_context_sxc_DH6PYTRD`, checkpoint po publikacji zapisany.
-- Następny etap: M4B auth/public. Publiczny `mcp.blackserv.eu` nadal NIE jest wystawiony.
+- Realny prywatny MCP acceptance PASS: 10/10 tools, 4/4 hosty, Proxmox privileged `pvesh` PASS, destructive subcommand DENY, audit PASS.
+- Reconnect PASS bez zmiany host_id/tool schema.
+- Fallback plane PASS: SentinelX operational; Franek Bridge health `status=ok`, version `0.3`.
+- Finalny code gate M4A: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`.
+
+### M4B Auth/Public — DESIGN GATE
+
+- branch: `feature/m4b-auth-public`.
+- worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m4b-auth-public`.
+- baza: GitHub `main` `fb30158e76b1c37968c10b00e346ee289a417932`.
+- baseline świeżego worktree: Python 3.12.14 `117 passed`, 2 znane warningi upstream.
+- spec: `docs/superpowers/specs/2026-09-13-m4b-auth-public-design.md`.
+- architektura: Cloudflare Access Managed OAuth -> os2/Nginx -> CT103 Hub; Hub weryfikuje `Cf-Access-Jwt-Assertion` (JWKS + issuer + AUD), a prywatny recovery MCP zostaje tylko dla loopback/Proxmox `192.168.1.254`.
+- publiczny vhost ma proxy tylko `/mcp`; `/api`, `/healthz`, `/agent/ws` i enrollment nie są publicznie proxied.
+- publiczny `mcp.blackserv.eu` NIE jest jeszcze uruchomiony jako Sentinel_BS MCP; M4B nie ma jeszcze implementacji/deployu.
+- DNS `mcp.blackserv.eu` istnieje i obecnie wskazuje na publiczny origin `135.125.222.94`; publiczne 80/443 są DNAT do os2 `192.168.1.100`, gdzie działa istniejący Nginx.
+- Cloudflare oficjalny plugin/MCP na Codex CLI VM101 został OAuth-autoryzowany; `codex mcp list` pokazuje `cloudflare https://mcp.cloudflare.com/mcp enabled OAuth`.
+- Codex CLI VM101: `0.154.0`, `codex exec` zdalnie potwierdzony `CODEX_OK`; może być używany jako kontrolowany worker do Cloudflare inventory/config po spec gate.
+- VM101 była niespodziewanie `stopped`; została uruchomiona z Proxmoxa. Przyczyna zatrzymania nie została jeszcze ustalona. Po starcie QGA/Codex działają.
+- continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 8.
+
+Następny obowiązkowy gate: review/akceptacja zapisanego spec M4B, następnie `writing-plans` -> TDD. Do tego czasu brak zmian live w Cloudflare/Nginx/Hubie.
 
 ## Source of truth
 
