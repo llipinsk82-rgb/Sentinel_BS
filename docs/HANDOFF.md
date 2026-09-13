@@ -18,7 +18,7 @@ M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + A
 
 Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS.
 
-## M4A Internal Rollout — stan końcowy przed publikacją
+## M4A Internal Rollout — ZAKOŃCZONE
 
 - Proxmox rename zakończony: node `blackserv`, FQDN `blackserv.eu`; rollback backup: `/var/backups/pve-rename-20260913T094629Z`.
 - CT103 `hub.blackserv.eu`: unprivileged Debian 12 LXC, `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
@@ -35,6 +35,8 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - Finalny code gate: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`; compileall/diff/marker scan PASS.
 - branch/worktree: `feature/m4a-internal-rollout` / `.worktrees/m4a-internal-rollout`.
 - plan: `docs/superpowers/plans/2026-09-13-m4a-internal-rollout.md`.
+- M4A publication checkpoint na GitHub `main`: `eed6d6e105ebb31eef3d49daca080f6624b07f53` (fast-forward, bez force).
+- Continuity: `sentinelx_context_sxc_DH6PYTRD`, checkpoint po publikacji zapisany.
 - Następny etap: M4B auth/public. Publiczny `mcp.blackserv.eu` nadal NIE jest wystawiony.
 
 ## Source of truth

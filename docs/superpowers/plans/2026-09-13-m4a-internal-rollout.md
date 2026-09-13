@@ -156,8 +156,8 @@
 
 - [x] Step 1: record CT103/IP/release SHA/host IDs without credentials.
 - [x] Step 2: full code regression 3.12 + 3.13 and live fleet health evidence.
-- [ ] Step 3: publish milestone branch + fast-forward `main` without force.
-- [ ] Step 4: continuity checkpoint.
+- [x] Step 3: publish milestone branch + fast-forward `main` without force.
+- [x] Step 4: continuity checkpoint.
 - [x] Step 5: hand off to M4B auth/public; explicitly state `/mcp` is still private and unauthenticated externally.
 
 ## Self-Review
