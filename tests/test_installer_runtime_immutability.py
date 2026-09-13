@@ -24,3 +24,42 @@ def test_venv_builder_disables_bytecode_for_all_release_runtime_processes(tmp_pa
 
     assert len(calls) == 2
     assert all(env is not None and env.get("PYTHONDONTWRITEBYTECODE") == "1" for _, env in calls)
+
+
+def test_activate_services_restarts_hub_after_current_switch(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
+
+    installer._activate_services("hub", identity_ready=True)
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "sentinel-bs-hub.service"],
+        ["systemctl", "restart", "sentinel-bs-hub.service"],
+    ]
+
+
+def test_activate_services_defers_agent_until_identity_exists(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
+
+    installer._activate_services("agent", identity_ready=False)
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+    ]
+
+
+def test_activate_services_restarts_enrolled_agent(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
+
+    installer._activate_services("agent", identity_ready=True)
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "enable", "sentinel-bs-agent.service"],
+        ["systemctl", "restart", "sentinel-bs-agent.service"],
+    ]

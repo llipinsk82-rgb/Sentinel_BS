@@ -242,6 +242,19 @@ def _prepare_persistent_layout(
             if identity.exists():
                 _chown(identity, "sentinel-bs-agent", "sentinel-bs-agent")
 
+def _activate_services(role: str, *, identity_ready: bool) -> None:
+    _run(["systemctl", "daemon-reload"])
+    if role == "hub":
+        _run(["systemctl", "enable", "sentinel-bs-hub.service"])
+        _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+        return
+
+    _run(["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"])
+    if identity_ready:
+        _run(["systemctl", "enable", "sentinel-bs-agent.service"])
+        _run(["systemctl", "restart", "sentinel-bs-agent.service"])
+
+
 def install_release(
     source_release: str | Path,
     *,
@@ -311,7 +324,8 @@ def install_release(
         )
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
         if _live_root(root) and not no_systemctl:
-            _run(["systemctl", "daemon-reload"])
+            identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
+            _activate_services(role, identity_ready=identity_ready)
     except Exception:
         # Do not point current at a partially configured release.
         raise
