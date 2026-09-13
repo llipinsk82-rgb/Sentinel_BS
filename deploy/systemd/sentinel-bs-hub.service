@@ -5,10 +5,11 @@ Wants=network-online.target
 
 [Service]
 Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/sentinel-bs/hub.env
 Type=simple
 User=sentinel-bs-hub
 Group=sentinel-bs-hub
-ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-hub serve --db /var/lib/sentinel-bs/hub.db --host 127.0.0.1 --port 8780
+ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-hub serve --db /var/lib/sentinel-bs/hub.db
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes

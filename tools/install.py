@@ -161,6 +161,8 @@ def _prepare_persistent_layout(
     config_source: Path | None,
     hub_ws_url: str | None,
     hub_http_url: str | None,
+    hub_bind_host: str,
+    hub_bind_port: int,
     enrollment_value: str | None,
     enrollment_runner: EnrollmentRunner,
 ) -> None:
@@ -176,6 +178,22 @@ def _prepare_persistent_layout(
         user = "sentinel-bs-hub" if role == "hub" else "sentinel-bs-agent"
         _ensure_system_user(user)
         _chown(state_dir, user, user)
+
+    if role == "hub":
+        if not hub_bind_host.strip():
+            raise InstallError("hub bind host must not be blank")
+        if not 1 <= hub_bind_port <= 65535:
+            raise InstallError("hub bind port must be 1..65535")
+        _write_atomic(
+            etc_dir / "hub.env",
+            f"SENTINEL_BS_HUB_HOST={hub_bind_host}\nSENTINEL_BS_HUB_PORT={hub_bind_port}\n",
+            0o640,
+        )
+        if live:
+            uid_root = pwd.getpwnam("root").pw_uid
+            gid_hub = grp.getgrnam("sentinel-bs-hub").gr_gid
+            os.chown(etc_dir, uid_root, gid_hub)
+            _chown(etc_dir / "hub.env", "root", "sentinel-bs-hub")
 
     if role == "agent":
         if config_source is None or not config_source.is_file():
@@ -217,6 +235,8 @@ def install_release(
     config_source: str | Path | None = None,
     hub_ws_url: str | None = None,
     hub_http_url: str | None = None,
+    hub_bind_host: str = "127.0.0.1",
+    hub_bind_port: int = 8780,
     enrollment_value: str | None = None,
     no_systemctl: bool = False,
     venv_builder: VenvBuilder = _default_venv_builder,
@@ -263,6 +283,8 @@ def install_release(
             config_source=Path(config_source) if config_source is not None else None,
             hub_ws_url=hub_ws_url,
             hub_http_url=hub_http_url,
+            hub_bind_host=hub_bind_host,
+            hub_bind_port=hub_bind_port,
             enrollment_value=enrollment_value,
             enrollment_runner=enrollment_runner,
         )
@@ -318,6 +340,8 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--config", type=Path, default=None)
     install.add_argument("--hub-ws-url", default=None)
     install.add_argument("--hub-http-url", default=None)
+    install.add_argument("--hub-bind-host", default="127.0.0.1")
+    install.add_argument("--hub-bind-port", type=int, default=8780)
     install.add_argument("--enrollment-stdin", action="store_true")
 
     rollback = subparsers.add_parser("rollback")
@@ -341,6 +365,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             config_source=args.config,
             hub_ws_url=args.hub_ws_url,
             hub_http_url=args.hub_http_url,
+            hub_bind_host=args.hub_bind_host,
+            hub_bind_port=args.hub_bind_port,
             enrollment_value=enrollment_value,
             no_systemctl=args.no_systemctl,
         )

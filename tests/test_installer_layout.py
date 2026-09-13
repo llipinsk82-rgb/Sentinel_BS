@@ -107,10 +107,33 @@ def test_hub_staging_layout_uses_dedicated_user_and_local_bind(tmp_path) -> None
 
     unit = (root / "etc/systemd/system/sentinel-bs-hub.service").read_text()
     assert "User=sentinel-bs-hub" in unit
-    assert "--host 127.0.0.1" in unit
-    assert "--port 8780" in unit
+    assert "EnvironmentFile=-/etc/sentinel-bs/hub.env" in unit
+    assert "--host" not in unit
+    assert "--port" not in unit
     assert "Environment=PYTHONDONTWRITEBYTECODE=1" in unit
+    hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
+    assert "SENTINEL_BS_HUB_HOST=127.0.0.1" in hub_env
+    assert "SENTINEL_BS_HUB_PORT=8780" in hub_env
+    assert (root / "etc/sentinel-bs/hub.env").stat().st_mode & 0o777 == 0o640
     assert (root / "var/lib/sentinel-bs").is_dir()
+
+
+def test_hub_staging_layout_accepts_private_bind_override(tmp_path) -> None:
+    source = _release(tmp_path, "9" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        hub_bind_host="0.0.0.0",
+        hub_bind_port=8780,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
+    assert hub_env == "SENTINEL_BS_HUB_HOST=0.0.0.0\nSENTINEL_BS_HUB_PORT=8780\n"
 
 
 def test_install_refuses_tampered_release_before_switching_current(tmp_path) -> None:
