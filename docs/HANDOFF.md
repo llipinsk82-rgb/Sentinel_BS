@@ -31,9 +31,10 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - `sentinel-bs-hub.service` active na `0.0.0.0:8780`; private health PASS z matki i VM100/101/102.
 - Hub DB checkpoint sprzed dołączania hostów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
 - os1/os2/franek/proxmox mają release `f083c04...`, produkcyjny profile i aktywny `sentinel-bs-privileged.socket`.
-- na wszystkich 4 hostach identity jest celowo nieobecne; `sentinel-bs-agent.service` nie jest jeszcze uruchomiony.
-- QEMU Guest Agent działa na VM100/101/102 i jest rollout plane z matki.
-- następny gate: jednorazowe dołączenie 4 hostów, start agentów, Hub registry 4/4 online, MCP E2E i reconnect smoke.
+- enrollment zakończony: os1/os2/franek/proxmox mają osobne host_id i identity `0600`; wszystkie 4 `sentinel-bs-agent.service` są active.
+- Hub registry pokazuje dokładnie 4/4 production hosty `online`; Proxmoxowy pierwszy `curl` był race w tej samej sekundzie co WebSocket hello, kolejny odczyt potwierdził `online`.
+- QEMU Guest Agent działa na VM100/101/102 i pozostaje rollout plane z matki.
+- następny gate: MCP E2E na 4 hostach, Proxmox privileged allow/deny i reconnect os1 bez schema churn.
 - publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth

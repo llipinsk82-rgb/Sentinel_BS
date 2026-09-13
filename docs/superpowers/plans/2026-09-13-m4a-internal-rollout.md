@@ -127,11 +127,11 @@
 - Agent env stores only Hub WS URL; identity is `0600`.
 - Enable/start `sentinel-bs-privileged.socket` + `sentinel-bs-agent.service`.
 
-- [ ] Step 1: deploy os1, health/online gate.
-- [ ] Step 2: deploy os2, health/online gate.
-- [ ] Step 3: deploy franek, health/online gate.
-- [ ] Step 4: deploy Proxmox agent, health/online gate.
-- [ ] Step 5: Hub registry shows exactly four intended production hosts online.
+- [x] Step 1: deploy os1, health/online gate.
+- [x] Step 2: deploy os2, health/online gate.
+- [x] Step 3: deploy franek, health/online gate.
+- [x] Step 4: deploy Proxmox agent, health/online gate.
+- [x] Step 5: Hub registry shows exactly four intended production hosts online.
 
 ### Task 7: Internal end-to-end acceptance
 
