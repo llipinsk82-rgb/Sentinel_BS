@@ -133,7 +133,10 @@ def test_hub_staging_layout_accepts_private_bind_override(tmp_path) -> None:
     )
 
     hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
-    assert hub_env == "SENTINEL_BS_HUB_HOST=0.0.0.0\nSENTINEL_BS_HUB_PORT=8780\n"
+    assert "SENTINEL_BS_HUB_HOST=0.0.0.0" in hub_env
+    assert "SENTINEL_BS_HUB_PORT=8780" in hub_env
+    assert "SENTINEL_BS_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,[::1]:*" in hub_env
+    assert "SENTINEL_BS_MCP_ALLOWED_ORIGINS=http://127.0.0.1:*,http://localhost:*,http://[::1]:*" in hub_env
 
 
 def test_install_refuses_tampered_release_before_switching_current(tmp_path) -> None:
@@ -232,3 +235,24 @@ def test_agent_install_can_defer_enrollment_without_identity(tmp_path) -> None:
     assert (root / "etc/sentinel-bs/config.yaml").is_file()
     assert (root / "etc/sentinel-bs/agent.env").read_text() == "SENTINEL_BS_HUB_WS_URL=ws://192.168.1.200:8780/agent/ws\n"
     assert (root / "opt/sentinel-bs/current").resolve() == installed.resolve()
+
+
+def test_hub_staging_layout_persists_mcp_transport_allowlists(tmp_path) -> None:
+    source = _release(tmp_path, "7" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        hub_bind_host="0.0.0.0",
+        hub_bind_port=8780,
+        mcp_allowed_hosts="192.168.1.200:8780,localhost:*",
+        mcp_allowed_origins="http://localhost:*",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
+    assert "SENTINEL_BS_MCP_ALLOWED_HOSTS=192.168.1.200:8780,localhost:*" in hub_env
+    assert "SENTINEL_BS_MCP_ALLOWED_ORIGINS=http://localhost:*" in hub_env

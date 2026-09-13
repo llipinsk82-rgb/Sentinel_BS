@@ -9,11 +9,20 @@ import uvicorn
 
 from .app import create_app
 from .enrollment import EnrollmentService
+from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
 from .storage import SQLiteStorage
 
 
 def _default_db_path() -> str:
     return os.environ.get("SENTINEL_BS_DB_PATH", "/var/lib/sentinel-bs/hub.db")
+
+
+
+def _csv_env(name: str, default: list[str]) -> list[str]:
+    raw = os.environ.get(name)
+    if raw is None:
+        return list(default)
+    return [item.strip() for item in raw.split(",") if item.strip()]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,7 +67,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     db_path = Path(getattr(args, "db", _default_db_path()))
     storage = SQLiteStorage(db_path)
     storage.initialize()
-    uvicorn.run(create_app(storage=storage), host=host, port=port)
+    mcp_allowed_hosts = _csv_env(
+        "SENTINEL_BS_MCP_ALLOWED_HOSTS", DEFAULT_MCP_ALLOWED_HOSTS
+    )
+    mcp_allowed_origins = _csv_env(
+        "SENTINEL_BS_MCP_ALLOWED_ORIGINS", DEFAULT_MCP_ALLOWED_ORIGINS
+    )
+    uvicorn.run(
+        create_app(
+            storage=storage,
+            mcp_allowed_hosts=mcp_allowed_hosts,
+            mcp_allowed_origins=mcp_allowed_origins,
+        ),
+        host=host,
+        port=port,
+    )
 
 
 if __name__ == "__main__":

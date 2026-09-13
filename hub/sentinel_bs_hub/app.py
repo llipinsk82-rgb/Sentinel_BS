@@ -37,7 +37,12 @@ class EnrollmentResponse(BaseModel):
     credential: str
 
 
-def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
+def create_app(
+    storage: SQLiteStorage | None = None,
+    *,
+    mcp_allowed_hosts: list[str] | None = None,
+    mcp_allowed_origins: list[str] | None = None,
+) -> FastAPI:
     temp_dir = None
     if storage is None:
         temp_dir = tempfile.TemporaryDirectory(prefix="sentinel-bs-hub-")
@@ -49,7 +54,11 @@ def create_app(storage: SQLiteStorage | None = None) -> FastAPI:
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions)
     mcp_tools = MCPToolService(storage, registry, jobs)
-    mcp_server = build_mcp_server(mcp_tools)
+    mcp_server = build_mcp_server(
+        mcp_tools,
+        allowed_hosts=mcp_allowed_hosts,
+        allowed_origins=mcp_allowed_origins,
+    )
     mcp_http_app = mcp_server.streamable_http_app()
 
     @contextlib.asynccontextmanager

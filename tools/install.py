@@ -26,6 +26,9 @@ class InstallError(RuntimeError):
 VenvBuilder = Callable[[Path], None]
 EnrollmentRunner = Callable[[Path, Path, str, str], None]
 
+DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
+DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
+
 
 def _under(root: Path, absolute: str) -> Path:
     path = Path(absolute)
@@ -163,6 +166,8 @@ def _prepare_persistent_layout(
     hub_http_url: str | None,
     hub_bind_host: str,
     hub_bind_port: int,
+    mcp_allowed_hosts: str,
+    mcp_allowed_origins: str,
     enrollment_value: str | None,
     defer_enrollment: bool,
     enrollment_runner: EnrollmentRunner,
@@ -185,9 +190,16 @@ def _prepare_persistent_layout(
             raise InstallError("hub bind host must not be blank")
         if not 1 <= hub_bind_port <= 65535:
             raise InstallError("hub bind port must be 1..65535")
+        if not mcp_allowed_hosts.strip():
+            raise InstallError("MCP allowed hosts must not be blank")
         _write_atomic(
             etc_dir / "hub.env",
-            f"SENTINEL_BS_HUB_HOST={hub_bind_host}\nSENTINEL_BS_HUB_PORT={hub_bind_port}\n",
+            (
+                f"SENTINEL_BS_HUB_HOST={hub_bind_host}\n"
+                f"SENTINEL_BS_HUB_PORT={hub_bind_port}\n"
+                f"SENTINEL_BS_MCP_ALLOWED_HOSTS={mcp_allowed_hosts}\n"
+                f"SENTINEL_BS_MCP_ALLOWED_ORIGINS={mcp_allowed_origins}\n"
+            ),
             0o640,
         )
         if live:
@@ -240,6 +252,8 @@ def install_release(
     hub_http_url: str | None = None,
     hub_bind_host: str = "127.0.0.1",
     hub_bind_port: int = 8780,
+    mcp_allowed_hosts: str = DEFAULT_MCP_ALLOWED_HOSTS,
+    mcp_allowed_origins: str = DEFAULT_MCP_ALLOWED_ORIGINS,
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
     no_systemctl: bool = False,
@@ -289,6 +303,8 @@ def install_release(
             hub_http_url=hub_http_url,
             hub_bind_host=hub_bind_host,
             hub_bind_port=hub_bind_port,
+            mcp_allowed_hosts=mcp_allowed_hosts,
+            mcp_allowed_origins=mcp_allowed_origins,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
             enrollment_runner=enrollment_runner,
@@ -347,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--hub-http-url", default=None)
     install.add_argument("--hub-bind-host", default="127.0.0.1")
     install.add_argument("--hub-bind-port", type=int, default=8780)
+    install.add_argument("--mcp-allowed-hosts", default=DEFAULT_MCP_ALLOWED_HOSTS)
+    install.add_argument("--mcp-allowed-origins", default=DEFAULT_MCP_ALLOWED_ORIGINS)
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
 
@@ -373,6 +391,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             hub_http_url=args.hub_http_url,
             hub_bind_host=args.hub_bind_host,
             hub_bind_port=args.hub_bind_port,
+            mcp_allowed_hosts=args.mcp_allowed_hosts,
+            mcp_allowed_origins=args.mcp_allowed_origins,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             no_systemctl=args.no_systemctl,

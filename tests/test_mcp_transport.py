@@ -57,3 +57,19 @@ async def test_streamable_http_is_exactly_mounted_at_mcp(tmp_path) -> None:
     finally:
         server.should_exit = True
         await server_task
+
+
+def test_mcp_transport_security_accepts_explicit_private_host(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub-private.db")
+    storage.initialize()
+    app = create_app(
+        storage=storage,
+        mcp_allowed_hosts=["192.168.1.200:8780"],
+        mcp_allowed_origins=[],
+    )
+
+    security = app.state.mcp_server.settings.transport_security
+    assert security is not None
+    assert security.enable_dns_rebinding_protection is True
+    assert security.allowed_hosts == ["192.168.1.200:8780"]
+    assert security.allowed_origins == []

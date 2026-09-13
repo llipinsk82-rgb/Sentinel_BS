@@ -3,12 +3,36 @@ from __future__ import annotations
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from .mcp_tools import MCPToolService
 
 
-def build_mcp_server(service: MCPToolService) -> FastMCP:
-    mcp = FastMCP("Sentinel_BS", stateless_http=True, json_response=True)
+DEFAULT_MCP_ALLOWED_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+DEFAULT_MCP_ALLOWED_ORIGINS = [
+    "http://127.0.0.1:*",
+    "http://localhost:*",
+    "http://[::1]:*",
+]
+
+
+def build_mcp_server(
+    service: MCPToolService,
+    *,
+    allowed_hosts: list[str] | None = None,
+    allowed_origins: list[str] | None = None,
+) -> FastMCP:
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(DEFAULT_MCP_ALLOWED_HOSTS if allowed_hosts is None else allowed_hosts),
+        allowed_origins=list(DEFAULT_MCP_ALLOWED_ORIGINS if allowed_origins is None else allowed_origins),
+    )
+    mcp = FastMCP(
+        "Sentinel_BS",
+        stateless_http=True,
+        json_response=True,
+        transport_security=security,
+    )
 
     @mcp.tool()
     def hosts_list() -> list[dict[str, object]]:
