@@ -39,7 +39,7 @@
 - Produces `classify_peer(ip: str, settings: PublicAuthSettings) -> PeerKind`.
 - `PublicAuthSettings` contains `mode`, parsed trusted internal/proxy networks, optional Cloudflare team domain and audience.
 
-- [ ] **Step 1: Write failing configuration/classification tests**
+- [x] **Step 1: Write failing configuration/classification tests**
 
 ```python
 from sentinel_bs_hub.public_auth import PeerKind, PublicAuthSettings, classify_peer
@@ -66,21 +66,21 @@ def test_cloudflare_mode_classifies_exact_production_peers():
 
 Also test malformed CIDRs, overlapping internal/proxy networks, unsupported mode and `cloudflare-access` without team domain/audience all raise `ValueError`.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run: `./.venv/bin/python -m pytest tests/test_public_auth.py -q`
 Expected: FAIL because `sentinel_bs_hub.public_auth` does not exist.
 
-- [ ] **Step 3: Implement immutable settings and classifier**
+- [x] **Step 3: Implement immutable settings and classifier**
 
 Use `dataclasses.dataclass(frozen=True)`, `enum.Enum`, and `ipaddress.ip_network/ip_address`. Normalize team domain by stripping trailing `/`. Reject overlaps between any configured internal and proxy networks. `mode="off"` still classifies peers but does not require Cloudflare values.
 
-- [ ] **Step 4: Run target and full regression**
+- [x] **Step 4: Run target and full regression**
 
 Run: `./.venv/bin/python -m pytest tests/test_public_auth.py -q && ./RUN_TESTS.sh`
 Expected: new tests PASS and all prior tests PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hub/sentinel_bs_hub/public_auth.py tests/test_public_auth.py
