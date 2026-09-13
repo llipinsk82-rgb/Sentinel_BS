@@ -101,31 +101,31 @@ git commit -m "feat: classify trusted MCP auth peers"
 - Produces async `CloudflareAccessVerifier.verify(token: str) -> dict[str, object]`.
 - Constructor accepts `team_domain`, `audience`, `jwks_ttl_seconds=300`, optional async `jwks_fetcher` and monotonic `clock` for deterministic tests.
 
-- [ ] **Step 1: Add failing verifier tests using generated RSA keys**
+- [x] **Step 1: Add failing verifier tests using generated RSA keys**
 
 Use `cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key(public_exponent=65537, key_size=2048)` and `jwt.encode(..., algorithm="RS256", headers={"kid": "kid-1"})`. Build JWKS with `jwt.algorithms.RSAAlgorithm.to_jwk(public_key, as_dict=True)` plus `kid/use/alg`.
 
 Tests must cover valid token, wrong issuer, wrong audience, expired, future `nbf`, bad signature, malformed token, JWKS fetch failure, cache reuse, and unknown `kid` causing exactly one refresh before failure.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run: `./.venv/bin/python -m pytest tests/test_cloudflare_access.py -q`
 Expected: FAIL because verifier module/dependency does not exist.
 
-- [ ] **Step 3: Add explicit runtime dependency**
+- [x] **Step 3: Add explicit runtime dependency**
 
 Add `"PyJWT[crypto]>=2.10,<3"` to `[project].dependencies` in `pyproject.toml`.
 
-- [ ] **Step 4: Implement verifier**
+- [x] **Step 4: Implement verifier**
 
 Fetch `${team_domain}/cdn-cgi/access/certs` with `httpx.AsyncClient(timeout=5.0)` in the default fetcher. Cache parsed JWKs by `kid` plus fetch timestamp. Read unverified header only to select `kid`; never use token-selected algorithm. Accept only `RS256` unless Cloudflare documentation/runtime evidence requires another asymmetric algorithm. Decode with required `exp`, issuer and audience verification enabled. Map PyJWT exceptions into stable redacted reason categories.
 
-- [ ] **Step 5: Run target and full regression**
+- [x] **Step 5: Run target and full regression**
 
 Run: `./.venv/bin/python -m pytest tests/test_cloudflare_access.py -q && ./RUN_TESTS.sh`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add pyproject.toml hub/sentinel_bs_hub/cloudflare_access.py tests/test_cloudflare_access.py
