@@ -256,3 +256,59 @@ def test_hub_staging_layout_persists_mcp_transport_allowlists(tmp_path) -> None:
     hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
     assert "SENTINEL_BS_MCP_ALLOWED_HOSTS=192.168.1.200:8780,localhost:*" in hub_env
     assert "SENTINEL_BS_MCP_ALLOWED_ORIGINS=http://localhost:*" in hub_env
+
+
+def test_hub_staging_layout_persists_public_auth_configuration(tmp_path) -> None:
+    source = _release(tmp_path, "6" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        hub_bind_host="0.0.0.0",
+        hub_bind_port=8780,
+        mcp_allowed_hosts="192.168.1.200:8780,mcp.blackserv.eu,localhost:*",
+        mcp_allowed_origins="https://mcp.blackserv.eu",
+        mcp_public_auth="cloudflare-access",
+        mcp_trusted_internal_cidrs="127.0.0.0/8,::1/128,192.168.1.254/32",
+        mcp_trusted_proxy_cidrs="192.168.1.100/32",
+        cf_access_team_domain="https://long-star-c310.cloudflareaccess.com",
+        cf_access_aud="fixture-aud",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    env = root / "etc/sentinel-bs/hub.env"
+    assert env.stat().st_mode & 0o777 == 0o640
+    assert env.read_text() == (
+        "SENTINEL_BS_HUB_HOST=0.0.0.0\n"
+        "SENTINEL_BS_HUB_PORT=8780\n"
+        "SENTINEL_BS_MCP_ALLOWED_HOSTS=192.168.1.200:8780,mcp.blackserv.eu,localhost:*\n"
+        "SENTINEL_BS_MCP_ALLOWED_ORIGINS=https://mcp.blackserv.eu\n"
+        "SENTINEL_BS_MCP_PUBLIC_AUTH=cloudflare-access\n"
+        "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS=127.0.0.0/8,::1/128,192.168.1.254/32\n"
+        "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS=192.168.1.100/32\n"
+        "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN=https://long-star-c310.cloudflareaccess.com\n"
+        "SENTINEL_BS_CF_ACCESS_AUD=fixture-aud\n"
+    )
+
+
+def test_hub_staging_layout_defaults_public_auth_off(tmp_path) -> None:
+    source = _release(tmp_path, "5" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
+    assert "SENTINEL_BS_MCP_PUBLIC_AUTH=off\n" in hub_env
+    assert "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS=127.0.0.0/8,::1/128\n" in hub_env
+    assert "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS=\n" in hub_env
+    assert "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN=\n" in hub_env
+    assert "SENTINEL_BS_CF_ACCESS_AUD=\n" in hub_env

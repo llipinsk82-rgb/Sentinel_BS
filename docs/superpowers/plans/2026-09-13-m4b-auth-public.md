@@ -236,7 +236,7 @@ git commit -m "feat: enforce public auth on MCP transport"
 - CLI `install` adds matching flags.
 - Hub `hub.env` stores identifiers/config only; no bearer credentials.
 
-- [ ] **Step 1: Write RED installer tests**
+- [x] **Step 1: Write RED installer tests**
 
 Install a Hub staging root with:
 
@@ -252,21 +252,21 @@ allowed_origins=https://mcp.blackserv.eu
 
 Assert exact `hub.env` lines, mode `0640`, no token-like values, and standalone installer exposes the same flags.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run: `./.venv/bin/python -m pytest tests/test_installer_layout.py tests/test_standalone_installer.py -q`
 Expected: FAIL due missing options.
 
-- [ ] **Step 3: Implement installer flags/env persistence**
+- [x] **Step 3: Implement installer flags/env persistence**
 
 Keep defaults backward-compatible: `public_auth=off`, loopback internal CIDRs, empty proxy/team/AUD. Do not relax existing transport allowlists implicitly.
 
-- [ ] **Step 4: Run target and full suite**
+- [x] **Step 4: Run target and full suite**
 
 Run: `./.venv/bin/python -m pytest tests/test_installer_layout.py tests/test_standalone_installer.py -q && ./RUN_TESTS.sh`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/install.py tests/test_installer_layout.py tests/test_standalone_installer.py

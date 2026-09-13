@@ -28,6 +28,7 @@ EnrollmentRunner = Callable[[Path, Path, str, str], None]
 
 DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
 DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
+DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS = "127.0.0.0/8,::1/128"
 
 
 def _under(root: Path, absolute: str) -> Path:
@@ -168,6 +169,11 @@ def _prepare_persistent_layout(
     hub_bind_port: int,
     mcp_allowed_hosts: str,
     mcp_allowed_origins: str,
+    mcp_public_auth: str,
+    mcp_trusted_internal_cidrs: str,
+    mcp_trusted_proxy_cidrs: str,
+    cf_access_team_domain: str,
+    cf_access_aud: str,
     enrollment_value: str | None,
     defer_enrollment: bool,
     enrollment_runner: EnrollmentRunner,
@@ -199,6 +205,11 @@ def _prepare_persistent_layout(
                 f"SENTINEL_BS_HUB_PORT={hub_bind_port}\n"
                 f"SENTINEL_BS_MCP_ALLOWED_HOSTS={mcp_allowed_hosts}\n"
                 f"SENTINEL_BS_MCP_ALLOWED_ORIGINS={mcp_allowed_origins}\n"
+                f"SENTINEL_BS_MCP_PUBLIC_AUTH={mcp_public_auth}\n"
+                f"SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS={mcp_trusted_internal_cidrs}\n"
+                f"SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS={mcp_trusted_proxy_cidrs}\n"
+                f"SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN={cf_access_team_domain}\n"
+                f"SENTINEL_BS_CF_ACCESS_AUD={cf_access_aud}\n"
             ),
             0o640,
         )
@@ -267,6 +278,11 @@ def install_release(
     hub_bind_port: int = 8780,
     mcp_allowed_hosts: str = DEFAULT_MCP_ALLOWED_HOSTS,
     mcp_allowed_origins: str = DEFAULT_MCP_ALLOWED_ORIGINS,
+    mcp_public_auth: str = "off",
+    mcp_trusted_internal_cidrs: str = DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS,
+    mcp_trusted_proxy_cidrs: str = "",
+    cf_access_team_domain: str = "",
+    cf_access_aud: str = "",
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
     no_systemctl: bool = False,
@@ -318,6 +334,11 @@ def install_release(
             hub_bind_port=hub_bind_port,
             mcp_allowed_hosts=mcp_allowed_hosts,
             mcp_allowed_origins=mcp_allowed_origins,
+            mcp_public_auth=mcp_public_auth,
+            mcp_trusted_internal_cidrs=mcp_trusted_internal_cidrs,
+            mcp_trusted_proxy_cidrs=mcp_trusted_proxy_cidrs,
+            cf_access_team_domain=cf_access_team_domain,
+            cf_access_aud=cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
             enrollment_runner=enrollment_runner,
@@ -379,6 +400,11 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--hub-bind-port", type=int, default=8780)
     install.add_argument("--mcp-allowed-hosts", default=DEFAULT_MCP_ALLOWED_HOSTS)
     install.add_argument("--mcp-allowed-origins", default=DEFAULT_MCP_ALLOWED_ORIGINS)
+    install.add_argument("--mcp-public-auth", choices=["off", "cloudflare-access"], default="off")
+    install.add_argument("--mcp-trusted-internal-cidrs", default=DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS)
+    install.add_argument("--mcp-trusted-proxy-cidrs", default="")
+    install.add_argument("--cf-access-team-domain", default="")
+    install.add_argument("--cf-access-aud", default="")
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
 
@@ -407,6 +433,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             hub_bind_port=args.hub_bind_port,
             mcp_allowed_hosts=args.mcp_allowed_hosts,
             mcp_allowed_origins=args.mcp_allowed_origins,
+            mcp_public_auth=args.mcp_public_auth,
+            mcp_trusted_internal_cidrs=args.mcp_trusted_internal_cidrs,
+            mcp_trusted_proxy_cidrs=args.mcp_trusted_proxy_cidrs,
+            cf_access_team_domain=args.cf_access_team_domain,
+            cf_access_aud=args.cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             no_systemctl=args.no_systemctl,
