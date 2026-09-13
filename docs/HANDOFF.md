@@ -4,7 +4,7 @@ Aktualizacja: 2026-09-13
 
 ## Stan bieżący
 
-GitHub `main` zawiera opublikowane M3B Packaging & Privilege Separation: `403e9341ef9428abb20b7260462666e726e216e3`.
+GitHub `main` przed publikacją M4A wskazuje ostatni stabilny M3B/docs checkpoint: `59ecb0fa614758ab0b884681ea145e88a2b15888`.
 
 M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + Auth:
 
@@ -13,37 +13,29 @@ M3B jest zakończone i opublikowane; następny etap to M4 Controlled Rollout + A
 - baza historyczna M3B: GitHub `main` `073bd286bc5622d06da18ec1158bed5f6d25b698`
 - plan: `docs/superpowers/plans/2026-09-12-m3b-packaging.md`
 - publikacyjny milestone code commit: `e11b82457ba306ccfa70dfc526ea238e30de5461`
-- finalny GitHub `main` po handoff: `403e9341ef9428abb20b7260462666e726e216e3`
+- M3B milestone code/docs był później domknięty docs-only checkpointem `59ecb0fa614758ab0b884681ea145e88a2b15888`
 - finalny lokalny gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS
 
 Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; compileall/diff/marker scan PASS.
 
-## M4A Internal Rollout — stan bieżący
+## M4A Internal Rollout — stan końcowy przed publikacją
 
-- Proxmox rename zakończony: node `blackserv`, FQDN `blackserv.eu`; stare `new` usunięte po pełnym health gate PASS.
-- Rollback backup rename: `/var/backups/pve-rename-20260913T094629Z`.
-- VM100/101/102 nie były restartowane podczas rename; PID-y pozostały 1929/1986/2093.
+- Proxmox rename zakończony: node `blackserv`, FQDN `blackserv.eu`; rollback backup: `/var/backups/pve-rename-20260913T094629Z`.
+- CT103 `hub.blackserv.eu`: unprivileged Debian 12 LXC, `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
+- Hub prywatnie: `0.0.0.0:8780`; DNS-rebinding protection pozostaje włączone z jawną allowlistą `192.168.1.200:8780` + localhost.
+- Hub DB checkpoint sprzed enrollmentów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
+- production host IDs: os1 `d7f253f3-08ff-4820-bb8e-7b35035c5a37`; os2 `ee353d60-999b-4835-8cbd-e16951e80237`; franek `7d92df56-dcda-4fd6-ad16-4d9f38bc4e13`; proxmox `8c805e93-a098-4805-8514-c341329ec7fa`.
+- Wszystkie 4 agenty są enrolled, identity `0600`, services active i registry pokazuje 4/4 `online`.
+- Finalny wspólny live release Huba + 4 agentów: `6926930081a2e57bef049aad4746801ee6500529`.
+- Upgrade path zweryfikowany live: atomowy `current` + automatyczny restart aktywnej roli; enrollment/host_id pozostają zachowane.
+- Realny prywatny MCP acceptance PASS: dokładnie 10 tools; `hostname` SUCCESS na os1/os2/franek/proxmox; `pvesh get /nodes` SUCCESS przez privileged helper; destructive `qm destroy` został wcześniej poprawnie DENY (`subcommand denied`); audit działa.
+- Reconnect PASS: restart os1 zmienił PID, zachował ten sam host_id, host wrócił online w tej samej sesji MCP, tool schema pozostało 10/10.
+- Finalny smoke już po wyrównaniu całej floty do `692693...`: 4/4 online, 10/10 tools, 4x `hostname` PASS, Proxmox `pvesh` PASS, audit PASS.
+- Fallback plane PASS: SentinelX operational; `franek-bridge.service` active/running i prywatny health `status=ok`, version `0.3`.
+- Finalny code gate: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`; compileall/diff/marker scan PASS.
 - branch/worktree: `feature/m4a-internal-rollout` / `.worktrees/m4a-internal-rollout`.
 - plan: `docs/superpowers/plans/2026-09-13-m4a-internal-rollout.md`.
-- pełny suite po dodaniu deferred enrollment: Python 3.12.14 `112 passed`.
-- wspólny release Huba i czterech layoutów agentów: `f083c04fbbfac4360c6689b117dd3430decc1e88`.
-- CT103 `hub.blackserv.eu`: Debian 12 unprivileged LXC, `192.168.1.200/24`, vmbr2, 1 vCPU, 768 MB RAM, 512 MB swap, 8 GB disk.
-- `sentinel-bs-hub.service` active na `0.0.0.0:8780`; private health PASS z matki i VM100/101/102.
-- Hub DB checkpoint sprzed dołączania hostów: `/var/lib/sentinel-bs/hub.db.pre-enrollment`.
-- os1/os2/franek/proxmox mają release `f083c04...`, produkcyjny profile i aktywny `sentinel-bs-privileged.socket`.
-- enrollment zakończony: os1/os2/franek/proxmox mają osobne host_id i identity `0600`; wszystkie 4 `sentinel-bs-agent.service` są active.
-- Hub registry pokazuje dokładnie 4/4 production hosty `online`; Proxmoxowy pierwszy `curl` był race w tej samej sekundzie co WebSocket hello, kolejny odczyt potwierdził `online`.
-- QEMU Guest Agent działa na VM100/101/102 i pozostaje rollout plane z matki.
-- pierwszy realny MCP E2E na prywatnym IP ujawnił `421 Invalid Host header`; root cause: MCP SDK 1.30.0 auto-enabluje DNS-rebinding protection dla domyślnego `127.0.0.1`.
-- MCP allowlist fix został zbudowany i zainstalowany na CT103 jako release `5772cc12a70390a8b76e1f549b3121d08ad4a6d0`; `hub.env` zawiera prywatny Host `192.168.1.200:8780` plus localhost.
-- rollout ujawnił drugi bug: installer przełączał `current`, ale nie restartował już aktywnego procesu. Source-of-truth fix jest GREEN (`117 passed`): Hub restart po aktywacji release; enrolled agent restartuje się po upgrade, deferred agent pozostaje zatrzymany.
-- aktywny Hub został ręcznie zrestartowany na release `5772cc12a70390a8b76e1f549b3121d08ad4a6d0`; proces i env potwierdzone, 4/4 agenty wróciły online bez reenrollmentu.
-- realny prywatny MCP acceptance PASS: dokładnie 10 tools, `hostname` SUCCESS na os1/os2/franek/proxmox, `pvesh get /nodes` SUCCESS przez privileged helper, `qm destroy 100` DENY (`subcommand denied`), audit działa.
-- reconnect acceptance PASS w tej samej sesji MCP: os1 PID `318490 -> 318674`, host_id pozostał `d7f253f3-08ff-4820-bb8e-7b35035c5a37`, status wrócił `online`, post-reconnect `hostname` SUCCESS, tool schema nadal dokładnie 10/10.
-- fallback plane PASS: SentinelX host `blackserv.eu` jest operational; `franek-bridge.service` active/running i właściwy prywatny health zwraca `status=ok`, version `0.3`.
-- Task 7 live acceptance jest kompletny. Finalny code gate PASS: Python 3.12.14 `117 passed`; Python 3.13.5 `117 passed`; compileall/diff/marker scan PASS.
-- następny gate: build jednego finalnego M4A release z clean HEAD, wyrównanie Hub + 4 agentów do tego SHA, live health i publication M4A.
-- publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
+- Następny etap: M4B auth/public. Publiczny `mcp.blackserv.eu` nadal NIE jest wystawiony.
 
 ## Source of truth
 

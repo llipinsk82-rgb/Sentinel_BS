@@ -2,29 +2,23 @@
 
 Wewnętrzny BlackServ control plane: jeden stabilny Hub MCP oraz lekkie agenty łączące się outbound. Architektura source-of-truth: `docs/superpowers/specs/2026-09-12-sentinel-bs-design.md`.
 
-## Stan: M3B Packaging & Privilege Separation
+## Stan: M4A Internal Rollout
 
-M0–M2 zbudowały protokół, dynamiczny host plane, policy, jobs i audit. M3A dodało stały, host-agnostyczny MCP. M3B przygotowuje system do bezpiecznej instalacji na Debianie 12/Proxmoxie bez wymagania systemowego Pythona 3.12.
+M0–M3B zbudowały protokół, dynamiczny host plane, policy/jobs/audit, stały MCP oraz bezpieczny packaging. M4A uruchomiło ten stos na produkcyjnej prywatnej infrastrukturze BlackServ.
 
-M3B dostarcza:
+Stan live po M4A:
 
-- portable CPython 3.12.14 w release bundle,
-- offline wheelhouse wszystkich zależności,
-- SHA-256 manifest całego release i tamper detection,
-- twardy gate `clean Git worktree + release_id == HEAD`,
-- versioned releases `/opt/sentinel-bs/releases/<git-sha>`,
-- atomowy `/opt/sentinel-bs/current`,
-- rollback wyłącznie do istniejącego i zweryfikowanego release,
-- systemd dla Huba, agenta i privileged helpera,
-- agent działający jako dedykowany `sentinel-bs-agent` z `NoNewPrivileges=yes`,
-- root helper dostępny tylko przez lokalny Unix socket `0660 root:sentinel-bs-agent`,
-- brak broad sudo i brak root `script_run`,
-- jawne `privileged: true` tylko dla strukturalnych command/service rules,
-- jednorazowy enrollment przez stdin; wartość enrollment nie trafia do persistent env,
-- identity `0600`, config root-owned `0640`,
-- ochrona immutable release przed przypadkowym zapisem `.pyc`.
+- Hub: CT103 `hub.blackserv.eu`, `192.168.1.200:8780`, unprivileged Debian 12 LXC,
+- cztery enrolled agenty: `os1`, `os2`, `franek`, `proxmox`, wszystkie `online`,
+- jeden finalny release całej floty: `6926930081a2e57bef049aad4746801ee6500529`,
+- dokładnie 10 stałych host-agnostycznych MCP tools,
+- realny MCP → Hub → Agent → job/result/audit PASS na czterech hostach,
+- Proxmox privileged helper: `pvesh get /nodes` PASS, destructive subcommand DENY potwierdzony,
+- restart/reconnect agenta nie zmienia `host_id` ani MCP tool schema,
+- fallback plane SentinelX + Franek Bridge pozostał zdrowy,
+- finalny gate kodu: `117 passed` na Pythonie 3.12.14 i `117 passed` na Pythonie 3.13.5.
 
-> **Nie wykonano jeszcze rollout na VM ani Proxmoxie.** M3B kończy się zweryfikowanym artefaktem i installerem. Produkcyjny Hub LXC, agenty floty, publiczny auth i reverse proxy są osobnym gate M4.
+M4A nadal jest **wyłącznie prywatne**. `/mcp` nie jest wystawione publicznie. M4B dodaje auth, reverse proxy i `mcp.blackserv.eu`, a dopiero potem test z ChatGPT/Codex.
 
 ## Stały MCP
 
@@ -88,11 +82,11 @@ runtime/bin/python3.12 -B install.py install \
   --role hub
 ```
 
-Hub unit binduje `127.0.0.1:8780`. Publiczny reverse proxy/auth dochodzi dopiero w M4.
+Domyślny installer Huba binduje `127.0.0.1:8780`. Deployment może jawnie ustawić prywatny bind oraz restrykcyjną MCP Host/Origin allowlistę; live M4A używa `192.168.1.200:8780`. Publiczny reverse proxy/auth należy do M4B.
 
 ## Instalacja agenta
 
-Pierwsza instalacja wymaga configu, URL Huba i jednorazowej wartości enrollment podanej przez stdin:
+Pierwsza instalacja może wykonać enrollment od razu przez stdin albo użyć `--defer-enrollment`, aby najpierw bezpiecznie rozłożyć layout/systemd bez sekretu. Wariant jednofazowy:
 
 ```bash
 printf '%s\n' "$ONE_SHOT" | runtime/bin/python3.12 -B install.py install \
