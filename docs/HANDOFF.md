@@ -35,8 +35,9 @@ Publish-tree gate: Python 3.12.14 `106 passed`; Python 3.13.5 `106 passed`; comp
 - Hub registry pokazuje dokładnie 4/4 production hosty `online`; Proxmoxowy pierwszy `curl` był race w tej samej sekundzie co WebSocket hello, kolejny odczyt potwierdził `online`.
 - QEMU Guest Agent działa na VM100/101/102 i pozostaje rollout plane z matki.
 - pierwszy realny MCP E2E na prywatnym IP ujawnił `421 Invalid Host header`; root cause: MCP SDK 1.30.0 auto-enabluje DNS-rebinding protection dla domyślnego `127.0.0.1`.
-- source-of-truth fix jest GREEN (`114 passed`): jawne `SENTINEL_BS_MCP_ALLOWED_HOSTS/ORIGINS`, ochrona pozostaje włączona; deployment fixu do CT103 jeszcze przed nami.
-- następny gate: zbudować/deploynąć clean release z allowlistą `192.168.1.200:8780`, ponowić MCP E2E, Proxmox privileged allow/deny i reconnect os1 bez schema churn.
+- MCP allowlist fix został zbudowany i zainstalowany na CT103 jako release `5772cc12a70390a8b76e1f549b3121d08ad4a6d0`; `hub.env` zawiera prywatny Host `192.168.1.200:8780` plus localhost.
+- rollout ujawnił drugi bug: installer przełączał `current`, ale nie restartował już aktywnego procesu. Source-of-truth fix jest GREEN (`117 passed`): Hub restart po aktywacji release; enrolled agent restartuje się po upgrade, deferred agent pozostaje zatrzymany.
+- następny gate: restart aktywnego Huba na już zainstalowanym `5772cc12...`, ponowić MCP E2E, Proxmox privileged allow/deny i reconnect os1 bez schema churn.
 - publiczny `mcp.blackserv.eu` i auth należą do M4B; nic publicznego nie zostało jeszcze wystawione.
 
 ## Source of truth
