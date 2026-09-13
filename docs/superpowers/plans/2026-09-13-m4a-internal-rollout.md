@@ -145,7 +145,7 @@
 - [x] Step 1: run four-host MCP smoke.
 - [x] Step 2: run Proxmox privileged helper smoke + denial test.
 - [x] Step 3: restart one agent and verify reconnect continuity.
-- [ ] Step 4: verify existing SentinelX/Bridge still healthy.
+- [x] Step 4: verify existing SentinelX/Bridge still healthy.
 
 ### Task 8: Handoff and M4A publication
 
