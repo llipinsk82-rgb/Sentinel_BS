@@ -1,3 +1,187 @@
+# NOWY CZAT — START HERE — Sentinel_BS CTO / M5A Web Panel — 2026-09-14
+
+## Tryb pracy
+
+- Język: wyłącznie polski.
+- Użytkownik deleguje rolę CTO/Tech Lead. Domyślny tryb: `/cto /loop /minimal /handoff`.
+- Działaj autonomicznie przez kolejne GREEN gate'y; nie pytaj o drobne decyzje techniczne.
+- STOP tylko przy realnym ryzyku awarii/utraty danych, nieodwracalnej zmianie, braku autoryzacji albo decyzji biznesowej/kosztowej właściciela.
+- Workflow: izolowany worktree -> RED TDD -> minimalny fix -> target GREEN -> pełny regression -> review -> mały lokalny commit -> HANDOFF/continuity. GitHub push dopiero przy pełnym zielonym milestone; `main` zawsze ostatni stabilny milestone.
+- Nie twierdź, że coś wykonano bez świeżego evidence. Nie ujawniaj sekretów, tokenów, prywatnych kluczy ani zawartości credential stores.
+- Stała automatyzacja `Sentinel_BS Loop` jest ponownie WŁĄCZONA co godzinę (Europe/London); nie wyłączać jej samodzielnie.
+
+## Source of truth / continuity
+
+- Repo: `llipinsk82-rgb/Sentinel_BS` (private GitHub).
+- Git remote na Proxmox używa aliasu SSH `github-sentinel-bs`; nie wkładać PAT/tokenów do shella.
+- Continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 16. Nowy czat może zacząć od `resume` tego contextu i potem zweryfikować live state.
+- Stabilny GitHub `main`: `f669ee0c2bebd84006ea03bec504728070217679` (`docs: close M4B milestone`).
+- M4B Auth/Public jest ZAKOŃCZONE i OPUBLIKOWANE.
+
+## Aktualny milestone — M5A Web Panel
+
+- Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5a-web-panel`
+- Branch: `feature/m5a-web-panel`
+- Baza: `origin/main=f669ee0c2bebd84006ea03bec504728070217679`
+- Aktualny lokalny HEAD: `4fac09dc31bd79e3bb11f8e9325891e6005d0683`
+- GitHub `main` nie zawiera jeszcze M5A i ma pozostać stabilny do pełnego live acceptance.
+- Spec: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`
+- Plan: `docs/superpowers/plans/2026-09-14-m5a-web-panel.md`
+- Spec/design został zaakceptowany w trybie CTO; nie wracać do dodatkowego human design gate.
+
+### M5A architektura
+
+- Panel WWW działa w TYM SAMYM `sentinel-bs-hub` FastAPI, nie jako osobny backend.
+- Rendering: Jinja2 + lokalny HTMX 2.x + minimalny vanilla JS/CSS; brak React/Vue/Node/npm/build pipeline.
+- Publiczna domena docelowa: `https://hub.blackserv.eu`.
+- Publiczny panel proxyzuje wyłącznie `/panel`, `/panel/`, `/panel/*`; `/` może redirect 302 do `/panel/`; nie wystawia `/mcp`, `/api`, `/healthz`, `/agent/ws`, enrollment ani innych Hub routes.
+- Osobna Cloudflare Access app/AUD dla panelu; nie wolno reuse MCP AUD.
+- M5A jest READ-ONLY: Dashboard, Host details, Jobs, Audit. Zero browser mutations.
+- M5B później: enrollment token, disable/re-enable/revoke, confirmations, CSRF, actor attribution i mutation audit.
+
+## M5A wykonane
+
+### Design/plan
+
+- `55aebf4` — `docs: design Sentinel_BS M5A web panel`
+- `f1bd75e` — `docs: plan Sentinel_BS M5A web panel`
+- Baseline przed kodem: Python 3.12 `206 passed`, 2 znane upstream warnings.
+
+### Task 1 — panel view models — DONE
+
+- Commit: `4fac09d` — `feat: add panel view models`
+- Pliki: `hub/sentinel_bs_hub/panel/__init__.py`, `panel/views.py`, `tests/test_panel_views.py` + checkpoint plan/handoff.
+- Czyste view-model helpers bez DB/HTML: `build_dashboard_view`, `build_host_view`, `build_job_rows`, `build_audit_rows`; centralne formatowanie czasu/duration/status/sortowania.
+- TDD evidence: target `6/6 PASS`; full Python 3.12 regression `212/212 PASS`.
+
+## M5A CURRENT EXACT WIP — Task 2 panel Cloudflare auth
+
+UWAGA: worktree jest celowo DIRTY/WIP. Nie resetować/cleanować i nie usuwać tych plików.
+
+Untracked WIP:
+- `hub/sentinel_bs_hub/panel/auth.py`
+- `tests/test_panel_auth.py`
+
+Stan przed ostatnim security self-review:
+- target `22/22 PASS`
+- full regression `234/234 PASS`
+
+Następnie dodano nowy test bezpieczeństwa, który wymusza brak verifier detail w logach. Obecny test jest CELOWO RED:
+
+`tests/test_panel_auth.py::test_rejected_assertion_is_fixed_403_without_leaks`
+
+Failure:
+- response body jest już poprawnie fixed `403 {"detail":"forbidden"}` i nie zawiera tokenu/reason,
+- ALE `caplog` zawiera `panel access denied: invalid_signature` z `hub/sentinel_bs_hub/panel/auth.py` ok. line 157.
+
+NATYCHMIASTOWY NEXT ACTION w nowym czacie:
+1. NIE zmieniać testu.
+2. W `PanelAuthMiddleware._deny(...)` usunąć verifier `reason` z logu. Log ma być generyczny, np. `logger.warning("panel access denied")`; nie logować tokenu ani reason.
+3. Uruchomić target `tests/test_panel_auth.py` -> oczekiwany GREEN.
+4. Uruchomić pełny `RUN_TESTS.sh` -> spodziewany count >=235 po dodanym teście.
+5. Fresh security review diffu; jeśli clean, zaznaczyć Task 2 w planie/HANDOFF i commit lokalny.
+
+Panel auth contract już zaimplementowany w WIP:
+- `PanelAuthSettings`: tylko `off|cloudflare-access`.
+- osobny Team Domain/AUD od MCP.
+- raw peer trust, nie ufa X-Forwarded-For/CF-Connecting-IP.
+- trusted public proxy docelowo `192.168.1.100/32` (os2).
+- dokładnie jeden `Cf-Access-Jwt-Assertion`.
+- reuse istniejącego `CloudflareAccessVerifier` dla podpisu/JWKS/issuer/AUD/exp/optional nbf.
+- fail-closed fixed 403.
+
+## Co pozostaje w M5A po Task 2
+
+Zgodnie z planem 7 tasków:
+- Task 3: panel routes + Jinja templates + lokalne static assets/HTMX; Dashboard `/panel/`, Host detail, Jobs, Audit, fragment routes, escaping, filter validation, styled 404/500, security headers.
+- Task 4: wiring do `create_app()`, Hub CLI/env i installera; osobne panel env vars; MCP/Agent/API regression bez zmian.
+- Task 5: package data/release builder/manifest/offline smoke — templates/static muszą wejść do deterministic portable release.
+- Task 6: wersjonowany Nginx `hub.blackserv.eu`, Cloudflare-source allowlist, cert/closed edge, separate Cloudflare Access owner-only app i real panel AUD.
+- Task 7: controlled live rollout CT103 + os2 + Cloudflare, owner browser login, live Dashboard/Host/Jobs/Audit, HTMX polling, direct-origin deny, MCP nadal 10/10, 4 agents online, SentinelX/Franek Bridge healthy, full Python 3.12/3.13 gate, HANDOFF, push feature i fast-forward `main` bez force.
+
+## Produkcja Sentinel_BS po M4B — nie regresować
+
+- Hub: CT103 `hub.blackserv.eu`, private `192.168.1.200:8780`, Debian 12 unprivileged LXC.
+- Live Hub M4B release: `6c91237ef59b2f8e8c4e47f474788833e0572f4c`.
+- Public MCP: `https://mcp.blackserv.eu/mcp`.
+- Cloudflare proxy + Access Managed OAuth działa end-to-end.
+- MCP Access app: name `Sentinel_BS MCP`, app id `6140e845-35f1-469a-90a0-ee60e7c0a2f4`, AUD `946d918e6a88fc7025e9491b467594ae10741c4fd2c6c47b42e869716c86dd05` (AUD/app id nie są credentialami).
+- Team Domain: `https://long-star-c310.cloudflareaccess.com`.
+- Owner-only policy używa konta operatora; nie zmieniać na Everyone.
+- Managed OAuth: ON; localhost clients ON; loopback clients ON; access token 15m; grant 2 tygodnie.
+- Cert MCP na os2: `/etc/letsencrypt/live/mcp.blackserv.eu/fullchain.pem` + `privkey.pem`, ważny do 2026-12-13; certbot renewal task istnieje.
+- Direct-origin MCP bypass jest blokowany Nginx 403; Hub missing/invalid Access JWT z proxy też 403.
+- Codex public acceptance: OAuth PASS, dokładnie 10/10 Sentinel_BS tools, `hosts_list` + `host_capabilities` PASS.
+- 4 host IDs live:
+  - os1 `d7f253f3-08ff-4820-bb8e-7b35035c5a37`
+  - os2 `ee353d60-999b-4835-8cbd-e16951e80237`
+  - franek `7d92df56-dcda-4fd6-ad16-4d9f38bc4e13`
+  - proxmox `8c805e93-a098-4805-8514-c341329ec7fa`
+- Public MCP toolset MUSI pozostać dokładnie 10: `audit_recent`, `host_capabilities`, `host_edit`, `host_exec`, `host_git`, `host_read`, `host_script_run`, `host_service`, `hosts_list`, `job_get`.
+
+## Infra / kanały dostępu
+
+### SentinelX
+
+- Aktywny connected host: `host_e174a7a41f23328d`, Proxmox `blackserv` / `blackserv.eu`, agent 0.11.18.
+- SentinelX jest bootstrap/admin plane. Używaj jawnego host_id przy mutacjach, gdy istnieje niejednoznaczność.
+- Bridge pozostaje fallbackiem; nie usuwać przed pełnym dowodem równoważności Sentinel_BS.
+
+### SSH bootstrap fleet — NIE kopiować private key do czatu/repo
+
+- Private bootstrap key istnieje TYLKO na Proxmox: `/root/.ssh/sentinel_bs_bootstrap_ed25519`.
+- Public key comment: `sentinel-bs-bootstrap@blackserv`.
+- Fingerprint: `SHA256:vQKfZ2k3szdcnop+j9U8RYUpSXTY8A6c6ETXFlPOI0U`.
+- Known hosts: `/root/.ssh/sentinel_bs_known_hosts`.
+- Logowanie na VM100/101/102: user `debian` + passwordless `sudo`; Sentinel_BS key został usunięty z root authorized_keys.
+- VM100 os1: `192.168.0.100`, VM101 os2: `192.168.1.100`, VM102 franek: `192.168.2.100`.
+- Nie potrzebujemy haseł do zwykłej pracy; preferuj SentinelX/QGA/SSH key. Nie zapisuj haseł do HANDOFF.
+
+### Agent credentials / Hub secrets
+
+- Per-host Sentinel_BS identity: `/etc/sentinel-bs/identity.json`, mode 0600; nie odczytywać/drukować credentialu bez krytycznej potrzeby.
+- Hub config/secrets: CT103 `/etc/sentinel-bs/hub.env`, root-owned; nie kopiować wartości secret-bearing do chatu/repo.
+- Hub DB: `/var/lib/sentinel-bs/hub.db`.
+- Wszystkie enrollment credentials/tokeny traktować jako sekrety; generować one-shot przez CLI, nigdy wkładać do docs.
+
+## Codex CLI na VM101/os2
+
+- Codex CLI zainstalowany na VM101/os2 i pracuje jako root; wersja potwierdzona: `0.154.0`.
+- Root Codex jest już zalogowany do OpenAI; nie ponawiać loginu bez potrzeby.
+- Config: `/root/.codex/config.toml`.
+- Credential stores są lokalne pod `/root/.codex/` i mają pozostać nieczytane/nieujawniane; nie wypisywać `auth.json`, `.credentials.json` ani tokenów.
+- MCP `cloudflare` -> `https://mcp.cloudflare.com/mcp` jest `enabled OAuth`.
+- MCP `sentinel-bs` -> `https://mcp.blackserv.eu/mcp` jest `enabled OAuth`.
+- Sentinel_BS Codex tool approval policy: server default `prompt`; read-only `hosts_list`, `host_capabilities`, `job_get`, `audit_recent` = `approve`; mutating tools nadal `prompt`.
+- Codex może być używany jako niezależny reviewer/worker i do Cloudflare read-only/config, ale nie obchodź client-side approval guardów i nie czytaj credential stores.
+- Jeśli QEMU Guest Agent timeoutuje przy długim `codex exec`, użyj istniejącego SSH `debian -> sudo` albo uruchom job w tle; nie restartuj VM w ciemno.
+
+## Cloudflare / os2 Nginx
+
+- Public IP origin: `135.125.222.94`; public 80/443 trafiają na os2/Nginx `192.168.1.100`.
+- `mcp.blackserv.eu` jest Cloudflare proxied i działa.
+- Dla M5A `hub.blackserv.eu` jeszcze NIE jest wdrożone jako publiczny panel; przygotować jako osobny vhost + osobną Access app po green code/release gate.
+- Nginx przed reload zawsze `nginx -t`, backup, rollback.
+- Istniejące vhosty po M4B smoke: blackserv 200, app 200, admin 200, os1 401, os2 302, frank 200, search 401, upload 200, wg 200.
+- `admin.blackserv.eu` został wcześniej naprawiony: aktywny upstream Proxmox używa prywatnego `https://192.168.1.254:8006`, nie publicznego hairpin `135.125.222.94:8006`.
+
+## Znane infra ryzyko — osobny temat, nie mieszać z M5A bez potrzeby
+
+- Proxmox ma ~31 GiB RAM + 2 GiB swap, a max VM allocations historycznie wynosiły 8+16+8 GiB plus CT/host.
+- 2026-09-13 global OOM zabił VM101 KVM. Nie było to ręczne wyłączenie.
+- Nie zmieniono jeszcze ballooningu/alokacji RAM. M5A nie powinno łączyć panel rollout z tuningiem pamięci; zrobić jako oddzielny kontrolowany temat.
+
+## Fresh start command dla nowego czatu
+
+Po połączeniu SentinelX:
+1. Resume `sentinelx_context_sxc_DH6PYTRD` (rev 16).
+2. Read ten `docs/HANDOFF.md`.
+3. `git status --short` w M5A worktree — MUSI pokazać dwa untracked WIP `panel/auth.py` i `tests/test_panel_auth.py`, chyba że hourly loop zdążył je dalej naprawić; zawsze traktuj najnowszy HANDOFF/HEAD jako nadrzędny.
+4. Uruchom dokładnie failing test Task 2 i kontynuuj od security log-leak fixu, a nie od designu od nowa.
+5. Po GREEN jedź autonomicznie do końca M5A zgodnie z planem.
+
+---
+
 ## M5A Web Panel — START 2026-09-14
 
 - M4B opublikowane i zamknięte na GitHub `main=f669ee0c2bebd84006ea03bec504728070217679`.
