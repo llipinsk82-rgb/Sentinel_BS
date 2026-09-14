@@ -22,6 +22,8 @@ from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
+from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
+from .panel.routes import build_panel_app
 from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry
@@ -46,6 +48,8 @@ def create_app(
     mcp_allowed_origins: list[str] | None = None,
     public_auth_settings: PublicAuthSettings | None = None,
     access_verifier: CloudflareAccessVerifier | None = None,
+    panel_auth_settings: PanelAuthSettings | None = None,
+    panel_access_verifier: CloudflareAccessVerifier | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -57,6 +61,19 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions)
+    resolved_panel_auth_settings = panel_auth_settings or PanelAuthSettings.from_values(mode="off")
+    panel_app = build_panel_app(
+        registry=registry,
+        jobs=jobs,
+        audit=jobs.audit,
+        storage=storage,
+    )
+    if resolved_panel_auth_settings.mode == "cloudflare-access":
+        panel_app = PanelAuthMiddleware(
+            panel_app,
+            resolved_panel_auth_settings,
+            verifier=panel_access_verifier,
+        )
     mcp_tools = MCPToolService(storage, registry, jobs)
     mcp_server = build_mcp_server(
         mcp_tools,
@@ -91,6 +108,7 @@ def create_app(
     app.state.mcp_tools = mcp_tools
     app.state.mcp_server = mcp_server
     app.state.public_auth_settings = public_auth_settings
+    app.state.panel_auth_settings = resolved_panel_auth_settings
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -216,6 +234,10 @@ def create_app(
             if connected_host_id is not None:
                 app.state.sessions.disconnect(connected_host_id)
                 app.state.registry.mark_reconnecting(connected_host_id)
+
+    # Mount the read-only panel before the MCP catch-all so /panel remains
+    # isolated from the MCP child application.
+    app.mount("/panel", panel_app, name="panel")
 
     # Keep this catch-all mount last so FastAPI HTTP/WebSocket routes above
     # retain priority. The child itself owns the exact /mcp route, which avoids

@@ -11,6 +11,7 @@ from .app import create_app
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
+from .panel.auth import PanelAuthSettings
 from .public_auth import DEFAULT_INTERNAL_CIDRS, PublicAuthSettings
 from .storage import SQLiteStorage
 
@@ -94,6 +95,22 @@ def main(argv: Sequence[str] | None = None) -> None:
             team_domain=public_auth_settings.team_domain,
             audience=public_auth_settings.audience,
         )
+
+    panel_auth_settings = PanelAuthSettings.from_values(
+        mode=os.environ.get("SENTINEL_BS_PANEL_AUTH_MODE", "off"),
+        trusted_proxy_cidrs=os.environ.get("SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS", ""),
+        team_domain=os.environ.get("SENTINEL_BS_PANEL_CF_TEAM_DOMAIN"),
+        audience=os.environ.get("SENTINEL_BS_PANEL_CF_ACCESS_AUD"),
+    )
+    panel_access_verifier = None
+    if panel_auth_settings.mode == "cloudflare-access":
+        assert panel_auth_settings.team_domain is not None
+        assert panel_auth_settings.audience is not None
+        panel_access_verifier = CloudflareAccessVerifier(
+            team_domain=panel_auth_settings.team_domain,
+            audience=panel_auth_settings.audience,
+        )
+
     uvicorn.run(
         create_app(
             storage=storage,
@@ -101,6 +118,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             mcp_allowed_origins=mcp_allowed_origins,
             public_auth_settings=public_auth_settings,
             access_verifier=access_verifier,
+            panel_auth_settings=panel_auth_settings,
+            panel_access_verifier=panel_access_verifier,
         ),
         host=host,
         port=port,
