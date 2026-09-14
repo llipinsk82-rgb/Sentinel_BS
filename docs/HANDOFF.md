@@ -1,3 +1,24 @@
+# Sentinel_BS — CURRENT STATUS 2026-09-14
+
+## M4B Auth/Public — ZAKOŃCZONE / OPUBLIKOWANE
+
+- GitHub `main` i `feature/m4b-auth-public` wskazują `5f170f340edd36fe63aa9647bf983ff18e8ca47a`.
+- Publiczny MCP: `https://mcp.blackserv.eu/mcp` przez Cloudflare Access Managed OAuth.
+- Codex VM101: `sentinel-bs` = `enabled OAuth`; publiczne 10/10 tools, `hosts_list` i `host_capabilities` PASS.
+- CT103 Hub M4B live na release `6c91237ef59b2f8e8c4e47f474788833e0572f4c`; 4/4 hosty online.
+- Missing/invalid JWT oraz direct-origin bypass = 403; publiczne inne ścieżki zamknięte.
+- Finalny gate kodu: Python 3.12 `206 passed`; Python 3.13 `206 passed`; oba `pip check` PASS.
+- Nginx/Cloudflare/Certbot live gate PASS; cert `mcp.blackserv.eu` ważny do 2026-12-13.
+- Stary niezależny bug `admin.blackserv.eu` hairpin został naprawiony; smoke vhostów bez 5xx.
+- Automatyczna mutacja przez publiczny Codex pozostaje celowo approval-gated; zabezpieczenia nie były obchodzone.
+
+## Następny milestone
+
+- Sentinel_BS Web Panel: dashboard hostów, host details, jobs/progress, audit, enrollment, disable/revoke; panel chroniony przez Cloudflare Access.
+- `/cto /loop /minimal /handoff` pozostaje aktywne; `main` = ostatni stabilny milestone.
+
+---
+
 # Sentinel_BS — HANDOFF
 
 Aktualizacja: 2026-09-13
