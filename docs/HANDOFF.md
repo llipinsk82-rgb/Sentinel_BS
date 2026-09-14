@@ -1,3 +1,13 @@
+## M5A Web Panel — START 2026-09-14
+
+- M4B opublikowane i zamknięte na GitHub `main=f669ee0c2bebd84006ea03bec504728070217679`.
+- Nowy worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5a-web-panel`, branch `feature/m5a-web-panel`, baza `origin/main=f669ee0c2bebd84006ea03bec504728070217679`.
+- Baseline Python 3.12: `206 passed`, 2 znane warningi upstream.
+- Spec zaakceptowany przez ownera w trybie `/cto`: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`.
+- Plan implementacyjny: `docs/superpowers/plans/2026-09-14-m5a-web-panel.md`.
+- M5A scope: read-only Panel WWW (`/panel`) w tym samym Hubie FastAPI, Jinja2 + local HTMX + vanilla JS/CSS; Dashboard/Host details/Jobs/Audit; osobny Cloudflare Access/AUD dla `hub.blackserv.eu`; zero browser mutations. M5B później dodaje enrollment/disable/revoke/CSRF.
+- Workflow: TDD, fresh review po taskach, pełny 3.12/3.13 gate, deterministic release, private-first CT103 deploy, closed Nginx edge, Cloudflare Access, live browser acceptance, dopiero potem `main`.
+
 # Sentinel_BS — CURRENT STATUS 2026-09-14
 
 ## M4B Auth/Public — ZAKOŃCZONE / OPUBLIKOWANE
