@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -34,6 +35,13 @@ _SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
 }
+logger = logging.getLogger(__name__)
+
+
+def _with_security_headers(response):
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 class RegistryReader(Protocol):
@@ -120,36 +128,38 @@ def build_panel_app(*, registry: RegistryReader, jobs: JobReader, audit: AuditRe
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
         response = await call_next(request)
-        for name, value in _SECURITY_HEADERS.items():
-            response.headers.setdefault(name, value)
-        return response
+        return _with_security_headers(response)
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc):
-        return _TEMPLATES.TemplateResponse(
+        response = _TEMPLATES.TemplateResponse(
             request,
             "error.html",
-            {"title": "Not found", "message": "Host not found" if request.url.path.startswith("/hosts/") else "Page not found"},
+            {"title": "Not found", "message": "Host not found" if "/hosts/" in request.url.path else "Page not found"},
             status_code=404,
         )
+        return _with_security_headers(response)
 
     @app.exception_handler(400)
     async def bad_request(request: Request, exc):
-        return _TEMPLATES.TemplateResponse(
+        response = _TEMPLATES.TemplateResponse(
             request,
             "error.html",
             {"title": "Bad request", "message": "Invalid panel filter"},
             status_code=400,
         )
+        return _with_security_headers(response)
 
     @app.exception_handler(Exception)
     async def server_error(request: Request, exc):
-        return _TEMPLATES.TemplateResponse(
+        logger.exception("panel request failed")
+        response = _TEMPLATES.TemplateResponse(
             request,
             "error.html",
             {"title": "Error", "message": "Panel data is temporarily unavailable"},
             status_code=500,
         )
+        return _with_security_headers(response)
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):

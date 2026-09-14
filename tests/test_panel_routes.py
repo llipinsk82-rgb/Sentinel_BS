@@ -142,3 +142,49 @@ def test_panel_has_no_mutation_routes(panel_fixture):
     for method in ("post", "put", "patch", "delete"):
         response = getattr(client, method)(f"/hosts/{host_id}")
         assert response.status_code in {404, 405}
+
+
+def test_panel_static_assets_work_when_mounted_under_panel(panel_fixture):
+    child_client, _ = panel_fixture
+    from fastapi import FastAPI
+
+    parent = FastAPI()
+    parent.mount("/panel", child_client.app, name="panel")
+    with TestClient(parent, raise_server_exceptions=False) as client:
+        page = client.get("/panel/")
+        assert page.status_code == 200
+        assert '/panel/static/htmx.min.js' in page.text
+        assert '/panel/static/panel.css' in page.text
+        asset = client.get("/panel/static/htmx.min.js")
+        assert asset.status_code == 200
+        assert "htmx" in asset.text.lower()
+
+
+def test_data_exception_is_generic_logged_and_keeps_security_headers(caplog):
+    class EmptyRegistry:
+        def public_hosts(self):
+            return []
+
+    class ExplodingJobs:
+        def list_recent(self, *, host_id=None, limit=50):
+            raise RuntimeError("database fixture failure")
+
+    class EmptyAudit:
+        def recent(self, *, host_id=None, operation=None, limit=100):
+            return []
+
+    app = build_panel_app(
+        registry=EmptyRegistry(),
+        jobs=ExplodingJobs(),
+        audit=EmptyAudit(),
+        storage=None,
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/")
+
+    assert response.status_code == 500
+    assert "Panel data is temporarily unavailable" in response.text
+    assert "database fixture failure" not in response.text
+    assert "panel request failed" in caplog.text
+    assert response.headers["content-security-policy"].startswith("default-src 'self'")
+    assert response.headers["x-content-type-options"] == "nosniff"
