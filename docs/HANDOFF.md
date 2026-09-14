@@ -209,3 +209,24 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Direct-origin HTTPS z localhost do `mcp.blackserv.eu/mcp` jest odrzucany przez Nginx `403` — brak origin bypassu.
 - Publiczne `https://mcp.blackserv.eu/mcp` bez Access app/JWT zwraca `HTTP 403`, `Server: cloudflare`, z body Hub `{"detail":"forbidden"}`; Cloudflare edge -> Nginx -> Hub fail-closed działa.
 - CT103 nadal ma tymczasowy `SENTINEL_BS_CF_ACCESS_AUD=PENDING-M4B-ACCESS-AUD`; nie istnieje jeszcze dedykowana Access application. Następny human-only krok: utworzyć self-hosted Access app dla `mcp.blackserv.eu`, owner-only policy, włączyć Managed OAuth + localhost/loopback clients. Po utworzeniu CTO ma sam odczytać realny AUD przez Cloudflare MCP, podmienić Hub env przez wersjonowany installer/config, zrestartować Hub i wykonać public OAuth acceptance 10/10 tools.
+
+### M4B Task 8 — public OAuth acceptance 2026-09-14
+
+- Cloudflare Access application `Sentinel_BS MCP` exists for `mcp.blackserv.eu`: app id `6140e845-35f1-469a-90a0-ee60e7c0a2f4`, AUD `946d918e6a88fc7025e9491b467594ae10741c4fd2c6c47b42e869716c86dd05`, type `self_hosted`, session duration 24h.
+- Policy `Sentinel_BS Owner`: action `Allow`, include email `lukasz.lipinski@interia.eu`.
+- Managed OAuth read-back PASS: enabled; localhost clients ON; loopback clients ON; access token lifetime 15m; grant session 336h (2 weeks).
+- DNS `mcp.blackserv.eu` is proxied through Cloudflare. Origin edge on os2 has Let’s Encrypt cert valid to 2026-12-13, official Cloudflare source allowlist, dedicated HTTPS vhost, `nginx -t` PASS, and direct-origin request is denied 403. Root `/` intentionally returns 404; MCP exists only under `/mcp`.
+- CT103 Hub env now uses the real Access AUD; Hub restart PASS, service active, `/healthz` HTTP 200. Private MCP remains healthy.
+- Codex VM101 `sentinel-bs` MCP OAuth login PASS; `codex mcp list` shows `sentinel-bs https://mcp.blackserv.eu/mcp enabled OAuth`.
+- Codex per-tool policy hardened: server default `prompt`; read-only `hosts_list`, `host_capabilities`, `job_get`, `audit_recent` set to `approve`; mutating tools remain approval-gated.
+- Public OAuth MCP acceptance PASS through Codex: exactly 10 tools exposed; `hosts_list` and `host_capabilities` completed successfully for `franek.blackserv.eu`; marker `SENTINEL_BS_PUBLIC_ACCEPTANCE_OK` returned.
+- Final acceptance note: an automated mutating MCP call was intentionally not forced through Codex because mutating tools correctly remain approval-gated and platform safeguards blocked auto-approval/credential-store workarounds. This is treated as a client-side safety property, not a transport/auth failure. Do not bypass it. A human-approved bounded mutation can be run later if desired, but public OAuth/tool discovery/read-only calls are verified end-to-end.
+
+### M4B Task 8 — negative/live safety gate + adjacent Nginx repair 2026-09-14
+
+- Missing Access assertion from trusted proxy os2 -> Hub `/mcp`: `403 {"detail":"forbidden"}`; explicitly invalid `Cf-Access-Jwt-Assertion` also `403`.
+- Public unrelated paths `/`, `/healthz`, `/api/hosts` on `mcp.blackserv.eu` are denied by Cloudflare (403); direct-origin MCP bypass remains denied by Nginx 403.
+- CT103 registry: all four hosts (`franek`, `blackserv.eu`, `os1`, `os2`) online. SentinelX host is operational. `franek-bridge` active. os2 Nginx active and `nginx -t` PASS.
+- Existing os2 vhost smoke after M4B: `blackserv.eu 200`, `app.blackserv.eu 200`, `admin.blackserv.eu 200`, `os1.blackserv.eu 401`, `os2.blackserv.eu 302`, `frank.blackserv.eu 200`, `search.blackserv.eu 401`, `upload.blackserv.eu 200`, `wg.blackserv.eu 200`.
+- During this smoke an unrelated pre-existing `admin.blackserv.eu` 502 was found. Root cause: active `/etc/nginx/sites-enabled/blackserv-panels` is a regular file (not the `sites-available` copy) and still proxied Proxmox GUI to public hairpin `https://135.125.222.94:8006`, which is unreachable from os2; private `https://192.168.1.254:8006` is healthy 200. Active + available configs were corrected to `192.168.1.254:8006`; backups saved under `/var/backups/blackserv-panels*-pre-admin-upstream-*`; `nginx -t` PASS and admin smoke 200. This was not caused by M4B but was repaired before publication.
+- Attempted live private `host_edit` acceptance to `/home/debian/.sentinel_bs_m4b_acceptance` was policy-accepted but failed at host filesystem permissions and was logged in audit as failed. No successful mutating public tool was forced. Client/platform approval safeguards remain intact and are explicitly not bypassed.

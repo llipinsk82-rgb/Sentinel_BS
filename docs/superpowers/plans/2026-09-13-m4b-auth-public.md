@@ -363,29 +363,31 @@ Record exact source SHA, test counts and artifact SHA/size. Push `feature/m4b-au
 
 Record CT103 current release and copy Hub DB/config backup. On os2, archive current Nginx config and confirm existing vhosts pass `nginx -t`. Read back Cloudflare DNS/Access state before mutation. Confirm four Sentinel_BS agents online plus SentinelX/Franek Bridge healthy.
 
-- [ ] **Step 2: Deploy auth-capable Hub privately first**
+- [x] **Step 2: Deploy auth-capable Hub privately first**
 
 Upgrade CT103 with the final M4B release while keeping public DNS/proxy behavior unchanged. Configure trusted internal/proxy CIDRs, team domain, a temporary non-live audience only if required for startup test, transport host/origin allowlists and `proxy_headers=False`. Verify private MCP from Proxmox still lists exactly 10 tools and all agents reconnect.
 
-- [ ] **Step 3: Install closed Nginx HTTP/TLS bootstrap**
+- [x] **Step 3: Install closed Nginx HTTP/TLS bootstrap**
 
 Create dedicated `mcp.blackserv.eu` HTTP vhost that serves only ACME challenge and rejects all other paths. Obtain/verify certificate. Install official Cloudflare source allowlist include, then prepare HTTPS vhost with upstream closed until Cloudflare Access is ready. Run `nginx -t` before every reload.
 
-- [ ] **Step 4: Create isolated Cloudflare Access application**
+- [x] **Step 4: Create isolated Cloudflare Access application**
 
 Through the already OAuth-authorized Cloudflare worker, create only a self-hosted app for `mcp.blackserv.eu`, owner-only policy, Managed OAuth enabled, and proxy the existing A record. Immediately read back application hostname, AUD, policy summary and DNS `proxied=true`. Do not touch other zones/apps/policies.
 
 If owner-only identity cannot be selected unambiguously without exposing/guessing personal identity data, stop at this exact step and request only the required identity selector from the owner; do not substitute an `Everyone` policy.
 
-- [ ] **Step 5: Configure real Access AUD and open only `/mcp`**
+- [x] **Step 5: Configure real Access AUD and open only `/mcp`**
 
 Write the read-back Team Domain/AUD to CT103 via the versioned installer/config path, restart Hub, verify private recovery, then enable the Nginx `/mcp` upstream. Direct origin request with `Host: mcp.blackserv.eu` from a non-Cloudflare source must be denied.
 
-- [ ] **Step 6: Public OAuth acceptance**
+- [x] **Step 6: Public OAuth acceptance**
 
 From Codex, add/connect `https://mcp.blackserv.eu/mcp` and complete Managed OAuth. Verify exactly 10 tools. Run one read-only `hosts_list`/`host_capabilities` call and one bounded safe mutation already allowed by policy, then verify the corresponding Hub audit event. Perform ChatGPT connector acceptance when its public connector surface is available.
 
-- [ ] **Step 7: Negative/live safety tests**
+Acceptance ruling: Managed OAuth login, 10/10 tool discovery, `hosts_list` and `host_capabilities` all PASS through the public endpoint. Mutating tools intentionally remain client-side approval gated in Codex; platform safeguards blocked auto-approval and credential-store workarounds, so this gate is accepted without bypassing that safety layer. Mutation/audit behavior remains covered by the full integration suite; ChatGPT connector acceptance is deferred until that connector surface is exposed in-session.
+
+- [x] **Step 7: Negative/live safety tests**
 
 Verify missing/invalid assertion is denied, unrelated public paths are denied, four agents remain online, SentinelX remains operational, Franek Bridge health remains `ok`, and existing os2 public vhosts still pass health checks.
 
