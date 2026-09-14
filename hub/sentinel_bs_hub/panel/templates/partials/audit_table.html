@@ -1,0 +1,22 @@
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Time</th><th>Actor</th><th>Host</th><th>Operation</th><th>Result</th><th>Duration</th><th>Job</th><th>Correlation</th><th>Args</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.timestamp }}</td>
+        <td>{{ row.actor }}</td>
+        <td>{{ row.host_name }}</td>
+        <td>{{ row.operation }}</td>
+        <td><span class="status-pill {{ row.status_class }}">{{ row.result }}</span></td>
+        <td>{{ row.duration }}</td>
+        <td class="mono">{{ row.job_id }}</td>
+        <td class="mono">{{ row.correlation_id }}</td>
+        <td><code>{{ row.args_summary }}</code></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9" class="empty">Brak wpisów audit.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>

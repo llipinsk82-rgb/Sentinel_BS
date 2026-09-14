@@ -16,6 +16,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "mcp>=1.12.4,<2",
   "PyJWT[crypto]>=2.10,<3",
+  "Jinja2>=3.1,<4",
 ]
 
 [project.optional-dependencies]
@@ -36,3 +37,10 @@ include = ["sentinel_bs_shared*", "sentinel_bs_hub*", "sentinel_bs_agent*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+
+[tool.setuptools.package-data]
+sentinel_bs_hub = [
+  "panel/templates/*.html",
+  "panel/templates/partials/*.html",
+  "panel/static/*",
+]

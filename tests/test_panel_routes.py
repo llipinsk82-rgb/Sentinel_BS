@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sentinel_bs_hub.audit import AuditEvent, AuditLog
+from sentinel_bs_hub.jobs import JobStatus, JobStore
+from sentinel_bs_hub.models import HostRecord, HostStatus
+from sentinel_bs_hub.panel.routes import build_panel_app
+from sentinel_bs_hub.registry import HostRegistry
+from sentinel_bs_hub.storage import SQLiteStorage
+
+
+@pytest.fixture()
+def panel_fixture(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    registry = HostRegistry(storage)
+    host_id = "host-alpha"
+    storage.create_host(
+        HostRecord(
+            host_id=host_id,
+            hostname="alpha.blackserv.eu",
+            label="Alpha",
+            agent_version="0.11.18",
+            credential_hash="fixture-hash",
+            status=HostStatus.OFFLINE,
+            last_seen_at=datetime(2026, 9, 14, 20, 0, tzinfo=UTC),
+            capabilities=["exec", "read"],
+            capabilities_hash="caps",
+            config_revision=7,
+        )
+    )
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+
+    jobs = JobStore(storage)
+    jobs.initialize()
+    job = jobs.create(
+        host_id=host_id,
+        operation="exec",
+        args_summary={"command": "echo"},
+        actor="test",
+        timeout_seconds=30,
+        job_id="job-1",
+        correlation_id="corr-1",
+    )
+    jobs.transition(job.job_id, JobStatus.DISPATCHED)
+    jobs.transition(
+        job.job_id,
+        JobStatus.FAILED,
+        exit_code=1,
+        stdout="<script>alert(1)</script>",
+        stderr="boom",
+        duration_ms=1200,
+        error_code="exit_nonzero",
+    )
+
+    audit = AuditLog(storage)
+    audit.initialize()
+    audit.append(
+        AuditEvent(
+            timestamp="2026-09-14T20:01:00+00:00",
+            actor="mcp:internal",
+            host_id=host_id,
+            operation="exec",
+            args_summary={"command": "echo"},
+            job_id="job-1",
+            result="failed",
+            duration_ms=1200,
+            correlation_id="corr-1",
+        )
+    )
+
+    app = build_panel_app(registry=registry, jobs=jobs, audit=audit, storage=storage)
+    return TestClient(app), host_id
+
+
+def test_dashboard_renders_host_and_security_headers(panel_fixture):
+    client, _ = panel_fixture
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Alpha" in response.text
+    assert "status-online" in response.text
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_host_detail_and_unknown_host(panel_fixture):
+    client, host_id = panel_fixture
+    response = client.get(f"/hosts/{host_id}")
+    assert response.status_code == 200
+    assert host_id in response.text
+    assert "exec" in response.text
+
+    missing = client.get("/hosts/missing-host")
+    assert missing.status_code == 404
+    assert "Host not found" in missing.text
+
+
+def test_jobs_filters_and_output_is_escaped(panel_fixture):
+    client, host_id = panel_fixture
+    response = client.get(f"/jobs?host_id={host_id}&status=failed&limit=999")
+    assert response.status_code == 200
+    assert "job-1" in response.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
+    assert "<script>alert(1)</script>" not in response.text
+
+    invalid = client.get("/jobs?status=totally-invalid")
+    assert invalid.status_code == 400
+
+
+def test_audit_filters_validate_operation(panel_fixture):
+    client, host_id = panel_fixture
+    response = client.get(f"/audit?host_id={host_id}&operation=exec&limit=5000")
+    assert response.status_code == 200
+    assert "mcp:internal" in response.text
+    assert "corr-1" in response.text
+
+    invalid = client.get("/audit?operation=drop_database")
+    assert invalid.status_code == 400
+
+
+def test_fragment_routes_return_partial_html(panel_fixture):
+    client, host_id = panel_fixture
+    for path in (
+        "/fragments/dashboard",
+        "/fragments/jobs",
+        f"/fragments/hosts/{host_id}",
+        "/fragments/audit",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "<html" not in response.text.lower()
+
+
+def test_panel_has_no_mutation_routes(panel_fixture):
+    client, host_id = panel_fixture
+    for method in ("post", "put", "patch", "delete"):
+        response = getattr(client, method)(f"/hosts/{host_id}")
+        assert response.status_code in {404, 405}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Audit · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">Trace</p><h1>Audit</h1></div></header>
+<form class="filters" method="get" action="{{ panel_base }}/audit">
+  <label>Host<select name="host_id"><option value="">All</option>{% for host in hosts %}<option value="{{ host.host_id }}"{% if selected_host == host.host_id %} selected{% endif %}>{{ host.label or host.hostname }}</option>{% endfor %}</select></label>
+  <label>Operation<select name="operation"><option value="">All</option>{% for value in ['exec','script_run','read','edit','service','git'] %}<option value="{{ value }}"{% if selected_operation == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+  <label>Limit<input type="number" name="limit" min="1" max="500" value="{{ limit }}"></label>
+  <button type="submit">Filter</button>
+</form>
+<div id="audit-live" hx-get="{{ panel_base }}/fragments/audit{% if selected_host or selected_operation or limit != 100 %}?{% if selected_host %}host_id={{ selected_host|urlencode }}&{% endif %}{% if selected_operation %}operation={{ selected_operation|urlencode }}&{% endif %}limit={{ limit }}{% endif %}" hx-trigger="every 10s" hx-swap="innerHTML">
+  {% include "partials/audit_table.html" %}
+</div>
+{% endblock %}

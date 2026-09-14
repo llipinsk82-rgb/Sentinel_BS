@@ -1,0 +1,3 @@
+<div class="table-wrap"><table><thead><tr><th>Status</th><th>Host</th><th>Agent</th><th>Last seen</th><th>Caps</th><th>Rev</th></tr></thead><tbody>
+{% for host in view.hosts %}<tr><td><span class="status {{ host.status_class }}">{{ host.status }}</span></td><td><a href="{{ panel_base }}/hosts/{{ host.host_id }}">{{ host.display_name }}</a><small>{{ host.hostname }}</small></td><td>{{ host.agent_version }}</td><td>{{ host.last_seen }}</td><td>{{ host.capability_count }}</td><td>{{ host.config_revision }}</td></tr>{% else %}<tr><td colspan="6">No hosts</td></tr>{% endfor %}
+</tbody></table></div>
