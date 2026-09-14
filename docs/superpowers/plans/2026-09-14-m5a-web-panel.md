@@ -159,54 +159,17 @@ Commit: `3cac021` — `feat: add panel access auth`
 
 ---
 
-### Task 5: Installer, release assets and production Nginx contract
+### Task 5: Installer, release assets and production Nginx contract — DONE
 
-**Files:**
-- Modify: `tools/install.py`
-- Modify: installer tests
-- Create: `deploy/nginx/hub.blackserv.eu.conf`
-- Extend release/package tests
-
-**Interfaces:**
-- Installer accepts and persists dedicated panel auth values; defaults keep panel auth `off`.
-- Nginx contract exposes only `/panel*` and redirects `/` to `/panel/`.
-
-- [ ] **Step 1: Write RED installer tests**
-
-Assert `hub.env` contains panel defaults and explicit values with mode `0640`, no credentials, no reuse of MCP AUD.
-
-- [ ] **Step 2: Implement installer flags/env**
-
-Add CLI flags:
-
-```text
---panel-auth-mode
---panel-cf-team-domain
---panel-cf-access-aud
---panel-trusted-proxy-cidrs
-```
-
-Persist corresponding `SENTINEL_BS_PANEL_*` env keys.
-
-- [ ] **Step 3: Add closed Nginx vhost asset and tests**
-
-Contract:
-- HTTP: ACME only + redirect `/` as needed after TLS readiness; otherwise closed.
-- HTTPS: Cloudflare source allowlist include; `/` -> 302 `/panel/`; `/panel` and `/panel/*` proxy to CT103 preserving Host and explicitly forwarding `Cf-Access-Jwt-Assertion`; all other paths 404.
-- Streaming special cases are unnecessary for panel HTML; normal proxy buffering may remain enabled.
-- Add CSP, `nosniff`, `no-referrer`, `DENY` headers.
-
-- [ ] **Step 4: Release/package tests**
-
-Build wheel and assert templates/static files are present. Extract deterministic release and verify assets survive manifest generation/verification and offline installation.
-
-- [ ] **Step 5: Full suite + `git diff --check`**
-
-Expected green.
-
-- [ ] **Step 6: Commit**
-
-Commit: `build: package web panel assets`
+- [x] RED installer tests for panel defaults, explicit panel auth values and separate panel/MCP AUD.
+- [x] Installer persists `SENTINEL_BS_PANEL_*` values in root-owned `hub.env` mode `0640`; panel auth defaults to `off`.
+- [x] Reusing the MCP Access AUD for the panel is rejected.
+- [x] Versioned `deploy/nginx/hub.blackserv.eu.conf`: HTTP ACME-only/closed, HTTPS Cloudflare-source allowlist, `/` -> `/panel/`, `/panel` -> `/panel/`, proxy only `/panel/*`, all other Hub paths 404, Access assertion forwarded, browser security headers present.
+- [x] Real wheel-from-clean-`git archive HEAD` test confirms Jinja templates and local static assets are packaged.
+- [x] Deterministic release constraints now exact-pin `Jinja2==3.1.6` and `MarkupSafe==3.0.3`.
+- [x] Focused installer/Nginx/package/release gate `53 passed`.
+- [x] Full Python 3.12 regression `258 passed`, 2 known upstream warnings; `git diff --check` PASS.
+- [x] Commit: `baa8460` — `build: package web panel assets`.
 
 ---
 

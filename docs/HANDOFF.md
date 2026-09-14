@@ -14,7 +14,7 @@
 
 - Repo: `llipinsk82-rgb/Sentinel_BS` (private GitHub).
 - Git remote na Proxmox używa aliasu SSH `github-sentinel-bs`; nie wkładać PAT/tokenów do shella.
-- Continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 17. Nowy czat może zacząć od `resume` tego contextu i potem zweryfikować live state.
+- Continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 18. Nowy czat może zacząć od `resume` tego contextu i potem zweryfikować live state.
 - Stabilny GitHub `main`: `f669ee0c2bebd84006ea03bec504728070217679` (`docs: close M4B milestone`).
 - M4B Auth/Public jest ZAKOŃCZONE i OPUBLIKOWANE.
 
@@ -23,8 +23,8 @@
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5a-web-panel`
 - Branch: `feature/m5a-web-panel`
 - Baza/stabilny GitHub `main`: `f669ee0c2bebd84006ea03bec504728070217679`
-- Latest completed code commit: `f9b21c6` — `feat: mount panel in hub`
-- Continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 17.
+- Latest completed code commit: `baa846071bc64a4ae3d72805b2130bcdd36901d9` — `build: package web panel assets`
+- Continuity: `sentinelx_context_sxc_DH6PYTRD`, revision 18.
 - Spec: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`
 - Plan: `docs/superpowers/plans/2026-09-14-m5a-web-panel.md`
 - GitHub feature branch nie jest jeszcze pushowany; `main` ma pozostać ostatnim stabilnym milestone do pełnego M5A acceptance.
@@ -74,18 +74,25 @@
 - Fresh full Python 3.12 regression: `249 passed`, 2 znane upstream warnings.
 - `git diff --check`: PASS.
 
-## CURRENT NEXT ACTION — Task 5
+### Task 5 — installer / Nginx / release assets — DONE
 
-Kontynuuj od Task 5 w planie, TDD-first:
-1. RED installer tests dla panel defaults/explicit env i mode `0640`; bez credentials i bez reuse MCP AUD.
-2. Implement installer flags/env dla panelu.
-3. Wersjonowany `deploy/nginx/hub.blackserv.eu.conf`: publicznie tylko `/panel*`, `/` -> `/panel/`, reszta 404, Cloudflare source allowlist, Access JWT forwarding, security headers.
-4. Release/package tests: wheel/release muszą zawierać templates/static; deterministic manifest/offline install smoke.
-5. Full suite + `git diff --check`; mały commit.
+- `baa8460` — `build: package web panel assets`.
+- Installer zapisuje dedykowane `SENTINEL_BS_PANEL_*` do `hub.env` mode `0640`; default panel auth `off`.
+- Panel Access AUD musi różnić się od MCP Access AUD; regresja testowa to wymusza.
+- `deploy/nginx/hub.blackserv.eu.conf` jest zamknięty: HTTP ACME-only, HTTPS Cloudflare-only, `/` i `/panel` redirect do `/panel/`, proxy tylko `/panel/*`, reszta 404, Access assertion forwarding i browser security headers.
+- Real wheel ze świeżego `git archive HEAD` zawiera templates/static/HTMX/CSS/JS.
+- Deterministic release constraints exact-pin `Jinja2==3.1.6` i `MarkupSafe==3.0.3`.
+- Focused Task 5 gate `53 passed`; full Python 3.12 regression `258 passed`, 2 znane upstream warnings; `git diff --check` PASS.
 
-Potem Task 6: pełny Python 3.12/3.13 source/release gate, independent Codex review, dwa byte-identyczne buildy exact SHA. Codex na VM101 jest dostępny i ma być użyty jako niezależny reviewer; bieżąca próba transferu przez prywatny bootstrap key została zablokowana przez safeguard narzędziowy — nie obchodzić tego mechanizmu. Do review użyć dozwolonej ścieżki dostępnej na tym etapie (np. po pushu zielonego feature milestone / istniejący Codex MCP workflow).
+## CURRENT NEXT ACTION — Task 6 source/release acceptance
 
-Task 7 dopiero po Task 6 GREEN: controlled CT103 + os2 + Cloudflare rollout i live browser acceptance.
+1. Python 3.12 canonical `RUN_TESTS.sh` + `pip check` + compileall.
+2. Python 3.13 isolated full suite + `pip check` + compileall.
+3. Static/security scans: no CDN, no unsafe `|safe`, no panel mutation routes, no secret-bearing logging/env leaks, closed edge contract.
+4. Fresh independent Codex review M5A diff przez dozwolony kanał VM101/QEMU Guest Agent albo inny istniejący approved workflow; nie obchodzić safeguardów/credential stores.
+5. Zbudować dwa deterministic portable releases z exact clean SHA; archive SHA-256 i manifest SHA-256 muszą być byte-identical.
+6. Manifest verify + offline install + Hub startup smoke z `panel_auth=off`.
+7. Po pełnym GREEN zapisać release-candidate HANDOFF/continuity. `main` nadal bez zmian; live rollout dopiero Task 7.
 
 ## Produkcja Sentinel_BS po M4B — nie regresować
 
