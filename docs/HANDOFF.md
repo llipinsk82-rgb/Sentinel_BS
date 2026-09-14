@@ -156,3 +156,12 @@ Kolejność CTO po zaakceptowanym specu:
 SentinelX na matce pozostaje bootstrap/admin plane. GitHub jest source-of-truth. Superpowers prowadzi planning/TDD/debug/verification. Context7 służy do aktualnej dokumentacji. Automatyzacja `Sentinel_BS Loop` wraca co godzinę do aktualnego HANDOFF.
 
 Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream deprecation warnings (`httpx`/AnyIO); realne Uvicorn/MCP/WebSocket integration działa poza tą deprecated ścieżką.
+
+### M4B Task 8 — fresh read-only revalidation 2026-09-14
+
+- CT103 nadal `running` na release `6926930081a2e57bef049aad4746801ee6500529`; `sentinel-bs-hub` ma `ActiveState=active` / `SubState=running`.
+- `/healthz` z Proxmoxa zwraca `ok=true`; `franek`, `proxmox`, `os1`, `os2` są `online`.
+- `/etc/sentinel-bs/hub.env`: `0640 root:sentinel-bs-hub`; `/var/lib/sentinel-bs/hub.db`: `0640 sentinel-bs-hub:sentinel-bs-hub`.
+- Live Hub nadal ma tylko M4A transport env; M4B auth nie jest wdrożone.
+- Proxmox: ~31 GiB RAM, ~10 GiB available, swap 1.3/2.0 GiB użyte. Wcześniejszy globalny OOM pozostaje istotnym ryzykiem; M4B rollout nie może łączyć się ze zmianami pamięci VM ani dodatkowymi ciężkimi workloadami.
+- Brak live mutacji w tym checkpointcie. Task 8 Step 1 pozostaje otwarty do czasu pełnych backupów + Cloudflare read-back; owner-gated rollout nie został rozpoczęty.
