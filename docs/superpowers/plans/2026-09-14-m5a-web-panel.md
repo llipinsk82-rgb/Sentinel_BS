@@ -135,119 +135,27 @@ Commit: `3cac021` — `feat: add panel access auth`
 
 ---
 
-### Task 3: Panel sub-application, routes, templates, HTMX and static assets
+### Task 3: Panel sub-application, routes, templates, HTMX and static assets — DONE
 
-**Files:**
-- Create: `hub/sentinel_bs_hub/panel/routes.py`
-- Create templates under `hub/sentinel_bs_hub/panel/templates/`
-- Create static files under `hub/sentinel_bs_hub/panel/static/`
-- Modify: `pyproject.toml`
-- Test: `tests/test_panel_routes.py`
-- Test: `tests/test_panel_templates.py`
-
-**Interfaces:**
-- Produces `build_panel_app(*, registry, jobs, audit, storage) -> Starlette/FastAPI ASGI app`.
-- Mounted at `/panel` by Task 4.
-- Routes inside the sub-app:
-  - `GET /` dashboard
-  - `GET /hosts/{host_id}`
-  - `GET /jobs`
-  - `GET /audit`
-  - fragment GETs under `/fragments/...`
-  - static under `/static/...`
-
-- [ ] **Step 1: Add rendering dependency/package data with RED packaging test**
-
-Add `Jinja2>=3.1,<4` runtime dependency and package data:
-
-```toml
-[tool.setuptools.package-data]
-sentinel_bs_hub = [
-  "panel/templates/*.html",
-  "panel/templates/partials/*.html",
-  "panel/static/*",
-]
-```
-
-Vendor official HTMX `2.0.10` minified asset locally as `htmx.min.js`; no CDN references are allowed in templates.
-
-- [ ] **Step 2: Write RED route/template tests**
-
-Use `TestClient` against the panel sub-app with temporary SQLite data. Verify dashboard 200, representative states, host 200/404, jobs/audit filters, `limit` clamp, unsupported status/operation 400, fragment responses exclude full `<html>`, and hostile stdout such as `<script>alert(1)</script>` is HTML-escaped.
-
-- [ ] **Step 3: Implement routes/templates/static**
-
-Routes must call existing data services only. Filters are validated before store calls. Jobs page obtains recent jobs then filters status in memory after bounded store retrieval if necessary; no schema migration in M5A.
-
-Base template includes only local assets:
-
-```html
-<link rel="stylesheet" href="{{ url_for('static', path='panel.css') }}">
-<script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
-<script src="{{ url_for('static', path='panel.js') }}" defer></script>
-```
-
-- [ ] **Step 4: Implement HTMX polling**
-
-Dashboard summary/table and jobs table use `hx-get` + `hx-trigger="every 5s"`; host detail uses 10s; audit supports manual refresh plus 10s polling. `panel.js` listens for HTMX response errors and toggles one non-modal `.refresh-warning` element.
-
-- [ ] **Step 5: Implement compact responsive CSS**
-
-Narrow fixed/collapsible sidebar, dense status cards/table, responsive single-column mobile layout, explicit accessible focus states. No decorative dashboard widgets without operational value.
-
-- [ ] **Step 6: Run target + full regression**
-
-Expected all route/template/view tests PASS and previous suite remains green.
-
-- [ ] **Step 7: Commit**
-
-Commit: `feat: add read-only web panel`
+- [x] Rendering dependency/package-data contract; vendored local HTMX 2.0.10.
+- [x] RED route/template tests for dashboard, host detail/404, jobs/audit filters, fragments, escaping and no mutation routes.
+- [x] Jinja templates + local HTMX/CSS/JS implemented; no CDN and no `|safe`.
+- [x] Polling: dashboard/jobs 5s, host/audit 10s; non-modal refresh warning.
+- [x] Compact responsive operations-first CSS.
+- [x] Mounted-path/static/error-header follow-up hardened by regression tests.
+- [x] Target `10 passed`; full regression after Task 3 `244 passed`, later integrated gate `249 passed`.
+- [x] Commits: `c74afeb` — `feat: add read-only web panel`; `474d372` — `fix: harden mounted panel rendering`.
 
 ---
 
-### Task 4: Wire panel into Hub without MCP/Agent regressions
+### Task 4: Wire panel into Hub without MCP/Agent regressions — DONE
 
-**Files:**
-- Modify: `hub/sentinel_bs_hub/app.py`
-- Modify: `hub/sentinel_bs_hub/main.py`
-- Test: `tests/test_panel_integration.py`
-- Test/extend: `tests/test_hub_cli.py`, `tests/test_mcp_transport.py`, `tests/test_m4b_auth_integration.py`
-
-**Interfaces:**
-- `create_app(...)` gains optional `panel_auth_settings` and `panel_access_verifier`.
-- `main.py` reads only dedicated panel env vars:
-  - `SENTINEL_BS_PANEL_AUTH_MODE`
-  - `SENTINEL_BS_PANEL_CF_TEAM_DOMAIN`
-  - `SENTINEL_BS_PANEL_CF_ACCESS_AUD`
-  - `SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS`
-
-- [ ] **Step 1: Write RED integration tests**
-
-Verify `/panel/` works with auth off; Cloudflare panel mode denies missing/invalid and allows valid JWT; `/mcp` still exposes exactly 10 tools; `/healthz`, `/api/enroll`, `/agent/ws` behavior is unchanged; panel AUD does not accept MCP-audience JWT and vice versa.
-
-- [ ] **Step 2: Implement sub-app mount before MCP catch-all**
-
-Pseudo-shape:
-
-```python
-panel_app = build_panel_app(registry=registry, jobs=jobs, audit=jobs.audit, storage=storage)
-if panel_auth_settings.mode == "cloudflare-access":
-    panel_app = PanelAuthMiddleware(panel_app, panel_auth_settings, verifier=panel_access_verifier)
-app.mount("/panel", panel_app, name="panel")
-app.mount("/", mcp_http_app, name="mcp")
-```
-
-- [ ] **Step 3: Wire env parsing/verifier creation**
-
-Panel and MCP settings/verifiers are constructed independently. Keep `uvicorn.run(... proxy_headers=False)` exactly unchanged.
-
-- [ ] **Step 4: Run focused integration then full suite**
-
-Expected panel tests PASS; existing MCP/Agent tests PASS unchanged.
-
-- [ ] **Step 5: Commit**
-
-Commit: `feat: mount panel in hub`
+- [x] RED integration tests proved `/panel` missing and dedicated settings absent before implementation.
+- [x] `create_app()` mounts panel before MCP catch-all and keeps panel auth separate.
+- [x] Dedicated env parsing/verifier creation: `SENTINEL_BS_PANEL_AUTH_MODE`, `SENTINEL_BS_PANEL_CF_TEAM_DOMAIN`, `SENTINEL_BS_PANEL_CF_ACCESS_AUD`, `SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS`.
+- [x] `uvicorn(..., proxy_headers=False)` unchanged.
+- [x] Focused panel/MCP/Hub integration gate `13 passed`; full Python 3.12 regression `249 passed`, 2 known upstream warnings; `git diff --check` PASS.
+- [x] Commit: `f9b21c6` — `feat: mount panel in hub`.
 
 ---
 
