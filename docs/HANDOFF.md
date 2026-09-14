@@ -84,15 +84,25 @@
 - Deterministic release constraints exact-pin `Jinja2==3.1.6` i `MarkupSafe==3.0.3`.
 - Focused Task 5 gate `53 passed`; full Python 3.12 regression `258 passed`, 2 znane upstream warnings; `git diff --check` PASS.
 
-## CURRENT NEXT ACTION — Task 6 source/release acceptance
+## Task 6 — source/release acceptance — DONE
 
-1. Python 3.12 canonical `RUN_TESTS.sh` + `pip check` + compileall.
-2. Python 3.13 isolated full suite + `pip check` + compileall.
-3. Static/security scans: no CDN, no unsafe `|safe`, no panel mutation routes, no secret-bearing logging/env leaks, closed edge contract.
-4. Fresh independent Codex review M5A diff przez dozwolony kanał VM101/QEMU Guest Agent albo inny istniejący approved workflow; nie obchodzić safeguardów/credential stores.
-5. Zbudować dwa deterministic portable releases z exact clean SHA; archive SHA-256 i manifest SHA-256 muszą być byte-identical.
-6. Manifest verify + offline install + Hub startup smoke z `panel_auth=off`.
-7. Po pełnym GREEN zapisać release-candidate HANDOFF/continuity. `main` nadal bez zmian; live rollout dopiero Task 7.
+- TDD review fixes: runtime odrzuca wspólny Cloudflare Access AUD dla MCP/panel; dynamiczne odpowiedzi panelu dostają `Cache-Control: no-store`, static assets pozostają poza tym nagłówkiem.
+- RED: 2 oczekiwane FAIL; target GREEN: 2 PASS; panel suite: `46 passed`.
+- Python 3.12 canonical gate: `259 passed`, `pip check` PASS, compileall PASS.
+- Python 3.13 canonical `python -m pytest`: `259 passed`, `pip check` PASS, compileall PASS. Pierwsza próba przez entrypoint `pytest` miała wyłącznie błąd `sys.path` dla `tools.*`; poprawna kanoniczna forma nie wykazała regresji.
+- Static/security gate + `git diff --check`: PASS; brak CDN, `|safe`, panel mutation routes i secret-bearing logów.
+- Niezależny Codex VM101 review: oba pierwotne findings zamknięte. Początkowy zarzut wobec `panel_auth=off` został po uwzględnieniu zaakceptowanego private-first rollout contract z Task 7 sklasyfikowany jako rollout invariant, nie source blocker; finalny re-review nie zgłosił BLOCKER/IMPORTANT.
+- Code commit: `4c686f6cfcabc3c42a835e1deb6ee661bb56f006` — `fix: harden panel release gate`.
+- Deterministic build x2 z exact clean SHA i portable CPython 3.12.14: oba archiwa `53,374,381` B, SHA-256 `f7b4fd9ed15ae89197c654f2c68b8f40d8c9c70202175d4220e5a0b09903c910`; oba `manifest.json` SHA-256 `f7024a559544906983baa989db73b725d819374087aee9020d9f987601d616b2`.
+- Fresh tar extract manifest verify: PASS (`5407` entries). Offline Hub install: PASS. Installed release verify z dozwolonym `venv/`: PASS.
+- Real staging Hub `panel_auth=off` na `127.0.0.1:18780`: `/healthz` 200, `/panel/` 200 z CSP + `Cache-Control: no-store`, `/api/hosts` 200 `[]`, clean shutdown.
+- Continuity checkpoint: revision 20. Produkcja/CT103/Nginx/Cloudflare nie były mutowane; `main` pozostaje M4B.
+
+## CURRENT NEXT ACTION — Task 7 controlled live rollout
+
+1. Fresh read-only preflight + backup readiness: CT103 current release/config/DB, 4/4 agents, private MCP 10/10, SentinelX/Franek Bridge, os2 Nginx/vhosts.
+2. Nie otwierać publicznego `/panel*` przy `panel_auth=off`. Zgodnie z zatwierdzonym kontraktem private-first: najpierw prywatny exact-release acceptance, następnie zamknięty edge, dedykowana Cloudflare Access app/AUD, dopiero potem `panel_auth=cloudflare-access` i publiczne `/panel*`.
+3. Push feature/main dopiero po pełnym M5A live acceptance i finalnych regression gates.
 
 ## Produkcja Sentinel_BS po M4B — nie regresować
 

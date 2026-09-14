@@ -179,27 +179,27 @@ Commit: `3cac021` — `feat: add panel access auth`
 - Update: `docs/HANDOFF.md`
 - Update this plan checkboxes.
 
-- [ ] **Step 1: Python 3.12 gate**
+- [x] **Step 1: Python 3.12 gate**
 
 Run canonical `./RUN_TESTS.sh`, `pip check`, compileall. Expected zero failures.
 
-- [ ] **Step 2: Python 3.13 gate**
+- [x] **Step 2: Python 3.13 gate**
 
 Use isolated `.venv313`, run `PYTHONPATH=. python -m pytest -q`, `pip check`, compileall. Expected same full suite PASS.
 
-- [ ] **Step 3: Static/security gates**
+- [x] **Step 3: Static/security gates**
 
 Run `git diff --check`, placeholder scan, search templates for CDN URLs, unsafe `|safe`, POST/PUT/PATCH/DELETE panel routes, and secret-bearing env/log output. Expected clean.
 
-- [ ] **Step 4: Fresh independent Codex review**
+- [x] **Step 4: Fresh independent Codex review**
 
 Review only M5A diff for route isolation, XSS, auth fail-open paths, proxy/header trust, package-data/release correctness and accidental mutation endpoints. Fix any BLOCKER/IMPORTANT findings with TDD and re-run gates.
 
-- [ ] **Step 5: Deterministic release**
+- [x] **Step 5: Deterministic release**
 
 Build twice from exact clean SHA using portable Python 3.12 runtime; archive SHA-256 and manifest SHA-256 must match byte-for-byte. Offline install + manifest verification + Hub startup with `panel_auth=off` must pass.
 
-- [ ] **Step 6: Commit release-candidate HANDOFF checkpoint**
+- [x] **Step 6: Commit release-candidate HANDOFF checkpoint**
 
 Do not move `main` yet.
 
