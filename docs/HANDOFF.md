@@ -189,3 +189,23 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Fix TDD: exact runtime constraints, PEP503 duplicate guard, literal exact pins, `SOURCE_DATE_EPOCH` z exact Git SHA, source build wyłącznie z `git archive <SHA>`, deterministic gzip/tar, canonical regular manifest 0644, manifestowane pliki/symlinki/katalogi, special-file reject, snapshot reverify oraz tar emitowany wyłącznie z manifest entries; regular-file bytes są no-follow read + hash/size/mode verify i dokładnie te same bajty trafiają do tar.
 - Gate po fixie: Python 3.12 `206 passed`, Python 3.13 `206 passed`, oba `pip check` PASS, `git diff --check` PASS. Finalny niezależny Codex review: BLOCKERS none / IMPORTANT none.
 - Następny krok bez human gate: commit release-integrity fix -> dwa pełne byte-identyczne buildy exact SHA -> jeśli PASS, Task 8 Step 2 CT103 private-first rollout.
+
+### M4B Task 8 — CT103 private-first rollout LIVE PASS 2026-09-14
+
+- Release-integrity fix committed jako `6c91237ef59b2f8e8c4e47f474788833e0572f4c`.
+- Dwa pełne niezależne buildy tego exact SHA są byte-for-byte identyczne: archive SHA-256 `bceba0989884b9c3c12a45606209bcd893daed3e286182a951461089213640ab`; manifest SHA-256 `2694bc3d53e66e4916dee2cfedb37eeda9531bfc53dc9f6b79763ff66bcb39c2`; oba wheelhouse zawierają `uvicorn-0.52.4`.
+- Fresh backup bezpośrednio przed deployem: `/var/backups/sentinel-bs-m4b-pre-deploy-20260914T102022Z/ct103-live.tgz`, SHA-256 `707d1cbd1943cb3c3a91fa550339f556b3a6990ad44b00014f7c375b9186043b`.
+- Pierwsza instalacja z rozpakowanego artefaktu została bezpiecznie odrzucona przez manifest, ponieważ uruchomienie bundled Pythona bez `PYTHONDONTWRITEBYTECODE=1` zmodyfikowało `.pyc`; aktywny M4A pozostał nietknięty. Fresh extract + `PYTHONDONTWRITEBYTECODE=1` rozwiązało problem bez zmiany artefaktu.
+- CT103 current jest teraz `6c91237ef59b2f8e8c4e47f474788833e0572f4c`; `sentinel-bs-hub.service` active; `/healthz` PASS; `franek`, `blackserv.eu`, `os1`, `os2` są online.
+- Hub M4B działa fail-closed z `cloudflare-access`, Team Domain `https://long-star-c310.cloudflareaccess.com`, trusted internal `127.0.0.0/8,::1/128,192.168.1.254/32`, trusted proxy `192.168.1.100/32`, public Host `mcp.blackserv.eu` i allowed Origin `https://mcp.blackserv.eu`. AUD pozostaje tymczasowy `PENDING-M4B-ACCESS-AUD` do momentu utworzenia dedykowanej Access app; publiczny vhost nadal nie istnieje.
+- Real private MCP acceptance z Proxmoxa PASS: dokładnie 10 narzędzi, `hosts_list` zwraca 4 hosty online, `host_capabilities` PASS. Brak regresji prywatnego control plane.
+- os2 preflight po deployu: Nginx 1.22.1, `nginx -t` PASS, certbot 2.1.0 obecny; brak certu/vhostu/snippetu dla `mcp.blackserv.eu`; `/var/www/letsencrypt` istnieje. Następny krok: backup os2 -> HTTP-only ACME vhost -> cert -> HTTPS closed edge -> Cloudflare Access/DNS -> final AUD -> public OAuth acceptance.
+
+### M4B Task 8 — public edge proxied/fail-closed PASS 2026-09-14
+
+- Owner wystawił poprawny Let's Encrypt cert dla `mcp.blackserv.eu`; cert path `/etc/letsencrypt/live/mcp.blackserv.eu/{fullchain.pem,privkey.pem}`, ważny do 2026-12-13.
+- DNS `mcp.blackserv.eu` został przełączony na Cloudflare proxy (orange cloud). Publiczny resolver zwraca adresy Cloudflare (`188.114.96.3`, `188.114.97.3` oraz IPv6 Cloudflare), nie origin `135.125.222.94`.
+- Na os2 zainstalowano wersjonowany HTTPS vhost oraz oficjalną Cloudflare IPv4/IPv6 allowlistę; `nginx -t` PASS i reload PASS.
+- Direct-origin HTTPS z localhost do `mcp.blackserv.eu/mcp` jest odrzucany przez Nginx `403` — brak origin bypassu.
+- Publiczne `https://mcp.blackserv.eu/mcp` bez Access app/JWT zwraca `HTTP 403`, `Server: cloudflare`, z body Hub `{"detail":"forbidden"}`; Cloudflare edge -> Nginx -> Hub fail-closed działa.
+- CT103 nadal ma tymczasowy `SENTINEL_BS_CF_ACCESS_AUD=PENDING-M4B-ACCESS-AUD`; nie istnieje jeszcze dedykowana Access application. Następny human-only krok: utworzyć self-hosted Access app dla `mcp.blackserv.eu`, owner-only policy, włączyć Managed OAuth + localhost/loopback clients. Po utworzeniu CTO ma sam odczytać realny AUD przez Cloudflare MCP, podmienić Hub env przez wersjonowany installer/config, zrestartować Hub i wykonać public OAuth acceptance 10/10 tools.
