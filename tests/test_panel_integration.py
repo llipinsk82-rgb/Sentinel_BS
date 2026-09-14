@@ -107,3 +107,19 @@ def test_main_builds_independent_mcp_and_panel_access_config(monkeypatch, tmp_pa
     assert app.state.panel_auth_settings.audience == "panel-aud"
     assert verifier_audiences == ["mcp-aud", "panel-aud"]
     assert captured["proxy_headers"] is False
+
+
+def test_main_rejects_shared_mcp_and_panel_access_audience(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", lambda *args, **kwargs: None)
+    monkeypatch.setenv("SENTINEL_BS_MCP_PUBLIC_AUTH", "cloudflare-access")
+    monkeypatch.setenv("SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS", "127.0.0.0/8")
+    monkeypatch.setenv("SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS", "192.168.1.100/32")
+    monkeypatch.setenv("SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN", "https://long-star-c310.cloudflareaccess.com")
+    monkeypatch.setenv("SENTINEL_BS_CF_ACCESS_AUD", "shared-aud")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_AUTH_MODE", "cloudflare-access")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS", "192.168.1.100/32")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_CF_TEAM_DOMAIN", "https://long-star-c310.cloudflareaccess.com")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_CF_ACCESS_AUD", "shared-aud")
+
+    with pytest.raises(ValueError, match="audience"):
+        main(["serve", "--db", str(tmp_path / "hub.db")])

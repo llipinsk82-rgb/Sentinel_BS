@@ -87,6 +87,7 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_host_detail_and_unknown_host(panel_fixture):

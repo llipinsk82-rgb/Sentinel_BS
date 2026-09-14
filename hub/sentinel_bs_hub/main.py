@@ -102,6 +102,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         team_domain=os.environ.get("SENTINEL_BS_PANEL_CF_TEAM_DOMAIN"),
         audience=os.environ.get("SENTINEL_BS_PANEL_CF_ACCESS_AUD"),
     )
+    if (
+        public_auth_settings.mode == "cloudflare-access"
+        and panel_auth_settings.mode == "cloudflare-access"
+        and public_auth_settings.audience == panel_auth_settings.audience
+    ):
+        raise ValueError("MCP and panel Cloudflare Access audience values must differ")
+
     panel_access_verifier = None
     if panel_auth_settings.mode == "cloudflare-access":
         assert panel_auth_settings.team_domain is not None

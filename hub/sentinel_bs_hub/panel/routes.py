@@ -128,7 +128,10 @@ def build_panel_app(*, registry: RegistryReader, jobs: JobReader, audit: AuditRe
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
         response = await call_next(request)
-        return _with_security_headers(response)
+        response = _with_security_headers(response)
+        if not request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc):
