@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sentinel_bs_hub.audit import AuditEvent
+from sentinel_bs_hub.jobs import JobRecord, JobStatus
+from sentinel_bs_hub.panel.views import (
+    build_audit_rows,
+    build_dashboard_view,
+    build_host_view,
+    build_job_rows,
+    format_duration,
+    format_timestamp,
+)
+
+
+def host(
+    host_id: str,
+    hostname: str,
+    status: str,
+    *,
+    label: str | None = None,
+    capabilities: list[str] | None = None,
+    last_seen_at: datetime | None = None,
+    config_revision: int = 1,
+):
+    return {
+        "host_id": host_id,
+        "hostname": hostname,
+        "label": label,
+        "agent_version": "0.1.0",
+        "status": status,
+        "last_seen_at": last_seen_at,
+        "capabilities": capabilities or [],
+        "capabilities_hash": "hash",
+        "config_revision": config_revision,
+    }
+
+
+def job(
+    job_id: str,
+    host_id: str,
+    status: JobStatus,
+    *,
+    operation: str = "exec",
+    duration_ms: int | None = None,
+    stdout: str = "",
+    stderr: str = "",
+    exit_code: int | None = None,
+    error_code: str | None = None,
+):
+    now = datetime(2026, 9, 14, 20, 0, tzinfo=UTC)
+    return JobRecord(
+        job_id=job_id,
+        host_id=host_id,
+        operation=operation,
+        args_summary={"command": "hostname"},
+        status=status,
+        created_at=now,
+        updated_at=now,
+        timeout_seconds=30,
+        actor="mcp:test",
+        correlation_id=f"corr-{job_id}",
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        truncated=False,
+        duration_ms=duration_ms,
+        error_code=error_code,
+    )
+
+
+def audit(job_id: str, host_id: str, *, result: str = "success"):
+    return AuditEvent(
+        timestamp="2026-09-14T20:00:01+00:00",
+        actor="mcp:test",
+        host_id=host_id,
+        operation="exec",
+        args_summary={"command": "hostname", "value": "<script>x</script>"},
+        job_id=job_id,
+        result=result,
+        duration_ms=42,
+        correlation_id=f"corr-{job_id}",
+    )
+
+
+def test_format_timestamp_and_duration_are_stable():
+    assert format_timestamp(datetime(2026, 9, 14, 20, 1, 2, tzinfo=UTC)) == "2026-09-14 20:01:02Z"
+    assert format_timestamp("2026-09-14T20:01:02+00:00") == "2026-09-14 20:01:02Z"
+    assert format_timestamp(None) == "—"
+    assert format_duration(None) == "—"
+    assert format_duration(42) == "42 ms"
+    assert format_duration(999) == "999 ms"
+    assert format_duration(1000) == "1.0 s"
+    assert format_duration(1250) == "1.2 s"
+
+
+def test_dashboard_sorts_status_then_display_name_and_counts_jobs():
+    hosts = [
+        host("online-z", "zeta", "online"),
+        host("offline-b", "beta", "offline"),
+        host("reconnect", "gamma", "reconnecting"),
+        host("offline-a", "zzz", "offline", label="alpha", capabilities=["exec"]),
+        host("disabled", "delta", "disabled"),
+        host("revoked", "echo", "revoked"),
+    ]
+    jobs = [
+        job("running", "online-z", JobStatus.RUNNING),
+        job("failed", "offline-a", JobStatus.FAILED),
+        job("success", "offline-b", JobStatus.SUCCESS),
+    ]
+
+    view = build_dashboard_view(hosts, jobs)
+
+    assert [row.host_id for row in view.hosts] == [
+        "offline-a",
+        "offline-b",
+        "reconnect",
+        "online-z",
+        "disabled",
+        "revoked",
+    ]
+    assert view.total_hosts == 6
+    assert view.online_hosts == 1
+    assert view.attention_hosts == 3
+    assert view.running_jobs == 1
+    assert view.failed_jobs == 1
+    assert view.hosts[0].display_name == "alpha"
+    assert view.hosts[0].capability_count == 1
+    assert view.hosts[0].status_class == "status-offline"
+
+
+def test_unknown_status_is_safe_and_sorted_last():
+    view = build_dashboard_view(
+        [host("weird", "weird", "mystery"), host("online", "online", "online")],
+        [],
+    )
+    assert [row.host_id for row in view.hosts] == ["online", "weird"]
+    assert view.hosts[-1].status_class == "status-unknown"
+
+
+def test_job_rows_use_host_names_and_keep_output_as_plain_text():
+    malicious = "<script>alert(1)</script>"
+    rows = build_job_rows(
+        [job("j1", "h1", JobStatus.FAILED, duration_ms=1250, stdout=malicious, error_code="boom")],
+        {"h1": "franek"},
+    )
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.host_name == "franek"
+    assert row.created_at == "2026-09-14 20:00:00Z"
+    assert row.duration == "1.2 s"
+    assert row.stdout == malicious
+    assert row.error_code == "boom"
+    assert row.status_class == "status-failed"
+
+
+def test_audit_rows_keep_redacted_summary_as_plain_data():
+    rows = build_audit_rows([audit("j1", "h1")], {"h1": "franek"})
+    row = rows[0]
+    assert row.host_name == "franek"
+    assert row.timestamp == "2026-09-14 20:00:01Z"
+    assert row.args_summary["value"] == "<script>x</script>"
+    assert row.duration == "42 ms"
+
+
+def test_host_detail_contains_capabilities_jobs_and_audit():
+    h = host(
+        "h1",
+        "franek.blackserv.eu",
+        "online",
+        label="franek",
+        capabilities=["git", "exec", "files"],
+        last_seen_at=datetime(2026, 9, 14, 20, 5, tzinfo=UTC),
+        config_revision=7,
+    )
+    view = build_host_view(
+        h,
+        [job("j1", "h1", JobStatus.SUCCESS, duration_ms=15)],
+        [audit("j1", "h1")],
+    )
+    assert view.host.host_id == "h1"
+    assert view.host.display_name == "franek"
+    assert view.host.last_seen == "2026-09-14 20:05:00Z"
+    assert view.host.config_revision == 7
+    assert view.capabilities == ("exec", "files", "git")
+    assert view.jobs[0].job_id == "j1"
+    assert view.audit_events[0].job_id == "j1"

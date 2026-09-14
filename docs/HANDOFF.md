@@ -272,3 +272,9 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - M5A scope is read-only observability only: Dashboard, Host detail, Jobs, Audit. Enrollment and host mutations move to M5B with CSRF/confirmation/audit.
 - Written spec: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`; self-review PASS (`git diff --check`, placeholder scan clean, scope explicitly split M5A/M5B).
 - Architecture gate status: written spec awaits owner review before implementation plan/code, per Superpowers process. No M5A implementation code or live changes have been made yet.
+
+### M5A Task 1 — view models PASS
+
+- Pure panel view models/formatters implemented in `hub/sentinel_bs_hub/panel/views.py`.
+- Target tests: `6 passed`; full Python 3.12 regression: `212 passed`, 2 known upstream warnings.
+- No routes/auth/templates added yet; MCP/Agent behavior unchanged.

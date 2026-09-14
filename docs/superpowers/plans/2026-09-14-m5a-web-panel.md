@@ -41,7 +41,7 @@
   - `build_audit_rows(events, host_names) -> list[AuditRowView]`
   - centralized timestamp/duration/status helpers.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Create tests covering status priority (`offline`, `reconnecting`, `online`, `disabled`, `revoked`), fallback label/hostname ordering, UTC timestamp format `YYYY-MM-DD HH:MM:SSZ`, `—` missing-value rendering, duration formatting, capability counts, dashboard counts, and escaping-friendly plain strings.
 
@@ -59,12 +59,12 @@ def test_dashboard_sorts_status_then_name():
     assert view.offline_hosts == 1
 ```
 
-- [ ] **Step 2: Run target tests and confirm RED**
+- [x] **Step 2: Run target tests and confirm RED**
 
 Run: `PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_panel_views.py`
 Expected: import/module failure because `panel.views` does not exist.
 
-- [ ] **Step 3: Implement minimal immutable dataclasses/helpers**
+- [x] **Step 3: Implement minimal immutable dataclasses/helpers**
 
 Use `@dataclass(frozen=True, slots=True)` view models. Explicit status CSS allowlist:
 
@@ -80,12 +80,12 @@ _STATUS_CLASS = {
 
 Unknown values render class `status-unknown` and sort last.
 
-- [ ] **Step 4: Run target + full regression**
+- [x] **Step 4: Run target + full regression**
 
 Run target test, then `./RUN_TESTS.sh`.
 Expected: target PASS; existing suite remains green.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 Commit: `feat: add panel view models`
 
