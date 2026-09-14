@@ -321,29 +321,29 @@ git commit -m "feat: add closed Cloudflare MCP nginx edge"
 
 **Interfaces:** none new; this task verifies the complete source tree.
 
-- [ ] **Step 1: Run Python 3.12 full suite**
+- [x] **Step 1: Run Python 3.12 full suite**
 
 Run canonical `./RUN_TESTS.sh` under the existing portable 3.12 environment.
 Expected: all tests PASS.
 
-- [ ] **Step 2: Run Python 3.13 full suite**
+- [x] **Step 2: Run Python 3.13 full suite**
 
 Create/use `.venv313` with system Python 3.13.5 and editable dev install, then `python -m pytest -q`.
 Expected: same full suite PASS.
 
-- [ ] **Step 3: Static gates**
+- [x] **Step 3: Static gates**
 
 Run `python -m compileall`, `git diff --check`, placeholder/marker scan, dependency resolution, and verify the worktree is clean after checkpoint commit.
 
-- [ ] **Step 4: Build clean release**
+- [x] **Step 4: Build clean release**
 
 Build with `python -m tools.build_release --repo-root . --output-dir <bounded tmp dir> --release-id $(git rev-parse HEAD)` using the verified portable Python 3.12 runtime. Builder must itself reject dirty source or SHA mismatch.
 
-- [ ] **Step 5: Offline artifact smoke**
+- [x] **Step 5: Offline artifact smoke**
 
 Extract the tarball, verify manifest, perform offline staging Hub install, run CLI smoke, and verify auth-mode startup rejects missing configuration while `public_auth=off` preserves M4A behavior.
 
-- [ ] **Step 6: Update HANDOFF and push feature checkpoint only**
+- [x] **Step 6: Update HANDOFF and push feature checkpoint only**
 
 Record exact source SHA, test counts and artifact SHA/size. Push `feature/m4b-auth-public`; do not move `main` yet.
 
