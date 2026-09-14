@@ -174,6 +174,10 @@ def _prepare_persistent_layout(
     mcp_trusted_proxy_cidrs: str,
     cf_access_team_domain: str,
     cf_access_aud: str,
+    panel_auth_mode: str,
+    panel_trusted_proxy_cidrs: str,
+    panel_cf_team_domain: str,
+    panel_cf_access_aud: str,
     enrollment_value: str | None,
     defer_enrollment: bool,
     enrollment_runner: EnrollmentRunner,
@@ -198,6 +202,13 @@ def _prepare_persistent_layout(
             raise InstallError("hub bind port must be 1..65535")
         if not mcp_allowed_hosts.strip():
             raise InstallError("MCP allowed hosts must not be blank")
+        if panel_auth_mode not in {"off", "cloudflare-access"}:
+            raise InstallError("panel auth mode must be off or cloudflare-access")
+        if panel_auth_mode == "cloudflare-access":
+            if not panel_trusted_proxy_cidrs.strip() or not panel_cf_team_domain.strip() or not panel_cf_access_aud.strip():
+                raise InstallError("panel Cloudflare Access configuration is incomplete")
+            if cf_access_aud.strip() and panel_cf_access_aud.strip() == cf_access_aud.strip():
+                raise InstallError("panel Access AUD must differ from MCP Access AUD")
         _write_atomic(
             etc_dir / "hub.env",
             (
@@ -210,6 +221,10 @@ def _prepare_persistent_layout(
                 f"SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS={mcp_trusted_proxy_cidrs}\n"
                 f"SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN={cf_access_team_domain}\n"
                 f"SENTINEL_BS_CF_ACCESS_AUD={cf_access_aud}\n"
+                f"SENTINEL_BS_PANEL_AUTH_MODE={panel_auth_mode}\n"
+                f"SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS={panel_trusted_proxy_cidrs}\n"
+                f"SENTINEL_BS_PANEL_CF_TEAM_DOMAIN={panel_cf_team_domain}\n"
+                f"SENTINEL_BS_PANEL_CF_ACCESS_AUD={panel_cf_access_aud}\n"
             ),
             0o640,
         )
@@ -283,6 +298,10 @@ def install_release(
     mcp_trusted_proxy_cidrs: str = "",
     cf_access_team_domain: str = "",
     cf_access_aud: str = "",
+    panel_auth_mode: str = "off",
+    panel_trusted_proxy_cidrs: str = "",
+    panel_cf_team_domain: str = "",
+    panel_cf_access_aud: str = "",
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
     no_systemctl: bool = False,
@@ -339,6 +358,10 @@ def install_release(
             mcp_trusted_proxy_cidrs=mcp_trusted_proxy_cidrs,
             cf_access_team_domain=cf_access_team_domain,
             cf_access_aud=cf_access_aud,
+            panel_auth_mode=panel_auth_mode,
+            panel_trusted_proxy_cidrs=panel_trusted_proxy_cidrs,
+            panel_cf_team_domain=panel_cf_team_domain,
+            panel_cf_access_aud=panel_cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
             enrollment_runner=enrollment_runner,
@@ -405,6 +428,10 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--mcp-trusted-proxy-cidrs", default="")
     install.add_argument("--cf-access-team-domain", default="")
     install.add_argument("--cf-access-aud", default="")
+    install.add_argument("--panel-auth-mode", choices=["off", "cloudflare-access"], default="off")
+    install.add_argument("--panel-trusted-proxy-cidrs", default="")
+    install.add_argument("--panel-cf-team-domain", default="")
+    install.add_argument("--panel-cf-access-aud", default="")
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
 
@@ -438,6 +465,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             mcp_trusted_proxy_cidrs=args.mcp_trusted_proxy_cidrs,
             cf_access_team_domain=args.cf_access_team_domain,
             cf_access_aud=args.cf_access_aud,
+            panel_auth_mode=args.panel_auth_mode,
+            panel_trusted_proxy_cidrs=args.panel_trusted_proxy_cidrs,
+            panel_cf_team_domain=args.panel_cf_team_domain,
+            panel_cf_access_aud=args.panel_cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             no_systemctl=args.no_systemctl,

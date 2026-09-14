@@ -291,6 +291,10 @@ def test_hub_staging_layout_persists_public_auth_configuration(tmp_path) -> None
         "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS=192.168.1.100/32\n"
         "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN=https://long-star-c310.cloudflareaccess.com\n"
         "SENTINEL_BS_CF_ACCESS_AUD=fixture-aud\n"
+        "SENTINEL_BS_PANEL_AUTH_MODE=off\n"
+        "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=\n"
+        "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN=\n"
+        "SENTINEL_BS_PANEL_CF_ACCESS_AUD=\n"
     )
 
 
@@ -312,3 +316,79 @@ def test_hub_staging_layout_defaults_public_auth_off(tmp_path) -> None:
     assert "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS=\n" in hub_env
     assert "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN=\n" in hub_env
     assert "SENTINEL_BS_CF_ACCESS_AUD=\n" in hub_env
+
+
+def test_hub_staging_layout_defaults_panel_auth_off(tmp_path) -> None:
+    source = _release(tmp_path, "8" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    env = root / "etc/sentinel-bs/hub.env"
+    assert env.stat().st_mode & 0o777 == 0o640
+    hub_env = env.read_text()
+    assert "SENTINEL_BS_PANEL_AUTH_MODE=off\n" in hub_env
+    assert "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=\n" in hub_env
+    assert "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN=\n" in hub_env
+    assert "SENTINEL_BS_PANEL_CF_ACCESS_AUD=\n" in hub_env
+
+
+def test_hub_staging_layout_persists_panel_auth_separately_from_mcp(tmp_path) -> None:
+    source = _release(tmp_path, "9" * 40)
+    root = tmp_path / "root"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        mcp_public_auth="cloudflare-access",
+        mcp_trusted_internal_cidrs="127.0.0.0/8,::1/128,192.168.1.254/32",
+        mcp_trusted_proxy_cidrs="192.168.1.100/32",
+        cf_access_team_domain="https://long-star-c310.cloudflareaccess.com",
+        cf_access_aud="mcp-aud",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    env = root / "etc/sentinel-bs/hub.env"
+    assert env.stat().st_mode & 0o777 == 0o640
+    hub_env = env.read_text()
+    assert "SENTINEL_BS_CF_ACCESS_AUD=mcp-aud\n" in hub_env
+    assert "SENTINEL_BS_PANEL_AUTH_MODE=cloudflare-access\n" in hub_env
+    assert "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=192.168.1.100/32\n" in hub_env
+    assert "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN=https://long-star-c310.cloudflareaccess.com\n" in hub_env
+    assert "SENTINEL_BS_PANEL_CF_ACCESS_AUD=panel-aud\n" in hub_env
+    assert "SENTINEL_BS_PANEL_CF_ACCESS_AUD=mcp-aud" not in hub_env
+
+
+def test_hub_staging_layout_rejects_reused_panel_and_mcp_audience(tmp_path) -> None:
+    source = _release(tmp_path, "a" * 40)
+    root = tmp_path / "root"
+
+    with pytest.raises(InstallError, match="must differ"):
+        install_release(
+            source,
+            target_root=root,
+            role="hub",
+            mcp_public_auth="cloudflare-access",
+            mcp_trusted_internal_cidrs="127.0.0.0/8,::1/128",
+            mcp_trusted_proxy_cidrs="192.168.1.100/32",
+            cf_access_team_domain="https://long-star-c310.cloudflareaccess.com",
+            cf_access_aud="shared-aud",
+            panel_auth_mode="cloudflare-access",
+            panel_trusted_proxy_cidrs="192.168.1.100/32",
+            panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+            panel_cf_access_aud="shared-aud",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
