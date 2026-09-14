@@ -251,3 +251,14 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Existing os2 vhost smoke after M4B: `blackserv.eu 200`, `app.blackserv.eu 200`, `admin.blackserv.eu 200`, `os1.blackserv.eu 401`, `os2.blackserv.eu 302`, `frank.blackserv.eu 200`, `search.blackserv.eu 401`, `upload.blackserv.eu 200`, `wg.blackserv.eu 200`.
 - During this smoke an unrelated pre-existing `admin.blackserv.eu` 502 was found. Root cause: active `/etc/nginx/sites-enabled/blackserv-panels` is a regular file (not the `sites-available` copy) and still proxied Proxmox GUI to public hairpin `https://135.125.222.94:8006`, which is unreachable from os2; private `https://192.168.1.254:8006` is healthy 200. Active + available configs were corrected to `192.168.1.254:8006`; backups saved under `/var/backups/blackserv-panels*-pre-admin-upstream-*`; `nginx -t` PASS and admin smoke 200. This was not caused by M4B but was repaired before publication.
 - Attempted live private `host_edit` acceptance to `/home/debian/.sentinel_bs_m4b_acceptance` was policy-accepted but failed at host filesystem permissions and was logged in audit as failed. No successful mutating public tool was forced. Client/platform approval safeguards remain intact and are explicitly not bypassed.
+
+
+### M5A Web Panel — design gate 2026-09-14
+
+- M4B is published on GitHub `main` and `feature/m4b-auth-public` at `f669ee0c2bebd84006ea03bec504728070217679`.
+- New branch/worktree: `feature/m5a-web-panel` at `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5a-web-panel`, based on that exact main SHA.
+- Fresh M5A baseline: Python 3.12.14 `206 passed`, 2 known upstream warnings.
+- Owner approved panel direction: same FastAPI Hub, server-rendered Jinja2 + local HTMX + minimal JS/CSS, compact operations-first UI, separate `hub.blackserv.eu` Cloudflare Access app, no SPA/Node/second backend.
+- M5A scope is read-only observability only: Dashboard, Host detail, Jobs, Audit. Enrollment and host mutations move to M5B with CSRF/confirmation/audit.
+- Written spec: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`; self-review PASS (`git diff --check`, placeholder scan clean, scope explicitly split M5A/M5B).
+- Architecture gate status: written spec awaits owner review before implementation plan/code, per Superpowers process. No M5A implementation code or live changes have been made yet.
