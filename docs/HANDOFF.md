@@ -23,7 +23,7 @@
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5a-web-panel`
 - Branch: `feature/m5a-web-panel`
 - Baza: `origin/main=f669ee0c2bebd84006ea03bec504728070217679`
-- Aktualny lokalny HEAD: `4fac09dc31bd79e3bb11f8e9325891e6005d0683`
+- Aktualny lokalny HEAD: `3cac0210d5e1267dfc5100ee556fbbbcbd5e39e2`
 - GitHub `main` nie zawiera jeszcze M5A i ma pozostać stabilny do pełnego live acceptance.
 - Spec: `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md`
 - Plan: `docs/superpowers/plans/2026-09-14-m5a-web-panel.md`

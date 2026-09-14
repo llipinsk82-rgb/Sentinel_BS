@@ -103,7 +103,7 @@ Commit: `feat: add panel view models`
 - Settings fields: `mode`, `trusted_proxy_networks`, `team_domain`, `audience`.
 - `mode=off` passes through for local/private rollout; `cloudflare-access` accepts only trusted proxy peers with exactly one valid `Cf-Access-Jwt-Assertion`.
 
-- [ ] **Step 1: Write RED tests**
+- [x] **Step 1: Write RED tests**
 
 Cover:
 - `off` pass-through,
@@ -116,22 +116,22 @@ Cover:
 - `X-Forwarded-For`/`Forwarded` never changes trust decision,
 - error body contains no token/reason details.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 Run: `PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_panel_auth.py`
-Expected: module/import failure.
+Expected initial RED: module/import failure because auth did not exist.
 
-- [ ] **Step 3: Implement minimal middleware**
+- [x] **Step 3: Implement minimal middleware**
 
-Do not reuse MCP AUD/settings. Reuse only `CloudflareAccessVerifier` protocol behavior. Parse peer from `scope["client"]` and reject all non-HTTP only as pass-through lifecycle behavior.
+Do not reuse MCP AUD/settings. Reuse only `CloudflareAccessVerifier` protocol behavior. Parse peer from `scope["client"]`; lifecycle/non-HTTP behavior remains pass-through.
 
-- [ ] **Step 4: Run target + full regression + security review**
+- [x] **Step 4: Run target + full regression + security review**
 
-Expected target PASS and full suite PASS. Review specifically for header spoofing, fail-open paths, verifier absence, malformed Team Domain/AUD, and logging leakage.
+Final evidence: target `22 passed`; full Python 3.12 regression `234 passed`, 2 known upstream warnings. Security regression verifies fixed 403 body and no assertion/verifier reason leakage to response or logs.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
-Commit: `feat: add panel access auth`
+Commit: `3cac021` — `feat: add panel access auth`
 
 ---
 
