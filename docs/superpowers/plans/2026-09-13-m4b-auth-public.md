@@ -287,24 +287,24 @@ git commit -m "feat: package public MCP auth configuration"
 - `render_allowlist(v4_text: str, v6_text: str) -> str` parses only valid networks and emits deterministic `allow <cidr>;` lines followed by `deny all;`.
 - Nginx vhost uses `/etc/nginx/snippets/cloudflare-mcp-allow.conf`, certificate paths under `/etc/letsencrypt/live/mcp.blackserv.eu/`, proxies only `/mcp` to `http://192.168.1.200:8780/mcp`, preserves Host, explicitly forwards `Cf-Access-Jwt-Assertion`, disables buffering, and denies other paths.
 
-- [ ] **Step 1: Write RED allowlist tests**
+- [x] **Step 1: Write RED allowlist tests**
 
 Assert valid IPv4/IPv6 lists render deterministically, malformed lines are rejected, duplicates collapse, and output always ends in `deny all;`.
 
-- [ ] **Step 2: Write RED static vhost contract test**
+- [x] **Step 2: Write RED static vhost contract test**
 
 Assert the repo vhost contains exactly the expected server name/upstream/include/certificate paths, no generic `location /` proxy, no `proxy_pass` to `/api`, `/healthz` or `/agent/ws`, and includes `proxy_set_header Cf-Access-Jwt-Assertion $http_cf_access_jwt_assertion;`.
 
-- [ ] **Step 3: Implement generator and vhost**
+- [x] **Step 3: Implement generator and vhost**
 
 Generator CLI accepts `--ipv4-file`, `--ipv6-file`, `--output`; live deployment downloads official Cloudflare range endpoints separately, then feeds saved files into this deterministic renderer. The repository does not hard-code a stale Cloudflare IP list.
 
-- [ ] **Step 4: Run tests and local Nginx syntax validation if nginx exists**
+- [x] **Step 4: Run tests and local Nginx syntax validation if nginx exists**
 
 Run: `./.venv/bin/python -m pytest tests/test_cloudflare_ip_allowlist.py tests/test_nginx_mcp_vhost.py -q`.
 If `/usr/sbin/nginx` exists in the execution host, validate a temporary config with the include/certificate directives substituted to fixture files; otherwise reserve real `nginx -t` for os2 deployment.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add deploy/nginx/mcp.blackserv.eu.conf tools/cloudflare_ip_allowlist.py tests/test_cloudflare_ip_allowlist.py tests/test_nginx_mcp_vhost.py
