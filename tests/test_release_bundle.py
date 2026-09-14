@@ -83,3 +83,140 @@ def test_archive_has_one_safe_top_level_directory(tmp_path) -> None:
 def test_release_id_must_be_full_git_sha(value: str) -> None:
     with pytest.raises(ValueError):
         validate_release_id(value)
+
+
+def test_archive_is_byte_for_byte_deterministic(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    write_manifest(root, release_id="e" * 40)
+    first = tmp_path / "first.tar.gz"
+    second = tmp_path / "second.tar.gz"
+
+    create_archive(root, first)
+    create_archive(root, second)
+
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_manifest_tracks_directory_modes_and_detects_directory_tamper(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    empty = root / "empty-dir"
+    empty.mkdir()
+    empty.chmod(0o750)
+    write_manifest(root, release_id="f" * 40)
+
+    manifest = verify_manifest(root)
+    assert manifest["files"]["empty-dir"] == {"type": "directory", "mode": "0750"}
+
+    empty.chmod(0o755)
+    with pytest.raises(ReleaseVerificationError, match="mode"):
+        verify_manifest(root)
+
+
+def test_manifest_rejects_unlisted_empty_directory(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    write_manifest(root, release_id="1" * 40)
+    (root / "rogue-empty-dir").mkdir()
+
+    with pytest.raises(ReleaseVerificationError, match="unlisted"):
+        verify_manifest(root)
+
+
+def test_manifest_rejects_special_files(tmp_path) -> None:
+    import os
+
+    root = _fixture_bundle(tmp_path)
+    os.mkfifo(root / "unexpected-fifo")
+
+    with pytest.raises(ReleaseVerificationError, match="unsupported"):
+        write_manifest(root, release_id="2" * 40)
+
+
+def test_manifest_file_must_be_regular_mode_0644_and_canonical(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    manifest_path = write_manifest(root, release_id="3" * 40)
+
+    manifest_path.chmod(0o600)
+    with pytest.raises(ReleaseVerificationError, match="manifest"):
+        verify_manifest(root)
+
+    manifest_path.chmod(0o644)
+    canonical = manifest_path.read_text(encoding="utf-8")
+    manifest_path.write_text(canonical.rstrip("\n") + "   \n", encoding="utf-8")
+    with pytest.raises(ReleaseVerificationError, match="canonical"):
+        verify_manifest(root)
+
+
+def test_manifest_file_symlink_is_rejected(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    manifest_path = write_manifest(root, release_id="4" * 40)
+    outside = tmp_path / "outside-manifest.json"
+    outside.write_bytes(manifest_path.read_bytes())
+    manifest_path.unlink()
+    manifest_path.symlink_to(outside)
+
+    with pytest.raises(ReleaseVerificationError, match="manifest"):
+        verify_manifest(root)
+
+
+def test_archive_top_level_directory_mode_is_normalized(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    root.chmod(0o700)
+    write_manifest(root, release_id="5" * 40)
+    archive = tmp_path / "release.tar.gz"
+
+    create_archive(root, archive)
+
+    with tarfile.open(archive, "r:gz") as tar:
+        top = tar.getmember(root.name)
+    assert top.mode == 0o755
+
+
+def test_archive_rejects_source_change_after_initial_verify(tmp_path, monkeypatch) -> None:
+    import tools.sentinel_bs_release as release_module
+
+    root = _fixture_bundle(tmp_path)
+    write_manifest(root, release_id="6" * 40)
+    archive = tmp_path / "release.tar.gz"
+    original_verify = release_module.verify_manifest
+    calls = 0
+
+    def verify_then_mutate(path, **kwargs):
+        nonlocal calls
+        result = original_verify(path, **kwargs)
+        calls += 1
+        if calls == 1:
+            (root / "wheelhouse/sentinel_bs.whl").write_bytes(b"changed-after-verify")
+        return result
+
+    monkeypatch.setattr(release_module, "verify_manifest", verify_then_mutate)
+
+    with pytest.raises(ReleaseVerificationError, match="hash|size|changed"):
+        create_archive(root, archive)
+    assert not archive.exists()
+
+
+def test_archive_rejects_snapshot_change_after_snapshot_verify(tmp_path, monkeypatch) -> None:
+    import tools.sentinel_bs_release as release_module
+
+    root = _fixture_bundle(tmp_path)
+    write_manifest(root, release_id="7" * 40)
+    archive = tmp_path / "release.tar.gz"
+    original_verify = release_module.verify_manifest
+    calls = 0
+
+    def verify_then_mutate_snapshot(path, **kwargs):
+        nonlocal calls
+        result = original_verify(path, **kwargs)
+        calls += 1
+        if calls == 2:
+            snapshot_root = Path(path)
+            (snapshot_root / "wheelhouse/sentinel_bs.whl").write_bytes(
+                b"changed-after-snapshot-verify"
+            )
+        return result
+
+    monkeypatch.setattr(release_module, "verify_manifest", verify_then_mutate_snapshot)
+
+    with pytest.raises(ReleaseVerificationError, match="hash|size|changed"):
+        create_archive(root, archive)
+    assert not archive.exists()

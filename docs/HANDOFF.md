@@ -174,3 +174,18 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - CT103 przed backupem: `running`, release `6926930081a2e57bef049aad4746801ee6500529`, Hub `active`.
 - Po backupie Hub registry nadal raportuje `franek`, `proxmox`, `os1`, `os2` jako `online`; Franek Bridge na VM102 jest `active`. SentinelX pozostaje operacyjny przez bieżący connected tool plane; brak lokalnego unitu systemd `sentinelx`/`sentinelx-agent` na Proxmoxie nie jest traktowany jako health signal.
 - Cloudflare read-back nadal pozostaje niewykonanym elementem Step 1. Żadnej mutacji CT103/Nginx/Cloudflare/DNS ani pamięci VM nie wykonano.
+
+### M4B Task 8 — Cloudflare tool-plane discovery 2026-09-14 03:38Z
+
+- SentinelX integration inventory wykonano read-only: `count=0`; w bieżącym tool plane nie ma zapisanej integracji Cloudflare, więc nie da się wykonać wiarygodnego API read-back DNS/Access bez owner-side credential/integration provisioning.
+- Nie obchodzono gate'a przez scraping/dashboard ani przez sekrety z hostów. Istniejące backupy CT103/Nginx pozostają ważnym rollback checkpointem.
+- Task 8 Step 1 jest obecnie zablokowany wyłącznie na Cloudflare read-back; żadnej mutacji CT103/Nginx/Cloudflare/DNS/pamięci VM nie wykonano.
+
+### M4B Task 8 — release-integrity re-gate 2026-09-14
+
+- Owner potwierdził stały `/loop`: projekt ma iść autonomicznie do końca; STOP tylko przy realnym ryzyku awarii/utraty danych/nieodwracalnej decyzji.
+- Task 8 Step 1 preflight jest COMPLETE: backup CT103 + os2 Nginx istnieje; cztery hosty były online; Cloudflare read-back przez OAuth-autoryzowany Codex MCP potwierdził `mcp.blackserv.eu` A `135.125.222.94`, `proxied=false`, Team Domain `long-star-c310.cloudflareaccess.com` i brak istniejącej Access application dla tego hostname.
+- Przed live rolloutem wykryto release-integrity drift: ten sam stary SHA rozwiązał `uvicorn 0.52.4 -> 0.53.0`, własny wheel miał zmienne ZIP timestamps, a gzip header był niedeterministyczny. Rollout został prawidłowo zatrzymany przed CT103.
+- Fix TDD: exact runtime constraints, PEP503 duplicate guard, literal exact pins, `SOURCE_DATE_EPOCH` z exact Git SHA, source build wyłącznie z `git archive <SHA>`, deterministic gzip/tar, canonical regular manifest 0644, manifestowane pliki/symlinki/katalogi, special-file reject, snapshot reverify oraz tar emitowany wyłącznie z manifest entries; regular-file bytes są no-follow read + hash/size/mode verify i dokładnie te same bajty trafiają do tar.
+- Gate po fixie: Python 3.12 `206 passed`, Python 3.13 `206 passed`, oba `pip check` PASS, `git diff --check` PASS. Finalny niezależny Codex review: BLOCKERS none / IMPORTANT none.
+- Następny krok bez human gate: commit release-integrity fix -> dwa pełne byte-identyczne buildy exact SHA -> jeśli PASS, Task 8 Step 2 CT103 private-first rollout.

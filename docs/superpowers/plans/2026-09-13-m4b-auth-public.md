@@ -359,7 +359,7 @@ Record exact source SHA, test counts and artifact SHA/size. Push `feature/m4b-au
 
 **Interfaces:** live deployment only after Task 7 is fully green.
 
-- [ ] **Step 1: Preflight and backups**
+- [x] **Step 1: Preflight and backups**
 
 Record CT103 current release and copy Hub DB/config backup. On os2, archive current Nginx config and confirm existing vhosts pass `nginx -t`. Read back Cloudflare DNS/Access state before mutation. Confirm four Sentinel_BS agents online plus SentinelX/Franek Bridge healthy.
 
