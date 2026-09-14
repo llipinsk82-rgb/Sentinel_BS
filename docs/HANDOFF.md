@@ -165,3 +165,12 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Live Hub nadal ma tylko M4A transport env; M4B auth nie jest wdrożone.
 - Proxmox: ~31 GiB RAM, ~10 GiB available, swap 1.3/2.0 GiB użyte. Wcześniejszy globalny OOM pozostaje istotnym ryzykiem; M4B rollout nie może łączyć się ze zmianami pamięci VM ani dodatkowymi ciężkimi workloadami.
 - Brak live mutacji w tym checkpointcie. Task 8 Step 1 pozostaje otwarty do czasu pełnych backupów + Cloudflare read-back; owner-gated rollout nie został rozpoczęty.
+
+### M4B Task 8 — backup checkpoint 2026-09-14 02:37Z
+
+- Step 1 wykonano częściowo w zakresie bezpiecznych lokalnych backupów: CT103 Hub config+DB oraz pełne `/etc/nginx` z os2 zostały skopiowane na Proxmox do `/var/backups/sentinel-bs-m4b-preflight-20260914T023756Z` przed jakąkolwiek mutacją live.
+- CT103 backup: `ct103-hub.tgz`, SHA-256 `8e66bbf3f310985a890af116b92cbdbc6f26d77af271652ef8f79cc87543dbc8`.
+- os2 Nginx backup: `os2-nginx.tgz`, SHA-256 `4e2c5ff9d65891fdffde51149a48539e48a4688b35f546ab11db5aeeb9a066eb`; świeże `nginx -t` przed backupem PASS.
+- CT103 przed backupem: `running`, release `6926930081a2e57bef049aad4746801ee6500529`, Hub `active`.
+- Po backupie Hub registry nadal raportuje `franek`, `proxmox`, `os1`, `os2` jako `online`; Franek Bridge na VM102 jest `active`. SentinelX pozostaje operacyjny przez bieżący connected tool plane; brak lokalnego unitu systemd `sentinelx`/`sentinelx-agent` na Proxmoxie nie jest traktowany jako health signal.
+- Cloudflare read-back nadal pozostaje niewykonanym elementem Step 1. Żadnej mutacji CT103/Nginx/Cloudflare/DNS ani pamięci VM nie wykonano.
