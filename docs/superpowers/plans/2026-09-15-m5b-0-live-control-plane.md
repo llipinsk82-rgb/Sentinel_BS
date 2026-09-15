@@ -1,6 +1,6 @@
 # M5B-0 Live Control Plane / Lifeboat Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Preserve Sentinel_BS chat/tool/host continuity across hot policy reload, agent reconnect and controlled Hub restart without durable reconnect queues or automatic replay.
 
@@ -38,7 +38,7 @@
 - Changes: `AgentSessionRegistry.disconnect(host_id, handle) -> bool`.
 - Existing `is_connected`, `host_ids`, and `send` remain behavior-compatible.
 
-- [ ] **Step 1: Write RED unit tests for duplicate connect and stale disconnect**
+- [x] **Step 1: Write RED unit tests for duplicate connect and stale disconnect**
 
 ```python
 from sentinel_bs_hub.sessions import AgentSessionRegistry, SessionAlreadyConnected
@@ -62,7 +62,7 @@ def test_duplicate_connect_is_rejected_and_stale_handle_cannot_disconnect_curren
     assert sessions.disconnect("host-1", second) is True
 ```
 
-- [ ] **Step 2: Run the focused test and confirm RED**
+- [x] **Step 2: Run the focused test and confirm RED**
 
 Run:
 ```bash
@@ -70,7 +70,7 @@ sudo .venv/bin/python -m pytest tests/test_sessions.py -q
 ```
 Expected: FAIL because `SessionHandle`, duplicate rejection and handle-aware disconnect do not exist.
 
-- [ ] **Step 3: Implement opaque generation handles**
+- [x] **Step 3: Implement opaque generation handles**
 
 In `sessions.py`, use this shape:
 
@@ -112,7 +112,7 @@ class AgentSessionRegistry:
         return True
 ```
 
-- [ ] **Step 4: Wire the handle into `/agent/ws` and reject duplicate active sessions**
+- [x] **Step 4: Wire the handle into `/agent/ws` and reject duplicate active sessions**
 
 In `app.py`:
 
@@ -134,18 +134,18 @@ finally:
 
 The second valid connection must not change the registered session or durable host state.
 
-- [ ] **Step 5: Add WebSocket integration regression for duplicate connection**
+- [x] **Step 5: Add WebSocket integration regression for duplicate connection**
 
 Add a test that opens one authenticated socket, completes HELLO, then attempts a second socket with the same `host_id`/credential and asserts close code `1013`; the first session remains connected and accepts PING/PONG.
 
-- [ ] **Step 6: Run focused GREEN gate**
+- [x] **Step 6: Run focused GREEN gate**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_sessions.py tests/test_authenticated_agent_ws.py tests/test_hub_agent_ws.py -q
 ```
 Expected: PASS.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 sudo git -c safe.directory=$PWD add hub/sentinel_bs_hub/sessions.py hub/sentinel_bs_hub/app.py tests/test_sessions.py tests/test_authenticated_agent_ws.py
@@ -168,7 +168,7 @@ sudo git -c safe.directory=$PWD commit -m "fix: fence agent session lifecycle"
 - Stable availability codes: `unknown_host`, `host_reconnecting`, `host_offline`, `dispatch_failed`.
 - `MCPToolService` converts `JobDispatchError` into `MCPToolError(exc.code)` without changing public tool schemas.
 
-- [ ] **Step 1: Write RED broker tests**
+- [x] **Step 1: Write RED broker tests**
 
 Add tests that set durable host status to `RECONNECTING` and `OFFLINE`, call `broker.submit(...)`, then assert:
 
@@ -190,14 +190,14 @@ assert broker.list_recent(host_id=identity.host_id) == []
 
 Add a send-failure test where the fake session raises after job creation and assert the stored job is terminal `FAILED` with `error_code == "dispatch_failed"`.
 
-- [ ] **Step 2: Run focused tests and confirm RED**
+- [x] **Step 2: Run focused tests and confirm RED**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_job_broker.py tests/test_mcp_tools.py -q
 ```
 Expected: FAIL on missing error fields/status-specific behavior and current illegal `QUEUED -> FAILED` send-failure transition.
 
-- [ ] **Step 3: Implement the error object and status checks before job creation**
+- [x] **Step 3: Implement the error object and status checks before job creation**
 
 Use:
 
@@ -225,11 +225,11 @@ if not self.sessions.is_connected(host_id):
 
 Preserve positive-timeout validation. Map send failure to `JobDispatchError("dispatch_failed")` after terminal persistence/audit.
 
-- [ ] **Step 4: Allow terminal failure from a never-delivered queued row**
+- [x] **Step 4: Allow terminal failure from a never-delivered queued row**
 
 Change `JobStore._TRANSITIONS[JobStatus.QUEUED]` to include `JobStatus.FAILED`. Do not add replay transitions.
 
-- [ ] **Step 5: Map dispatch errors at MCP service boundary**
+- [x] **Step 5: Map dispatch errors at MCP service boundary**
 
 ```python
 try:
@@ -238,14 +238,14 @@ except JobDispatchError as exc:
     raise MCPToolError(exc.code) from exc
 ```
 
-- [ ] **Step 6: Run focused GREEN gate**
+- [x] **Step 6: Run focused GREEN gate**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_job_broker.py tests/test_mcp_tools.py -q
 ```
 Expected: PASS.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 sudo git -c safe.directory=$PWD add hub/sentinel_bs_hub/broker.py hub/sentinel_bs_hub/jobs.py hub/sentinel_bs_hub/mcp_tools.py tests/test_job_broker.py tests/test_mcp_tools.py
@@ -266,7 +266,7 @@ sudo git -c safe.directory=$PWD commit -m "fix: fail fast during host reconnect"
 - Recovery terminal state: `status=failed`, `error_code=hub_restart_outcome_unknown`, `duration_ms=0` when no duration exists.
 - State update and recovery audit insert occur in the same SQLite transaction.
 
-- [ ] **Step 1: Write RED recovery test**
+- [x] **Step 1: Write RED recovery test**
 
 Create three durable jobs in states `QUEUED`, `DISPATCHED`, and `RUNNING`, then instantiate a fresh `JobBroker` on the same SQLite file. Assert all three become:
 
@@ -277,18 +277,18 @@ assert recovered.error_code == "hub_restart_outcome_unknown"
 
 Assert one audit event per recovered job with the same `job_id`, `host_id`, `actor`, `correlation_id`, redacted `args_summary`, and `result == "failed"`. Instantiate the broker a second time and assert no additional recovery audit rows are added.
 
-- [ ] **Step 2: Add boot demotion regression**
+- [x] **Step 2: Add boot demotion regression**
 
 Persist a host as `ONLINE`, construct a new `HostRegistry(storage)`, and assert the host is `OFFLINE` until a fresh HELLO path marks it online. This locks in the restart admission invariant already present in `_reset_transient_statuses()`.
 
-- [ ] **Step 3: Run focused tests and confirm RED only on recovery behavior**
+- [x] **Step 3: Run focused tests and confirm RED only on recovery behavior**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_job_broker.py tests/test_host_registry.py -q
 ```
 Expected: recovery test FAIL; boot-demotion regression may already PASS and is retained as contract coverage.
 
-- [ ] **Step 4: Implement transactional recovery**
+- [x] **Step 4: Implement transactional recovery**
 
 After `self.store.initialize()` and `self.audit.initialize()`, call `_recover_nonfinal_after_restart()`.
 
@@ -308,14 +308,14 @@ rows = connection.execute(
 
 For each row, issue a compare-and-set update restricted to the same three non-final statuses. If `rowcount == 1`, insert the audit row in the same transaction using the already-redacted `args_summary_json`. Use one captured UTC timestamp for update/audit. Do not call network/session code and do not resend anything.
 
-- [ ] **Step 5: Run focused GREEN gate**
+- [x] **Step 5: Run focused GREEN gate**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_job_broker.py tests/test_host_registry.py -q
 ```
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 sudo git -c safe.directory=$PWD add hub/sentinel_bs_hub/broker.py tests/test_job_broker.py tests/test_host_registry.py
@@ -334,7 +334,7 @@ sudo git -c safe.directory=$PWD commit -m "fix: resolve jobs safely after hub re
 **Interfaces:**
 - Uvicorn is always started with `proxy_headers=False`, `ws_ping_interval=20.0`, `ws_ping_timeout=20.0`.
 
-- [ ] **Step 1: Write RED CLI wiring assertion**
+- [x] **Step 1: Write RED CLI wiring assertion**
 
 Capture `uvicorn.run` kwargs and assert:
 
@@ -344,14 +344,14 @@ assert kwargs["ws_ping_interval"] == 20.0
 assert kwargs["ws_ping_timeout"] == 20.0
 ```
 
-- [ ] **Step 2: Run focused test and confirm RED**
+- [x] **Step 2: Run focused test and confirm RED**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_hub_cli.py tests/test_panel_integration.py -q
 ```
 Expected: FAIL because the ping settings currently rely on Uvicorn defaults.
 
-- [ ] **Step 3: Add explicit settings**
+- [x] **Step 3: Add explicit settings**
 
 ```python
 uvicorn.run(
@@ -364,7 +364,7 @@ uvicorn.run(
 )
 ```
 
-- [ ] **Step 4: Run focused GREEN gate and commit**
+- [x] **Step 4: Run focused GREEN gate and commit**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_hub_cli.py tests/test_panel_integration.py -q
@@ -386,7 +386,7 @@ sudo git -c safe.directory=$PWD commit -m "fix: bound hub websocket liveness"
 - A job takes one coherent executor/policy snapshot immediately before execution.
 - `CAPABILITIES_UPDATE` occurs only after the new executor policy is installed.
 
-- [ ] **Step 1: Add invalid-config LKG runtime regression**
+- [x] **Step 1: Add invalid-config LKG runtime regression**
 
 Start an AgentRuntime with revision 1, then overwrite config with malformed YAML/invalid rule. Keep the same WebSocket alive long enough to receive multiple heartbeats. Assert:
 
@@ -399,18 +399,18 @@ assert heartbeats >= 2
 
 No reconnect and no revision increment are allowed.
 
-- [ ] **Step 2: Extend existing MCP integration after agent restart**
+- [x] **Step 2: Extend existing MCP integration after agent restart**
 
 The current integration already proves tool names are unchanged across hot reload and agent restart. Add one fresh `host_exec` after `runtime2` is online and wait for `job_get` success. Assert the same original `host_id` and the exact `EXPECTED_TOOLS` set remain.
 
-- [ ] **Step 3: Run focused gate**
+- [x] **Step 3: Run focused gate**
 
 ```bash
 sudo .venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_m3a_mcp_integration.py -q
 ```
 Expected: PASS after any minimal defect fix.
 
-- [ ] **Step 4: Commit regressions/fix**
+- [x] **Step 4: Commit regressions/fix**
 
 ```bash
 sudo git -c safe.directory=$PWD add tests/test_agent_runtime.py tests/test_m3a_mcp_integration.py agent/sentinel_bs_agent hub/sentinel_bs_hub
@@ -431,7 +431,7 @@ Before commit, inspect `git diff --cached --stat`; do not include unrelated gene
 **Interfaces:**
 - Release artifact and deployment flow remain the existing deterministic Sentinel_BS release pipeline.
 
-- [ ] **Step 1: Full Python 3.12 gate**
+- [x] **Step 1: Full Python 3.12 gate**
 
 ```bash
 sudo .venv/bin/python -m pytest -q
@@ -441,30 +441,30 @@ sudo git -c safe.directory=$PWD diff --check
 ```
 Expected: all tests PASS; only the two known upstream deprecation warnings are acceptable.
 
-- [ ] **Step 2: Fresh Python 3.13 gate**
+- [x] **Step 2: Fresh Python 3.13 gate**
 
 Create/reuse ignored `.venv313` from system Python 3.13, install `-c deploy/release-constraints.txt -e '.[dev]'`, then run full pytest, pip check and compileall. Expected: same PASS set.
 
-- [ ] **Step 3: Static/security scans**
+- [x] **Step 3: Static/security scans**
 
 Verify no new public MCP tools, no credential/raw-policy logging, no browser mutation routes, no CDN/`|safe` regression, and no placeholder markers. Confirm the only M5B-0 wire contract remains protocol v1.
 
-- [ ] **Step 4: Independent Codex whole-branch review**
+- [x] **Step 4: Independent Codex whole-branch review**
 
 Give Codex the approved spec plus `origin/main...HEAD` diff, read-only. Require `BLOCKER / IMPORTANT / MINOR` findings focused on session races, restart recovery atomicity, no replay, error contract, auth, backward compatibility and MCP regression. Fix all BLOCKER/IMPORTANT findings with TDD and rerun 3.12/3.13 gates.
 
-- [ ] **Step 5: Deterministic release x2**
+- [x] **Step 5: Deterministic release x2**
 
 Build twice from exact clean candidate SHA using the known validated portable CPython 3.12 runtime. Require identical archive SHA-256 and manifest SHA-256. Verify fresh extraction manifest and offline install/startup smoke before production.
 
-- [ ] **Step 6: Private-first production rollout**
+- [x] **Step 6: Private-first production rollout**
 
 Backup CT103 Hub state/config first. Deploy the exact verified artifact privately. Acceptance must show: Hub healthy; four enrolled host IDs preserved; exactly 10 MCP tools; agents reconnect without re-enrollment; fresh tool call succeeds; no ERROR/Traceback burst; panel M5A remains healthy.
 
-- [ ] **Step 7: Controlled Hub restart continuity acceptance**
+- [x] **Step 7: Controlled Hub restart continuity acceptance**
 
 With no destructive work in flight, restart only the Hub service. Verify the already configured MCP integration reconnects to the same URL, returns the same 10 tools and same host IDs, and completes a fresh read-only call without a new enrollment or tool configuration. Do not claim survival of an invocation interrupted by the restart.
 
-- [ ] **Step 8: Final docs/commit/publish**
+- [x] **Step 8: Final docs/commit/publish**
 
 Update HANDOFF with exact test counts, review result, release hashes, backups, live acceptance and rollback target. Commit/push feature branch only after all gates are GREEN; merge/publish `main` only under the existing controlled milestone policy.

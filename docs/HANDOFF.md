@@ -1,3 +1,21 @@
+# M5B-0 LIVE acceptance — 2026-09-15
+
+- **Milestone:** M5B-0 Live Control Plane / Lifeboat — source + release + production acceptance zakończone.
+- **Release candidate / live CT103:** `63fae919b13f176d9dcf7edd5d0d856a8d0669e0` (`fix: close M5B control-plane review`).
+- **Source gates:** Python 3.12 `273 passed, 2 known upstream warnings`; Python 3.13 `273 passed, 2 known upstream warnings`; `pip check` PASS; focused control-plane gate `34 passed`; release/installer packaging gate `51 passed`; static/security PASS.
+- **Independent Codex final re-review:** `BLOCKER NONE / IMPORTANT NONE / MINOR NONE`. Review objął generation fencing, stale-send race, fail-fast reconnect/offline, restart recovery, stable MCP errors, no replay i niezmieniony 10-tool surface.
+- **Deterministic release x2:** oba archiwa `53,375,502` B; archive SHA-256 `3f228c0a512fc67e6d87948ef1cc62552d8435afc6f6b437a2918f65e3fefbd3`; oba `manifest.json` SHA-256 `be6d9d1ebc4651185cf2b56702a2980ba386a718613c1fc18e942741fc341661`. Byte-for-byte `cmp` PASS.
+- **Offline release acceptance:** fresh extract manifest `5407` entries PASS; offline Hub install PASS; installed manifest + `venv/` PASS; `/healthz` 200; `/panel/` 200 + CSP/no-store; dokładnie 10 MCP tools.
+- **Preflight backup CT103:** `/var/backups/sentinel-bs-m5b-preflight-20260915T193844Z/preflight.tgz`, SHA-256 `bba8e8feb8938dad674585e988126e585897f01f2a5249fa8b72b0f607743b49`.
+- **Rollback target:** deterministic M4B `6c91237ef59b2f8e8c4e47f474788833e0572f4c`, cold-rebuilt i zweryfikowany (`5405` manifest entries).
+- **Rollout incident / lesson:** pierwsza próba final acceptance uruchomiła automatyczny rollback wyłącznie dlatego, że harness użył nieistniejącego na CT103 `curl`; journal potwierdził, że M5B w tym czasie miał `Application startup complete`, 4 zaakceptowane WebSockety i panel 200. Druga próba użyła Python `urllib` i przeszła. To był błąd harnessu, nie Huba.
+- **Final live acceptance:** `current=63fae919...`, `sentinel-bs-hub` active/running, `NRestarts=0`; te same cztery `host_id` zachowane; 4/4 online bez re-enrollment; MCP dokładnie 10/10 tools; realny `host_exec(["hostname"])` po restarcie zakończył się `success`, exit `0`, stdout `blackserv`; panel polling po finalnym switchu wrócił na HTTP 200; brak 5xx/Traceback burst.
+- **Runtime immutability invariant:** installer i wszystkie systemd unity już ustawiają `PYTHONDONTWRITEBYTECODE=1`. Każde ręczne maintenance invocation z release (`venv/bin/python`, `pip`, bundled runtime) MUSI używać tego env; rootowe uruchomienie bez niego może zmienić manifest-tracked `runtime/**/__pycache__` i celowo spowodować FAIL verifiera. Nie oznacza to runtime corruption usługi.
+- **M5B-1 UX input gotowy:** branch `feature/m5b-policy-manager-ux`, commit `4a0e529af9e487430e711f320a9766cce1b4d61c` (`docs: define M5B Policy Manager UX`) zawiera `DESIGN.md`, `UX-CONTRACT.md` i pełny Policy Manager UX spec. Nie jest jeszcze scalony z M5B-0.
+- **NEXT:** opublikować/merge M5B-0 do `main`; następnie utworzyć świeży M5B-1 worktree z nowego `main`, włączyć UX docs i zaprojektować/zaimplementować dedykowany policy control-plane + browser mutation flow TDD.
+
+---
+
 # M5B-0 checkpoint — 2026-09-15
 
 - M5A jest opublikowane i stabilne na `main=aaca47e17f4abb0f7d9299ad72864d1e376eecee`; nie wracać do zamkniętych zadań M5A bez świeżej regresji.
