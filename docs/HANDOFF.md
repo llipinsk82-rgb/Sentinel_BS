@@ -590,3 +590,10 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - NEXT: obtain independent security/architecture review when Codex path is available; fix any findings in spec; then writing-plan. Do not write M5B-1 implementation code before that design gate closes.
 
 - M5B-1 first independent security review found 4 BLOCKER + 10 IMPORTANT; implementation remains gated. Architecture spec section 18 now normatively requires root-attested baseline, distinct host/Hub Ed25519 trust directions, explicit owner `sub` allowlist, complete semantic config digest, shared versioned canonical bytes, root-held CAS lock + durable replay ledger, hardened root filesystem invariants, coherent runtime publication lock/live limits, feature negotiation, uncertain-apply reconciliation, config-preserving upgrades and staged key rotation. Second independent review is the current gate; no implementation starts until `DESIGN_READY=yes`.
+
+## M5B-1 implementation checkpoint — 2026-09-15 late
+- Revalidated worktree before mutation: `feature/m5b-policy-manager`; design/plan approval commit `99212b4`; `origin/main=8165195` untouched.
+- Task 1 TDD completed. Fresh RED: `tests/test_policy_control_models.py` = 6 FAIL / 1 PASS because only lexical path helper existed. Minimal implementation added strict frozen Pydantic models, exact six feature keys/six limits, lexical POSIX normalization, command/service/path duplicate rejection, strict bool/int handling, NFC canonical JSON bytes and SHA-256 helper.
+- Focused GREEN/regression: `19 passed` across `test_policy_control_models.py`, `test_policy.py`, `test_agent_config.py`; `git diff --check` PASS.
+- Task 1 commit: `31ccb92` (`feat: add strict policy control models`). No production mutation; no push; stable main unchanged.
+- NEXT: Task 2 RED for exact signed-object Ed25519 crypto + policy-control protocol envelopes. Before larger security-sensitive integration, use independent reviewer when VM101/Codex path is available; do not bypass access controls.
