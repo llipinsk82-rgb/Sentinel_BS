@@ -164,3 +164,87 @@ def test_canonical_bytes_and_digest_are_stable_for_equivalent_input() -> None:
     assert sha256_digest(composed) == sha256_digest(decomposed)
     assert b'"exec":false' in canonical_bytes(composed)
     assert b'"max_timeout_seconds":120' in canonical_bytes(composed)
+
+
+def test_policy_document_v1_contains_only_policy_owned_fields() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    PolicyDocumentV1 = policy_control.PolicyDocumentV1
+
+    policy = PolicyDocumentV1.model_validate({})
+    assert set(policy.model_dump()) == {
+        "allowed_commands",
+        "file_ops",
+        "services",
+        "features",
+        "limits",
+    }
+
+    with pytest.raises(ValidationError):
+        PolicyDocumentV1.model_validate({"agent": {"label": "os2"}})
+
+
+def test_agent_config_v1_known_canonical_fixture() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": [
+                "/usr/bin/echo",
+                {
+                    "command": "systemctl",
+                    "allowed_subcommands": ["status", "restart"],
+                    "privileged": True,
+                },
+            ],
+            "file_ops": {
+                "paths": [
+                    {"path": "/opt//app", "access": "rw"},
+                    {"path": "/etc", "access": "r"},
+                ]
+            },
+            "services": {
+                "app": {
+                    "unit": "blackserv-app.service",
+                    "actions": ["status", "restart"],
+                    "privileged": True,
+                }
+            },
+            "features": {
+                "exec": True,
+                "files": True,
+                "git": True,
+                "heartbeat": True,
+                "services": True,
+            },
+        }
+    )
+
+    expected = (
+        b'{"agent":{"label":"os2"},"allowed_commands":['
+        b'{"allowed_subcommands":null,"command":"echo","privileged":false},'
+        b'{"allowed_subcommands":["restart","status"],"command":"systemctl","privileged":true}],'
+        b'"features":{"exec":true,"files":true,"git":true,"heartbeat":true,"script_run":false,"services":true},'
+        b'"file_ops":{"paths":[{"access":"r","path":"/etc"},{"access":"rw","path":"/opt/app"}]},'
+        b'"limits":{"job_cache_size":128,"max_output_bytes":65536,"max_parallel_jobs":2,"max_read_bytes":262144,"max_timeout_seconds":120,"max_write_bytes":262144},'
+        b'"services":{"app":{"actions":["restart","status"],"privileged":true,"unit":"blackserv-app.service"}}}'
+    )
+    assert policy_control.canonical_bytes(config) == expected
+    assert policy_control.sha256_digest(config) == "51e36fd77034315846dc032123eb0b7cc11c9acf16272dc1219d8dde2cd0cb81"
+
+
+def test_agent_config_v1_enforces_spec_upper_bounds() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate({"agent": {"label": "x" * 129}})
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate({"limits": {"max_timeout_seconds": 3601}})
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate({"limits": {"max_parallel_jobs": 65}})
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate(
+            {"file_ops": {"paths": [{"path": "/" + "x" * 4096, "access": "r"}]}}
+        )

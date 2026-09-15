@@ -3,25 +3,85 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from pathlib import PurePosixPath
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
-class StrictModel(BaseModel):
+
+_SERVICE_ACTIONS = frozenset({"status", "start", "stop", "restart", "reload", "is-active"})
+
+
+class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-class AgentV1(StrictModel):
-    label: str | None = None
-    @field_validator("label")
-    @classmethod
-    def normalize_label(cls, value: str | None) -> str | None:
-        if value is None: return None
-        value = unicodedata.normalize("NFC", value.strip())
-        if not value: raise ValueError("agent label must not be blank")
-        return value
 
-class FeatureSetV1(StrictModel):
+def _nfc_text(value: Any, *, field_name: str, max_codepoints: int, strip: bool = True) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    normalized = unicodedata.normalize("NFC", value)
+    if strip:
+        normalized = normalized.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} must not be blank")
+    if len(normalized) > max_codepoints:
+        raise ValueError(f"{field_name} is too long")
+    return normalized
+
+
+def normalize_posix_path(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("path must be a string")
+    normalized = unicodedata.normalize("NFC", value)
+    if not normalized.startswith("/"):
+        raise ValueError("path must be absolute")
+
+    parts: list[str] = []
+    for part in normalized.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if not parts:
+                raise ValueError("path escapes root")
+            parts.pop()
+            continue
+        parts.append(part)
+
+    result = "/" if not parts else "/" + "/".join(parts)
+    if len(result.encode("utf-8")) > 4096:
+        raise ValueError("path is too long")
+    return result
+
+
+def _command_basename(value: Any) -> str:
+    command = _nfc_text(value, field_name="command", max_codepoints=4096)
+    command = command.rsplit("/", 1)[-1]
+    if command in {"", ".", ".."} or "/" in command:
+        raise ValueError("invalid command")
+    if len(command) > 128:
+        raise ValueError("command is too long")
+    return command
+
+
+class AgentSectionV1(_StrictModel):
+    label: str | None = None
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def normalize_label(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return _nfc_text(value, field_name="agent.label", max_codepoints=128)
+
+
+class FeatureSetV1(_StrictModel):
     exec: StrictBool = False
     script_run: StrictBool = False
     files: StrictBool = False
@@ -29,112 +89,163 @@ class FeatureSetV1(StrictModel):
     git: StrictBool = False
     heartbeat: StrictBool = False
 
-class LimitsV1(StrictModel):
-    max_timeout_seconds: StrictInt = Field(default=120, ge=1)
-    max_output_bytes: StrictInt = Field(default=65536, ge=1)
-    max_read_bytes: StrictInt = Field(default=262144, ge=1)
-    max_write_bytes: StrictInt = Field(default=262144, ge=1)
-    max_parallel_jobs: StrictInt = Field(default=2, ge=1)
-    job_cache_size: StrictInt = Field(default=128, ge=1)
 
-def normalize_posix_path(value: str) -> str:
-    if not isinstance(value, str): raise ValueError("path must be a string")
-    normalized = unicodedata.normalize("NFC", value)
-    if not normalized.startswith("/"): raise ValueError("path must be absolute")
-    parts: list[str] = []
-    for part in normalized.split("/"):
-        if part in {"", "."}: continue
-        if part == "..":
-            if not parts: raise ValueError("path escapes root")
-            parts.pop(); continue
-        parts.append(part)
-    return "/" if not parts else "/" + "/".join(parts)
+class LimitsV1(_StrictModel):
+    max_timeout_seconds: Annotated[StrictInt, Field(ge=1, le=3600)] = 120
+    max_output_bytes: Annotated[StrictInt, Field(ge=1, le=16777216)] = 65536
+    max_read_bytes: Annotated[StrictInt, Field(ge=1, le=16777216)] = 262144
+    max_write_bytes: Annotated[StrictInt, Field(ge=1, le=16777216)] = 262144
+    max_parallel_jobs: Annotated[StrictInt, Field(ge=1, le=64)] = 2
+    job_cache_size: Annotated[StrictInt, Field(ge=1, le=4096)] = 128
 
-class CommandRuleV1(StrictModel):
+
+class CommandRuleV1(_StrictModel):
     command: str
     allowed_subcommands: tuple[str, ...] | None = None
     privileged: StrictBool = False
-    @field_validator("command")
-    @classmethod
-    def normalize_command(cls, value: str) -> str:
-        value = unicodedata.normalize("NFC", value.strip())
-        if not value: raise ValueError("command must not be blank")
-        return PurePosixPath(value).name
-    @field_validator("allowed_subcommands")
-    @classmethod
-    def normalize_subcommands(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
-        if value is None: return None
-        normalized = tuple(sorted(unicodedata.normalize("NFC", item.strip()) for item in value))
-        if not normalized or any(not item for item in normalized) or len(set(normalized)) != len(normalized):
-            raise ValueError("allowed_subcommands must be unique non-empty values")
-        return normalized
 
-class PathRuleV1(StrictModel):
+    @model_validator(mode="before")
+    @classmethod
+    def accept_simple_string(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return {"command": value, "allowed_subcommands": None, "privileged": False}
+        return value
+
+    @field_validator("command", mode="before")
+    @classmethod
+    def normalize_command(cls, value: Any) -> str:
+        return _command_basename(value)
+
+    @field_validator("allowed_subcommands", mode="before")
+    @classmethod
+    def normalize_subcommands(cls, value: Any) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 128:
+            raise ValueError("allowed_subcommands must contain 1..128 items")
+        normalized = tuple(
+            _nfc_text(item, field_name="allowed_subcommand", max_codepoints=128)
+            for item in value
+        )
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate allowed_subcommand")
+        return tuple(sorted(normalized))
+
+
+class PathRuleV1(_StrictModel):
     path: str
     access: Literal["r", "rw"]
-    @field_validator("path")
-    @classmethod
-    def normalize_path(cls, value: str) -> str: return normalize_posix_path(value)
 
-_ALLOWED_SERVICE_ACTIONS = {"status", "start", "stop", "restart", "reload", "is-active"}
-class ServiceRuleV1(StrictModel):
+    @field_validator("path", mode="before")
+    @classmethod
+    def normalize_path(cls, value: Any) -> str:
+        return normalize_posix_path(value)
+
+
+class FileOpsV1(_StrictModel):
+    paths: tuple[PathRuleV1, ...] = ()
+
+    @field_validator("paths")
+    @classmethod
+    def validate_paths(cls, value: tuple[PathRuleV1, ...]) -> tuple[PathRuleV1, ...]:
+        if len(value) > 256:
+            raise ValueError("too many file paths")
+        normalized = [rule.path for rule in value]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate normalized path")
+        return tuple(sorted(value, key=lambda item: item.path))
+
+
+class ServiceRuleV1(_StrictModel):
     unit: str
     actions: tuple[str, ...]
     privileged: StrictBool = False
-    @field_validator("unit")
+
+    @field_validator("unit", mode="before")
     @classmethod
-    def normalize_unit(cls, value: str) -> str:
-        value = unicodedata.normalize("NFC", value.strip())
-        if not value: raise ValueError("service unit must not be blank")
-        return value
-    @field_validator("actions")
+    def normalize_unit(cls, value: Any) -> str:
+        return _nfc_text(value, field_name="service.unit", max_codepoints=256)
+
+    @field_validator("actions", mode="before")
     @classmethod
-    def validate_actions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        normalized = tuple(unicodedata.normalize("NFC", item.strip()) for item in value)
-        if not normalized or any(item not in _ALLOWED_SERVICE_ACTIONS for item in normalized): raise ValueError("unsupported service action")
-        if len(set(normalized)) != len(normalized): raise ValueError("duplicate service action")
-        return normalized
+    def normalize_actions(cls, value: Any) -> tuple[str, ...]:
+        if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 6:
+            raise ValueError("service actions must contain 1..6 items")
+        normalized = tuple(
+            _nfc_text(item, field_name="service.action", max_codepoints=32)
+            for item in value
+        )
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate service action")
+        if not set(normalized) <= _SERVICE_ACTIONS:
+            raise ValueError("unsupported service action")
+        return tuple(sorted(normalized))
 
-class FileOpsV1(StrictModel):
-    paths: tuple[PathRuleV1, ...] = ()
-    @model_validator(mode="after")
-    def unique_paths(self) -> "FileOpsV1":
-        names = [rule.path for rule in self.paths]
-        if len(set(names)) != len(names): raise ValueError("duplicate path rule")
-        return self
 
-def _command_rule(value: Any) -> Any:
-    return {"command": value} if isinstance(value, str) else value
-
-class PolicyDocumentV1(StrictModel):
+class PolicyDocumentV1(_StrictModel):
     allowed_commands: tuple[CommandRuleV1, ...] = ()
     file_ops: FileOpsV1 = Field(default_factory=FileOpsV1)
     services: dict[str, ServiceRuleV1] = Field(default_factory=dict)
     features: FeatureSetV1 = Field(default_factory=FeatureSetV1)
     limits: LimitsV1 = Field(default_factory=LimitsV1)
-    @field_validator("allowed_commands", mode="before")
+
+    @field_validator("allowed_commands")
     @classmethod
-    def expand_command_strings(cls, value: Any) -> Any:
-        return [_command_rule(item) for item in value] if isinstance(value, (list, tuple)) else value
-    @model_validator(mode="after")
-    def unique_semantics(self) -> "PolicyDocumentV1":
-        commands = [rule.command for rule in self.allowed_commands]
-        if len(set(commands)) != len(commands): raise ValueError("duplicate command rule")
-        return self
+    def validate_commands(
+        cls, value: tuple[CommandRuleV1, ...]
+    ) -> tuple[CommandRuleV1, ...]:
+        if len(value) > 256:
+            raise ValueError("too many command rules")
+        commands = [rule.command for rule in value]
+        if len(set(commands)) != len(commands):
+            raise ValueError("duplicate command rule")
+        return tuple(sorted(value, key=lambda item: item.command))
+
+    @field_validator("services", mode="before")
+    @classmethod
+    def normalize_services(cls, value: Any) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("services must be a mapping")
+        if len(value) > 256:
+            raise ValueError("too many service rules")
+        normalized: dict[str, Any] = {}
+        for raw_name, rule in value.items():
+            name = _nfc_text(raw_name, field_name="service.name", max_codepoints=128)
+            if name in normalized:
+                raise ValueError("duplicate service name")
+            normalized[name] = rule
+        return normalized
+
 
 class AgentConfigV1(PolicyDocumentV1):
-    agent: AgentV1 = Field(default_factory=AgentV1)
+    agent: AgentSectionV1 = Field(default_factory=AgentSectionV1)
 
-def _normalize_strings_nfc(value: Any) -> Any:
-    if isinstance(value, str): return unicodedata.normalize("NFC", value)
-    if isinstance(value, list): return [_normalize_strings_nfc(item) for item in value]
-    if isinstance(value, tuple): return [_normalize_strings_nfc(item) for item in value]
-    if isinstance(value, dict): return {unicodedata.normalize("NFC", str(key)): _normalize_strings_nfc(item) for key, item in value.items()}
+
+def _normalize_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, list):
+        return [_normalize_json(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            unicodedata.normalize("NFC", str(key)): _normalize_json(item)
+            for key, item in value.items()
+        }
     return value
 
+
 def canonical_bytes(model: BaseModel) -> bytes:
-    normalized = _normalize_strings_nfc(model.model_dump(mode="json"))
-    return json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    payload = _normalize_json(model.model_dump(mode="json", exclude_none=False))
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+
 
 def sha256_digest(model: BaseModel) -> str:
     return hashlib.sha256(canonical_bytes(model)).hexdigest()
