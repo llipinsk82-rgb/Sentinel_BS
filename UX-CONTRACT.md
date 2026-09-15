@@ -145,17 +145,18 @@ No table multi-selection, date input, bulk mutation, drag/reorder, or auto-save 
 - Broad path warnings explain scope: a parent path permits its descendants according to agent canonical path checks.
 - Copy controls may be provided for paths/IDs/revisions; never include copied value in toast history.
 
-## Config revision contract
+## Trusted Policy version contract
 
-`config revision` is a first-class concurrency and trust signal.
+Security architecture overrides the earlier UX shorthand “revision”. Throughout this document, any `Current revision`, `Base revision`, or stale-revision wording means the **root-attested Policy version derived from `config_digest`**, not the Agent runtime `config_revision` integer.
 
-1. Page context shows `Current revision: N` beside host status.
-2. Starting an edit captures `Base revision: N` for the local draft.
-3. Review repeats `Base revision: N` and, if known, `Current revision: N`.
-4. Apply may proceed only when the implementation can assert the expected/base revision is still current.
-5. Success replaces both values with the newly confirmed revision and clears dirty state.
-6. If a newer revision appears, the UI enters **conflict**, keeps local edits, disables Apply, and does not call them saved.
-7. Revision values are technical metadata in mono and remain visible on mobile.
+1. Page context shows `Policy version: <short digest>` beside host status; runtime `Config rev N` may remain separately as diagnostic telemetry.
+2. Starting an edit captures `Base policy version: <short digest>` for the local draft.
+3. Review repeats the base policy version and the freshly attested current policy version.
+4. Apply may proceed only when the fresh root-attested full `config_digest` exactly equals the stored base digest.
+5. Success replaces the trusted policy version with the newly attested desired digest and clears dirty state.
+6. If a different digest appears, the UI enters **conflict**, keeps local edits, disables Apply, and does not call them saved.
+7. Digest/version values are technical metadata in mono and remain visible on mobile; the full digest is available in details/copy affordance.
+8. Agent runtime `config_revision` is telemetry only and is never presented as the security/CAS authority for Policy Manager.
 
 ## State contract
 

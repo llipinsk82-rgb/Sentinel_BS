@@ -1,3 +1,27 @@
+# M5B-1 design GREEN / implementation start — 2026-09-15
+
+- Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`, branch `feature/m5b-policy-manager`, based on stable `origin/main=8165195f4e6fe072238a8fb27ff5a328ad2a2650` plus UX commit `9128e89`.
+- UX input from Frontend Design Premium is integrated as docs only: `DESIGN.md`, `UX-CONTRACT.md`, `docs/superpowers/specs/2026-09-15-m5b-policy-manager-ux-design.md`.
+- Baseline before M5B-1 source changes: Python 3.12 `273 passed, 2 known upstream warnings`.
+- Architecture: `docs/superpowers/specs/2026-09-15-m5b-policy-manager-architecture.md`.
+- Final independent Codex design review after six iterations: `BLOCKER none / IMPORTANT none / DESIGN_READY=yes`; one wording-only MINOR was corrected immediately. Core invariant: Agent apply result is transport-only; authoritative `applied` requires a fresh root-signed post-apply attestation matching `desired_config_digest`.
+- Security model now includes: strict `AgentConfigV1`/`PolicyDocumentV1`; shared canonical bytes; Ed25519 root↔Hub trust in both directions; one-time root-attested state challenges; signed apply CAS; root lock + replay ledger + atomic config write; immutable M5B-1 trust keys; owner-sub allowlist; exact Origin + CSRF; config-preserving upgrades; one runtime publication lock; live limits; exact mutual `policy_manager_v1` negotiation; exact 10 public MCP tools unchanged.
+- Implementation plan: `docs/superpowers/plans/2026-09-15-m5b-policy-manager.md` — 14 TDD tasks, release/rollout last.
+- Standing execution mode: inline `/cto /loop`; do not stop for routine choices. NEXT: commit design/plan checkpoint, then Task 1 RED for strict shared policy/config models and canonical bytes.
+
+---
+
+# M5B-1 Policy Manager — STARTED — 2026-09-15
+
+- Fresh worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`, branch `feature/m5b-policy-manager`, base `origin/main=8165195f4e6fe072238a8fb27ff5a328ad2a2650`.
+- UX commit `9128e89` cherry-picks the reviewed plugin output (`DESIGN.md`, `UX-CONTRACT.md`, full Policy Manager UX spec).
+- Fresh Python 3.12 baseline after UX docs: `273 passed, 2 known upstream warnings`; `pip check` PASS.
+- Architecture security decision: no policy mutation MCP tool and no unsigned root-helper policy write. Hub-signed Ed25519 authorization is required so a compromised `sentinel-bs-agent` account cannot broaden its own privileged policy.
+- Architecture draft: `docs/superpowers/specs/2026-09-15-m5b-policy-manager-architecture.md`. CURRENT GATE: independent security/architecture review, then writing-plan and TDD.
+- Live production remains M5B-0 `63fae919b13f176d9dcf7edd5d0d856a8d0669e0`; do not mutate production during M5B-1 design/TDD.
+
+---
+
 # M5B-0 LIVE acceptance — 2026-09-15
 
 - **Milestone:** M5B-0 Live Control Plane / Lifeboat — source + release + production acceptance zakończone.
@@ -554,3 +578,15 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - CTO ruling: remove the durable reconnect queue from M5B-0. The owner requirement is stable chat/tool/host continuity, not transparent execution during an unavailable interval. Reconnecting now fails fast with stable retryable `host_reconnecting`; offline fails `host_offline`; no job row is created and nothing is automatically replayed.
 - Revised M5B-0 spec keeps stable 10-tool MCP surface, durable `host_id`, hot config reload/LKG, single-active-session + opaque session handle for stale-disconnect safety, deterministic `dispatch_failed`, and crash-atomic Hub startup terminalization of pre-existing non-final jobs as `hub_restart_outcome_unknown` with no replay.
 - M5B-1 Policy Manager remains the next owner-facing slice after M5B-0 GREEN. Frontend Design Premium is working independently as UX Lead; its UX contract will be reviewed and consumed before M5B-1 frontend implementation. It is not allowed to own backend architecture or production deployment.
+
+### M5B-1 Policy Manager — architecture design gate 2026-09-15
+
+- Fresh worktree: `feature/m5b-policy-manager`, HEAD `9128e898519db4084879a0cff8851878278e4026`, based on stable `origin/main=8165195f4e6fe072238a8fb27ff5a328ad2a2650` (M5B-0 published). Main untouched.
+- UX/spec input is committed at `9128e89`; architecture/security draft is `docs/superpowers/specs/2026-09-15-m5b-policy-manager-architecture.md` and remains uncommitted pending independent review.
+- Architecture direction: local `/etc/sentinel-bs/config.yaml` remains authority; browser never edits raw YAML; strict policy document only. Hub signs short-lived host-bound Ed25519 policy authorizations; root helper verifies pinned Hub public key + host id + expiry + exact config-hash CAS before atomic merge/write. Agent merely relays and hot-reloads in process. No blind retry/replay; timeout/disconnect after send = unknown.
+- Browser mutations require verified Cloudflare Access JWT subject, exact HTTPS Origin, double-submit CSRF, server-side diff/risk classification and confirmation token bound to actor/host/base+desired hash/risk. MCP remains exactly 10 tools and cannot broaden policy.
+- Fresh baseline after draft: `git diff --check` PASS; Python 3.12 `RUN_TESTS.sh` = `273 passed`, 2 known upstream warnings.
+- Codex VM101 independent review was attempted through the approved bootstrap path but the remote execution call was blocked by the OpenAI safety layer before execution; do not bypass. Independent review therefore remains open.
+- NEXT: obtain independent security/architecture review when Codex path is available; fix any findings in spec; then writing-plan. Do not write M5B-1 implementation code before that design gate closes.
+
+- M5B-1 first independent security review found 4 BLOCKER + 10 IMPORTANT; implementation remains gated. Architecture spec section 18 now normatively requires root-attested baseline, distinct host/Hub Ed25519 trust directions, explicit owner `sub` allowlist, complete semantic config digest, shared versioned canonical bytes, root-held CAS lock + durable replay ledger, hardened root filesystem invariants, coherent runtime publication lock/live limits, feature negotiation, uncertain-apply reconciliation, config-preserving upgrades and staged key rotation. Second independent review is the current gate; no implementation starts until `DESIGN_READY=yes`.
