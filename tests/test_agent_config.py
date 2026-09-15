@@ -3,6 +3,7 @@ import pytest
 from sentinel_bs_agent.client import AgentClient, AgentIdentity
 from sentinel_bs_shared.protocol import HelloPayload, MessageType
 from sentinel_bs_agent.config import ConfigError, ConfigManager
+from sentinel_bs_shared.policy_control import sha256_digest
 
 
 def test_config_revision_changes_only_for_semantic_change(tmp_path) -> None:
@@ -65,3 +66,51 @@ def test_agent_messages_use_current_config_snapshot(tmp_path) -> None:
     assert update.message_type is MessageType.CAPABILITIES_UPDATE
     assert update.payload["label"] == "os1"
     assert update.payload["config_revision"] == 1
+
+
+def test_known_managed_config_gets_stable_config_digest(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "agent:\n  label: os2\n"
+        "allowed_commands:\n  - hostname\n"
+        "file_ops:\n  paths:\n    - path: /opt\n      access: rw\n"
+        "features:\n  exec: true\n  files: true\n  heartbeat: true\n"
+    )
+    snapshot = ConfigManager(path).load()
+
+    assert snapshot.policy_manager_compatible is True
+    assert snapshot.managed_config is not None
+    assert snapshot.config_digest == sha256_digest(snapshot.managed_config)
+
+
+def test_legacy_unknown_feature_remains_runnable_but_not_policy_mutable(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("features:\n  ping: true\n")
+    snapshot = ConfigManager(path).load()
+
+    assert snapshot.capabilities == ["ping"]
+    assert snapshot.policy_manager_compatible is False
+    assert snapshot.managed_config is None
+    assert snapshot.config_digest is None
+
+
+def test_managed_digest_is_stable_for_semantically_equivalent_yaml(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "agent:\n  label: os2\n"
+        "features:\n  heartbeat: true\n  files: true\n  exec: true\n"
+        "allowed_commands:\n  - /usr/bin/hostname\n"
+    )
+    manager = ConfigManager(path)
+    first = manager.load()
+
+    path.write_text(
+        "allowed_commands:\n  - hostname\n"
+        "features:\n  exec: true\n  files: true\n  heartbeat: true\n"
+        "agent:\n  label: os2\n"
+    )
+    same = manager.load()
+
+    assert same.policy_manager_compatible is True
+    assert same.config_digest == first.config_digest
+    assert same.revision == first.revision

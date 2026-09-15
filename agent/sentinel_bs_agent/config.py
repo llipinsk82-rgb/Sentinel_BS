@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
+
+from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
 
 from .policy import (
     CommandRule,
@@ -28,6 +31,9 @@ class AgentConfigSnapshot:
     capabilities_hash: str
     revision: int
     policy: LocalPolicy
+    managed_config: AgentConfigV1 | None
+    config_digest: str | None
+    policy_manager_compatible: bool
 
 
 class ConfigManager:
@@ -63,9 +69,22 @@ class ConfigManager:
         )
         capabilities_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+        managed_config: AgentConfigV1 | None
+        config_digest: str | None
+        try:
+            managed_config = AgentConfigV1.model_validate({} if raw is None else raw)
+        except ValidationError:
+            managed_config = None
+            config_digest = None
+        else:
+            config_digest = sha256_digest(managed_config)
+
+        policy_manager_compatible = managed_config is not None
         if (
             self._snapshot is not None
             and self._snapshot.capabilities_hash == capabilities_hash
+            and self._snapshot.config_digest == config_digest
+            and self._snapshot.policy_manager_compatible == policy_manager_compatible
         ):
             return self._snapshot
 
@@ -76,6 +95,9 @@ class ConfigManager:
             capabilities_hash=capabilities_hash,
             revision=revision,
             policy=policy,
+            managed_config=managed_config,
+            config_digest=config_digest,
+            policy_manager_compatible=policy_manager_compatible,
         )
         self._snapshot = snapshot
         return snapshot

@@ -38,3 +38,12 @@ def test_proxmox_production_profile_keeps_destructive_operations_denied() -> Non
             policy.authorize_exec(argv)
     with pytest.raises(PolicyDenied):
         policy.authorize_write("/etc/pve/storage.cfg")
+
+
+def test_all_production_profiles_are_policy_manager_compatible() -> None:
+    for path in sorted(PROD.glob("*.yaml")):
+        snapshot = ConfigManager(path).load()
+        assert snapshot.policy_manager_compatible is True, path.name
+        assert snapshot.managed_config is not None, path.name
+        assert snapshot.config_digest is not None, path.name
+        assert len(snapshot.config_digest) == 64, path.name
