@@ -392,3 +392,76 @@ def test_hub_staging_layout_rejects_reused_panel_and_mcp_audience(tmp_path) -> N
             no_systemctl=True,
             venv_builder=_fake_venv_builder,
         )
+
+
+def test_agent_upgrade_preserves_existing_config_byte_for_byte(tmp_path) -> None:
+    root = tmp_path / "root"
+    first = _release(tmp_path, "4" * 40)
+    second = _release(tmp_path, "5" * 40)
+    config = tmp_path / "agent.yaml"
+    config.write_bytes(
+        b"agent:\n  label: os2\nfeatures:\n  exec: true\n  files: true\n  heartbeat: true\n"
+    )
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    installed_config = root / "etc/sentinel-bs/config.yaml"
+    before = installed_config.read_bytes()
+
+    install_release(
+        second,
+        target_root=root,
+        role="agent",
+        config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed_config.read_bytes() == before
+    assert (root / "opt/sentinel-bs/current").resolve().name == "5" * 40
+
+
+def test_agent_upgrade_rejects_unsolicited_replacement_config(tmp_path) -> None:
+    root = tmp_path / "root"
+    first = _release(tmp_path, "6" * 40)
+    second = _release(tmp_path, "7" * 40)
+    original = tmp_path / "original.yaml"
+    original.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    replacement = tmp_path / "replacement.yaml"
+    replacement.write_text("features:\n  heartbeat: false\n", encoding="utf-8")
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=original,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    with pytest.raises(InstallError, match="upgrade.*config"):
+        install_release(
+            second,
+            target_root=root,
+            role="agent",
+            config_source=replacement,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert (root / "etc/sentinel-bs/config.yaml").read_bytes() == original.read_bytes()
+    assert (root / "opt/sentinel-bs/current").resolve().name == "6" * 40

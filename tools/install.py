@@ -235,8 +235,16 @@ def _prepare_persistent_layout(
             _chown(etc_dir / "hub.env", "root", "sentinel-bs-hub")
 
     if role == "agent":
-        if config_source is None or not config_source.is_file():
-            raise InstallError("agent install requires config_source")
+        config_path = etc_dir / "config.yaml"
+        if config_path.exists():
+            if not config_path.is_file():
+                raise InstallError("existing agent config path is not a file")
+            if config_source is not None:
+                raise InstallError("agent upgrade rejects replacement config")
+        else:
+            if config_source is None or not config_source.is_file():
+                raise InstallError("first agent install requires config_source")
+
         if not hub_ws_url or not hub_ws_url.startswith(("ws://", "wss://")):
             raise InstallError("agent install requires ws/wss hub_ws_url")
 
@@ -252,7 +260,9 @@ def _prepare_persistent_layout(
                 raise InstallError("agent identity path is not a file")
             os.chmod(identity, 0o600)
 
-        _copy_atomic(config_source, etc_dir / "config.yaml", 0o640)
+        if not config_path.exists():
+            assert config_source is not None
+            _copy_atomic(config_source, config_path, 0o640)
         _write_atomic(
             etc_dir / "agent.env",
             f"SENTINEL_BS_HUB_WS_URL={hub_ws_url}\n",
