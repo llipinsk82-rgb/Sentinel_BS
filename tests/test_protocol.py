@@ -48,3 +48,127 @@ def test_blank_identifiers_are_rejected(field: str) -> None:
 
     with pytest.raises(ValidationError):
         Envelope(**values)
+
+
+def test_hello_control_feature_is_backward_compatible_and_exact_ack_is_strict() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    legacy = protocol.HelloPayload(
+        hostname="os1.blackserv.eu",
+        agent_version="0.1.0",
+        capabilities=["ping"],
+        capabilities_hash="abc",
+        config_revision=1,
+    )
+    assert legacy.control_features == []
+
+    modern = protocol.HelloPayload(
+        hostname="os1.blackserv.eu",
+        agent_version="0.1.0",
+        capabilities=["ping"],
+        capabilities_hash="abc",
+        config_revision=1,
+        control_features=["policy_manager_v1"],
+    )
+    assert modern.control_features == ["policy_manager_v1"]
+
+    ack = protocol.HelloAckPayloadV1(
+        version="policy-manager-hello-v1",
+        control_features=["policy_manager_v1"],
+    )
+    assert ack.control_features == ["policy_manager_v1"]
+    with pytest.raises(ValidationError):
+        protocol.HelloAckPayloadV1(
+            version="policy-manager-hello-v1",
+            control_features=[],
+        )
+    with pytest.raises(ValidationError):
+        protocol.HelloAckPayloadV1.model_validate(
+            {
+                "version": "policy-manager-hello-v1",
+                "control_features": ["policy_manager_v1"],
+                "extra": True,
+            }
+        )
+
+
+def test_policy_control_message_types_are_exact() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    assert protocol.MessageType.POLICY_STATE_CHALLENGE.value == "policy_state_challenge"
+    assert protocol.MessageType.POLICY_STATE_ATTESTATION.value == "policy_state_attestation"
+    assert protocol.MessageType.POLICY_APPLY.value == "policy_apply"
+    assert protocol.MessageType.POLICY_APPLY_RESULT.value == "policy_apply_result"
+
+
+def test_policy_state_challenge_is_strict_and_nonce_is_exact_32_bytes() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    challenge = protocol.PolicyStateChallengePayloadV1(
+        challenge_id="00000000-0000-0000-0000-000000000020",
+        nonce_b64u="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        expires_at=2_000_000_000,
+    )
+    assert challenge.version == "policy-state-challenge-v1"
+
+    with pytest.raises(ValidationError):
+        protocol.PolicyStateChallengePayloadV1(
+            challenge_id="00000000-0000-0000-0000-000000000020",
+            nonce_b64u="AA",
+            expires_at=2_000_000_000,
+        )
+    with pytest.raises(ValidationError):
+        protocol.PolicyStateChallengePayloadV1.model_validate(
+            {
+                **challenge.model_dump(),
+                "unexpected": 1,
+            }
+        )
+
+
+def test_policy_apply_result_never_accepts_authoritative_applied_status() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    result = protocol.PolicyApplyResultPayloadV1(
+        request_id="00000000-0000-0000-0000-000000000021",
+        status="helper_success",
+        observed_config_digest="11" * 32,
+        runtime_config_revision=2,
+        safe_error_code=None,
+    )
+    assert result.status == "helper_success"
+
+    with pytest.raises(ValidationError):
+        protocol.PolicyApplyResultPayloadV1(
+            request_id="00000000-0000-0000-0000-000000000021",
+            status="applied",
+            observed_config_digest="11" * 32,
+            runtime_config_revision=2,
+            safe_error_code=None,
+        )
+    with pytest.raises(ValidationError):
+        protocol.PolicyApplyResultPayloadV1(
+            request_id="00000000-0000-0000-0000-000000000021",
+            status="failed",
+            observed_config_digest=None,
+            runtime_config_revision=True,
+            safe_error_code="policy_write_failed",
+        )
+
+
+def test_policy_envelope_payloads_embed_strict_signature_envelope() -> None:
+    import sentinel_bs_shared.protocol as protocol
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+
+    envelope = SignatureEnvelopeV1(
+        key_id="ed25519-sha256:" + "aa" * 32,
+        payload_b64u="AA",
+        signature_b64u="A" * 86,
+    )
+    state = protocol.PolicyStateAttestationPayloadV1(
+        challenge_id="00000000-0000-0000-0000-000000000022",
+        attestation=envelope,
+    )
+    apply = protocol.PolicyApplyPayloadV1(authorization=envelope)
+    assert state.attestation == envelope
+    assert apply.authorization == envelope

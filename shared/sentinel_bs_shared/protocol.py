@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Literal
-from uuid import uuid4
+from typing import Annotated, Any, Literal
+from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+
+from .policy_crypto import SignatureEnvelopeV1
 
 PROTOCOL_VERSION = 1
 
@@ -21,6 +26,10 @@ class MessageType(StrEnum):
     ERROR = "error"
     PING = "ping"
     PONG = "pong"
+    POLICY_STATE_CHALLENGE = "policy_state_challenge"
+    POLICY_STATE_ATTESTATION = "policy_state_attestation"
+    POLICY_APPLY = "policy_apply"
+    POLICY_APPLY_RESULT = "policy_apply_result"
 
 
 class HelloPayload(BaseModel):
@@ -29,6 +38,130 @@ class HelloPayload(BaseModel):
     capabilities: list[str]
     capabilities_hash: str
     config_revision: int = Field(ge=1)
+    control_features: list[str] = Field(default_factory=list)
+
+
+class _StrictPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+def _canonical_uuid(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("identifier must be a UUID string")
+    try:
+        parsed = UUID(value)
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("identifier must be a UUID string") from exc
+    canonical = str(parsed)
+    if value != canonical:
+        raise ValueError("UUID string must be canonical")
+    return canonical
+
+
+_B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_ERROR_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _nonce_b64u_32(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or "=" in value
+        or _B64U_RE.fullmatch(value) is None
+    ):
+        raise ValueError("nonce must be unpadded base64url")
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        decoded = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("nonce must be unpadded base64url") from exc
+    if len(decoded) != 32:
+        raise ValueError("nonce must encode exactly 32 bytes")
+    return value
+
+
+def _optional_digest(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
+        raise ValueError("digest must be lowercase sha256 hex")
+    return value
+
+
+class HelloAckPayloadV1(_StrictPayload):
+    version: Literal["policy-manager-hello-v1"] = "policy-manager-hello-v1"
+    control_features: list[Literal["policy_manager_v1"]]
+
+    @field_validator("control_features")
+    @classmethod
+    def exact_feature(cls, value: list[str]) -> list[str]:
+        if value != ["policy_manager_v1"]:
+            raise ValueError("control_features must contain policy_manager_v1 exactly once")
+        return value
+
+
+class PolicyStateChallengePayloadV1(_StrictPayload):
+    version: Literal["policy-state-challenge-v1"] = "policy-state-challenge-v1"
+    challenge_id: str
+    nonce_b64u: str
+    expires_at: StrictInt = Field(gt=0)
+
+    @field_validator("challenge_id", mode="before")
+    @classmethod
+    def validate_challenge_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+    @field_validator("nonce_b64u", mode="before")
+    @classmethod
+    def validate_nonce(cls, value: object) -> str:
+        return _nonce_b64u_32(value)
+
+
+class PolicyStateAttestationPayloadV1(_StrictPayload):
+    version: Literal["policy-state-attestation-envelope-v1"] = (
+        "policy-state-attestation-envelope-v1"
+    )
+    challenge_id: str
+    attestation: SignatureEnvelopeV1
+
+    @field_validator("challenge_id", mode="before")
+    @classmethod
+    def validate_challenge_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+
+class PolicyApplyPayloadV1(_StrictPayload):
+    version: Literal["policy-apply-envelope-v1"] = "policy-apply-envelope-v1"
+    authorization: SignatureEnvelopeV1
+
+
+class PolicyApplyResultPayloadV1(_StrictPayload):
+    version: Literal["policy-apply-result-v1"] = "policy-apply-result-v1"
+    request_id: str
+    status: Literal["helper_success", "conflict", "failed", "unknown"]
+    observed_config_digest: str | None = None
+    runtime_config_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+    safe_error_code: str | None = None
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+    @field_validator("observed_config_digest", mode="before")
+    @classmethod
+    def validate_observed_digest(cls, value: object) -> str | None:
+        return _optional_digest(value)
+
+    @field_validator("safe_error_code", mode="before")
+    @classmethod
+    def validate_safe_error_code(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or _SAFE_ERROR_RE.fullmatch(value) is None:
+            raise ValueError("safe_error_code is invalid")
+        return value
 
 
 class HeartbeatPayload(BaseModel):
