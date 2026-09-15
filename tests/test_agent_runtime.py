@@ -209,3 +209,78 @@ async def test_runtime_keeps_last_known_good_policy_when_config_becomes_invalid(
     assert config.snapshot is not None
     assert config.snapshot.revision == 1
     assert config.snapshot.label == "os1"
+
+
+@pytest.mark.asyncio
+async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "allowed_commands:\n"
+        "  - 'true'\n"
+        "features:\n"
+        "  exec: true\n"
+        "  heartbeat: true\n"
+    )
+    config = ConfigManager(config_path)
+    identity = AgentIdentityFile("host-1", "credential-1")
+    stop = asyncio.Event()
+    results: list[Envelope] = []
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(
+            Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json()
+        )
+        first_update = Envelope.model_validate_json(await websocket.recv())
+        assert first_update.payload["config_revision"] == 1
+        config_path.write_text("allowed_commands: invalid-value\n")
+
+        heartbeat_count = 0
+        while heartbeat_count < 2:
+            message = Envelope.model_validate_json(await websocket.recv())
+            assert message.message_type is not MessageType.CAPABILITIES_UPDATE
+            if message.message_type is MessageType.HEARTBEAT:
+                heartbeat_count += 1
+
+        await websocket.send(
+            Envelope.new(
+                MessageType.JOB_DISPATCH,
+                host_id=identity.host_id,
+                job_id="lkg-job",
+                payload={
+                    "operation": "exec",
+                    "args": {"argv": ["true"]},
+                    "timeout_seconds": 1.0,
+                },
+            ).model_dump_json()
+        )
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id != "lkg-job":
+                continue
+            results.append(message)
+            if message.message_type is MessageType.JOB_RESULT:
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1.blackserv.eu",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=config,
+            heartbeat_interval=0.01,
+            config_poll_interval=0.005,
+            jitter_fn=lambda: 0.0,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert [message.message_type for message in results] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_RESULT,
+    ]
+    assert results[-1].payload["status"] == "success"
+    assert config.snapshot is not None
+    assert config.snapshot.revision == 1
+    assert config.snapshot.policy.resolve_exec_rule(["true"]).command == "true"

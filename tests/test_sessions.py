@@ -1,6 +1,9 @@
+import asyncio
+
 import pytest
 
-from sentinel_bs_hub.sessions import AgentSessionRegistry, SessionAlreadyConnected
+from sentinel_bs_hub.sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionUnavailable
+from sentinel_bs_shared.protocol import Envelope, MessageType
 
 
 def test_duplicate_connect_is_rejected_and_stale_handle_cannot_disconnect_current() -> None:
@@ -19,3 +22,48 @@ def test_duplicate_connect_is_rejected_and_stale_handle_cannot_disconnect_curren
     assert sessions.disconnect("host-1", first) is False
     assert sessions.is_connected("host-1")
     assert sessions.disconnect("host-1", second) is True
+
+
+class _BlockingWebSocket:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.sent: list[str] = []
+
+    async def send_text(self, value: str) -> None:
+        self.started.set()
+        await self.release.wait()
+        self.sent.append(value)
+
+
+class _RecordingWebSocket:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send_text(self, value: str) -> None:
+        self.sent.append(value)
+
+
+@pytest.mark.asyncio
+async def test_waiting_send_is_fenced_after_session_reconnect() -> None:
+    sessions = AgentSessionRegistry()
+    first_ws = _BlockingWebSocket()
+    second_ws = _RecordingWebSocket()
+    first_handle = sessions.connect("host-1", first_ws)
+    first_message = Envelope.new(MessageType.PING, host_id="host-1")
+    stale_message = Envelope.new(MessageType.PING, host_id="host-1")
+
+    first_send = asyncio.create_task(sessions.send("host-1", first_message))
+    await first_ws.started.wait()
+    stale_send = asyncio.create_task(sessions.send("host-1", stale_message))
+    await asyncio.sleep(0)
+
+    assert sessions.disconnect("host-1", first_handle) is True
+    sessions.connect("host-1", second_ws)
+    first_ws.release.set()
+    await first_send
+
+    with pytest.raises(SessionUnavailable) as exc_info:
+        await stale_send
+    assert exc_info.value.invalidated_current is False
+    assert second_ws.sent == []

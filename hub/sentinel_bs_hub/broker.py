@@ -17,6 +17,7 @@ from sentinel_bs_shared.redaction import redact_text
 from .audit import AuditEvent, AuditLog, safe_args_summary
 from .jobs import FINAL_JOB_STATUSES, JobRecord, JobStatus, JobStore
 from .models import HostStatus
+from .sessions import SessionUnavailable
 from .storage import SQLiteStorage
 
 
@@ -24,6 +25,10 @@ class SessionSender(Protocol):
     def is_connected(self, host_id: str) -> bool: ...
 
     async def send(self, host_id: str, message: Envelope) -> None: ...
+
+
+class HostLifecycle(Protocol):
+    def mark_reconnecting(self, host_id: str) -> None: ...
 
 
 class JobDispatchError(RuntimeError):
@@ -38,16 +43,22 @@ class JobProtocolError(ValueError):
 
 
 class JobBroker:
-    def __init__(self, storage: SQLiteStorage, sessions: SessionSender) -> None:
+    def __init__(
+        self,
+        storage: SQLiteStorage,
+        sessions: SessionSender,
+        *,
+        registry: HostLifecycle | None = None,
+    ) -> None:
         self.storage = storage
         self.sessions = sessions
+        self.registry = registry
         self.store = JobStore(storage)
         self.store.initialize()
         self.audit = AuditLog(storage)
         self.audit.initialize()
-        self._recover_nonfinal_after_restart()
 
-    def _recover_nonfinal_after_restart(self) -> int:
+    def recover_nonfinal_after_restart(self) -> int:
         now = datetime.now(UTC).isoformat()
         nonfinal = (
             JobStatus.QUEUED.value,
@@ -150,6 +161,11 @@ class JobBroker:
         try:
             await self.sessions.send(host_id, dispatch)
         except Exception as exc:
+            if isinstance(exc, SessionUnavailable) and exc.invalidated_current:
+                if self.registry is not None:
+                    self.registry.mark_reconnecting(host_id)
+                else:
+                    self.storage.set_host_status(host_id, HostStatus.OFFLINE)
             failed = self.store.transition(
                 job.job_id,
                 JobStatus.FAILED,

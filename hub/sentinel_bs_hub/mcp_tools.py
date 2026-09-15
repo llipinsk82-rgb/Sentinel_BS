@@ -174,7 +174,7 @@ class MCPToolService:
         timeout_seconds: float,
     ) -> dict[str, object]:
         if self.storage.get_host(host_id) is None:
-            raise MCPToolError("unknown host")
+            raise MCPToolError("unknown_host")
         if timeout_seconds <= 0:
             raise MCPToolError("timeout_seconds must be positive")
         try:

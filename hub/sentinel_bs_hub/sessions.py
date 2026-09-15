@@ -9,7 +9,10 @@ from sentinel_bs_shared.protocol import Envelope
 
 
 class SessionUnavailable(RuntimeError):
-    pass
+    def __init__(self, host_id: str, *, invalidated_current: bool = False) -> None:
+        self.host_id = host_id
+        self.invalidated_current = invalidated_current
+        super().__init__(host_id)
 
 
 class SessionAlreadyConnected(SessionUnavailable):
@@ -51,6 +54,9 @@ class AgentSessionRegistry:
     def is_connected(self, host_id: str) -> bool:
         return host_id in self._sessions
 
+    def invalidate(self, host_id: str) -> bool:
+        return self._sessions.pop(host_id, None) is not None
+
     def host_ids(self) -> list[str]:
         return sorted(self._sessions)
 
@@ -59,4 +65,15 @@ class AgentSessionRegistry:
         if session is None:
             raise SessionUnavailable(host_id)
         async with session.send_lock:
-            await session.websocket.send_text(message.model_dump_json())
+            if self._sessions.get(host_id) is not session:
+                raise SessionUnavailable(host_id)
+            try:
+                await session.websocket.send_text(message.model_dump_json())
+            except Exception as exc:
+                invalidated_current = False
+                if self._sessions.get(host_id) is session:
+                    del self._sessions[host_id]
+                    invalidated_current = True
+                raise SessionUnavailable(
+                    host_id, invalidated_current=invalidated_current
+                ) from exc

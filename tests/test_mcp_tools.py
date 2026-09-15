@@ -175,3 +175,11 @@ async def test_dispatch_error_is_mapped_to_stable_mcp_error() -> None:
 
     with pytest.raises(MCPToolError, match="host_reconnecting"):
         await service.host_exec("host-1", ["echo", "ok"])
+
+
+@pytest.mark.asyncio
+async def test_submit_unknown_host_uses_stable_error_code() -> None:
+    service, _ = _service()
+
+    with pytest.raises(MCPToolError, match="^unknown_host$"):
+        await service.host_exec("missing", ["echo", "ok"])

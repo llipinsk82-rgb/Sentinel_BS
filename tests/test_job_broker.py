@@ -1,3 +1,5 @@
+import asyncio
+import sqlite3
 from datetime import UTC, datetime
 
 import pytest
@@ -6,6 +8,8 @@ from sentinel_bs_hub.audit import AuditLog
 from sentinel_bs_hub.broker import JobBroker, JobDispatchError
 from sentinel_bs_hub.jobs import JobStatus
 from sentinel_bs_hub.models import HostStatus
+from sentinel_bs_hub.registry import HostRegistry
+from sentinel_bs_hub.sessions import AgentSessionRegistry, SessionUnavailable
 from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.protocol import (
     Envelope,
@@ -15,6 +19,25 @@ from sentinel_bs_shared.protocol import (
 )
 
 
+class _BlockingFailingWebSocket:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send_text(self, value: str) -> None:
+        self.started.set()
+        await self.release.wait()
+        raise RuntimeError("old socket gone")
+
+
+class _RecordingWebSocket:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send_text(self, value: str) -> None:
+        self.sent.append(value)
+
+
 class FakeSessions:
     def __init__(self) -> None:
         self.connected = set()
@@ -22,6 +45,12 @@ class FakeSessions:
 
     def is_connected(self, host_id: str) -> bool:
         return host_id in self.connected
+
+    def invalidate(self, host_id: str) -> bool:
+        if host_id not in self.connected:
+            return False
+        self.connected.remove(host_id)
+        return True
 
     async def send(self, host_id: str, message: Envelope) -> None:
         if host_id not in self.connected:
@@ -38,7 +67,8 @@ def _setup(tmp_path):
     token = enrollment.create_token()
     identity = enrollment.enroll(token, "os1.blackserv.eu", "0.1.0")
     sessions = FakeSessions()
-    broker = JobBroker(storage, sessions)
+    registry = HostRegistry(storage)
+    broker = JobBroker(storage, sessions, registry=registry)
     return storage, identity, sessions, broker
 
 
@@ -200,7 +230,8 @@ async def test_send_failure_is_terminal_and_not_replayable(tmp_path) -> None:
     sessions.connected.add(identity.host_id)
 
     async def fail_send(host_id: str, message: Envelope) -> None:
-        raise RuntimeError("socket gone")
+        sessions.connected.discard(host_id)
+        raise SessionUnavailable(host_id, invalidated_current=True)
 
     sessions.send = fail_send
 
@@ -220,9 +251,64 @@ async def test_send_failure_is_terminal_and_not_replayable(tmp_path) -> None:
     assert jobs[0].status is JobStatus.FAILED
     assert jobs[0].error_code == "dispatch_failed"
     assert broker.audit.recent(host_id=identity.host_id)[0].result == "failed"
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+    assert not sessions.is_connected(identity.host_id)
+
+    with pytest.raises(JobDispatchError) as second_exc:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "again"]},
+            actor="operator:test",
+            timeout_seconds=10,
+        )
+    assert second_exc.value.code == "host_reconnecting"
+    assert len(broker.list_recent(host_id=identity.host_id)) == 1
 
 
-def test_broker_startup_resolves_nonfinal_jobs_once(tmp_path) -> None:
+
+@pytest.mark.asyncio
+async def test_stale_send_failure_does_not_invalidate_replacement_session(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    from sentinel_bs_hub.enrollment import EnrollmentService
+
+    enrollment = EnrollmentService(storage)
+    identity = enrollment.enroll(enrollment.create_token(), "os1.blackserv.eu", "0.1.0")
+    registry = HostRegistry(storage)
+    sessions = AgentSessionRegistry()
+    broker = JobBroker(storage, sessions, registry=registry)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+
+    old_ws = _BlockingFailingWebSocket()
+    new_ws = _RecordingWebSocket()
+    old_handle = sessions.connect(identity.host_id, old_ws)
+    submit = asyncio.create_task(
+        broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "ok"]},
+            actor="operator:test",
+            timeout_seconds=10,
+        )
+    )
+    await old_ws.started.wait()
+
+    assert sessions.disconnect(identity.host_id, old_handle) is True
+    sessions.connect(identity.host_id, new_ws)
+    old_ws.release.set()
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await submit
+    assert exc_info.value.code == "dispatch_failed"
+    assert sessions.is_connected(identity.host_id)
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+    assert new_ws.sent == []
+
+def test_broker_startup_resolves_nonfinal_jobs_only_when_explicitly_requested(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
 
     first = broker.store.create(
@@ -255,6 +341,12 @@ def test_broker_startup_resolves_nonfinal_jobs_once(tmp_path) -> None:
 
     fresh = JobBroker(storage, sessions)
     expected = {first.job_id, second.job_id, third.job_id}
+    assert fresh.get(first.job_id).status is JobStatus.QUEUED
+    assert fresh.get(second.job_id).status is JobStatus.DISPATCHED
+    assert fresh.get(third.job_id).status is JobStatus.RUNNING
+    assert sessions.sent == []
+
+    assert fresh.recover_nonfinal_after_restart() == 3
     for job_id in expected:
         job = fresh.get(job_id)
         assert job is not None
@@ -268,11 +360,45 @@ def test_broker_startup_resolves_nonfinal_jobs_once(tmp_path) -> None:
     ]
     assert {event.job_id for event in events} == expected
     assert all(event.result == "failed" for event in events)
+    assert sessions.sent == []
 
     fresh_again = JobBroker(storage, sessions)
+    assert fresh_again.recover_nonfinal_after_restart() == 0
     events_again = [
         event
         for event in fresh_again.audit.recent(host_id=identity.host_id, limit=20)
         if event.job_id in expected
     ]
     assert len(events_again) == 3
+
+
+def test_recovery_rolls_back_job_state_when_audit_insert_fails(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    job = broker.store.create(
+        host_id=identity.host_id,
+        operation="exec",
+        args_summary={"command": "echo", "argc": 1, "sha256": "atomic"},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="corr-atomic",
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER fail_recovery_audit
+            BEFORE INSERT ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'forced audit failure');
+            END
+            """
+        )
+
+    fresh = JobBroker(storage, sessions)
+    with pytest.raises(sqlite3.IntegrityError, match="forced audit failure"):
+        fresh.recover_nonfinal_after_restart()
+
+    unchanged = fresh.get(job.job_id)
+    assert unchanged is not None
+    assert unchanged.status is JobStatus.QUEUED
+    assert unchanged.error_code is None
+    assert fresh.audit.recent(host_id=identity.host_id) == []

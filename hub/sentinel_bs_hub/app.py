@@ -60,7 +60,7 @@ def create_app(
     enrollment = EnrollmentService(storage)
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
-    jobs = JobBroker(storage, sessions)
+    jobs = JobBroker(storage, sessions, registry=registry)
     resolved_panel_auth_settings = panel_auth_settings or PanelAuthSettings.from_values(mode="off")
     panel_app = build_panel_app(
         registry=registry,
@@ -90,6 +90,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
+        jobs.recover_nonfinal_after_restart()
         async with mcp_server.session_manager.run():
             yield
 
