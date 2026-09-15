@@ -31,6 +31,8 @@ def test_serve_disables_uvicorn_proxy_headers(monkeypatch, tmp_path) -> None:
     main(["serve", "--db", str(tmp_path / "hub.db")])
 
     assert captured["proxy_headers"] is False
+    assert captured["ws_ping_interval"] == 20.0
+    assert captured["ws_ping_timeout"] == 20.0
 
 
 def test_cloudflare_mode_requires_team_domain_and_audience(monkeypatch, tmp_path) -> None:

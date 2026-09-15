@@ -131,6 +131,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         host=host,
         port=port,
         proxy_headers=False,
+        ws_ping_interval=20.0,
+        ws_ping_timeout=20.0,
     )
 
 
