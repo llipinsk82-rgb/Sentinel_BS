@@ -79,3 +79,27 @@ def test_missing_wrong_and_cross_host_credentials_are_rejected(tmp_path) -> None
             headers={"Authorization": f"Bearer {host_a.credential}"},
             message=_hello(host_b.host_id),
         ) == 1008
+
+
+def test_duplicate_authenticated_session_is_rejected_without_evicting_first(tmp_path) -> None:
+    app, _, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as first:
+            first.send_text(_hello(host_a.host_id).model_dump_json())
+            reply = Envelope.model_validate_json(first.receive_text())
+            assert reply.message_type is MessageType.PONG
+
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                with client.websocket_connect("/agent/ws", headers=headers) as second:
+                    second.send_text(_hello(host_a.host_id).model_dump_json())
+                    second.receive_text()
+            assert exc_info.value.code == 1013
+            assert app.state.sessions.is_connected(host_a.host_id)
+
+            first.send_text(
+                Envelope.new(MessageType.PING, host_id=host_a.host_id).model_dump_json()
+            )
+            pong = Envelope.model_validate_json(first.receive_text())
+            assert pong.message_type is MessageType.PONG

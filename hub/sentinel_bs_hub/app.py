@@ -26,7 +26,7 @@ from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
 from .panel.routes import build_panel_app
 from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
 from .registry import HostRegistry
-from .sessions import AgentSessionRegistry
+from .sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionHandle
 from .storage import SQLiteStorage
 
 
@@ -136,6 +136,7 @@ def create_app(
     async def agent_ws(websocket: WebSocket) -> None:
         await websocket.accept()
         connected_host_id: str | None = None
+        session_handle: SessionHandle | None = None
         authorization = websocket.headers.get("authorization", "")
         credential = (
             authorization[len("Bearer ") :]
@@ -172,13 +173,19 @@ def create_app(
                         return
 
                     connected_host_id = message.host_id
+                    try:
+                        session_handle = app.state.sessions.connect(
+                            connected_host_id, websocket
+                        )
+                    except SessionAlreadyConnected:
+                        await websocket.close(code=1013)
+                        return
                     app.state.registry.mark_online(connected_host_id, hello)
                     await websocket.send_text(
                         Envelope.new(
                             MessageType.PONG, host_id=connected_host_id
                         ).model_dump_json()
                     )
-                    app.state.sessions.connect(connected_host_id, websocket)
                     continue
 
                 if message.host_id != connected_host_id:
@@ -231,9 +238,9 @@ def create_app(
         except WebSocketDisconnect:
             pass
         finally:
-            if connected_host_id is not None:
-                app.state.sessions.disconnect(connected_host_id)
-                app.state.registry.mark_reconnecting(connected_host_id)
+            if connected_host_id is not None and session_handle is not None:
+                if app.state.sessions.disconnect(connected_host_id, session_handle):
+                    app.state.registry.mark_reconnecting(connected_host_id)
 
     # Mount the read-only panel before the MCP catch-all so /panel remains
     # isolated from the MCP child application.

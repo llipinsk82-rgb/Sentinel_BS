@@ -12,21 +12,41 @@ class SessionUnavailable(RuntimeError):
     pass
 
 
+class SessionAlreadyConnected(SessionUnavailable):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class SessionHandle:
+    generation: int
+
+
 @dataclass(slots=True)
 class _AgentSession:
     websocket: WebSocket
     send_lock: asyncio.Lock
+    handle: SessionHandle
 
 
 class AgentSessionRegistry:
     def __init__(self) -> None:
         self._sessions: dict[str, _AgentSession] = {}
+        self._next_generation = 1
 
-    def connect(self, host_id: str, websocket: WebSocket) -> None:
-        self._sessions[host_id] = _AgentSession(websocket, asyncio.Lock())
+    def connect(self, host_id: str, websocket: WebSocket) -> SessionHandle:
+        if host_id in self._sessions:
+            raise SessionAlreadyConnected(host_id)
+        handle = SessionHandle(self._next_generation)
+        self._next_generation += 1
+        self._sessions[host_id] = _AgentSession(websocket, asyncio.Lock(), handle)
+        return handle
 
-    def disconnect(self, host_id: str) -> None:
-        self._sessions.pop(host_id, None)
+    def disconnect(self, host_id: str, handle: SessionHandle) -> bool:
+        session = self._sessions.get(host_id)
+        if session is None or session.handle != handle:
+            return False
+        del self._sessions[host_id]
+        return True
 
     def is_connected(self, host_id: str) -> bool:
         return host_id in self._sessions
