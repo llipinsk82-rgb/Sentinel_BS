@@ -221,11 +221,11 @@ Install exact M5A release on CT103. Verify `/healthz`, four agents, private MCP 
 
 Create HTTP-only ACME vhost, obtain/verify certificate, install HTTPS vhost with Cloudflare-only source allowlist but upstream closed until Access app exists. `nginx -t` before every reload.
 
-- [ ] **Step 4: Create/read back dedicated Cloudflare Access app**
+- [x] **Step 4: Create/read back dedicated Cloudflare Access app**
 
 Self-hosted app `Sentinel_BS Panel`, hostname `hub.blackserv.eu`, owner-only policy using the verified owner identity. Standard browser Access only; Managed OAuth is not required. Read back App ID, AUD, policy and proxied DNS; never store credentials in Git/HANDOFF.
 
-- [ ] **Step 5: Configure real panel AUD and open only panel routes**
+- [x] **Step 5: Configure real panel AUD and open only panel routes**
 
 Update CT103 `hub.env` using installer/config contract, restart Hub, verify private MCP remains healthy, then enable Nginx `/panel*`. Direct-origin access from non-Cloudflare source must be 403.
 
@@ -233,7 +233,7 @@ Update CT103 `hub.env` using installer/config contract, restart Hub, verify priv
 
 Verify Access login then Dashboard, one Host detail, Jobs, Audit, HTMX refresh and mobile-width rendering. Verify no mutation controls/endpoints exist.
 
-- [ ] **Step 7: Negative/regression live gate**
+- [x] **Step 7: Negative/regression live gate**
 
 Missing/invalid panel assertion 403; `/mcp`, `/api`, `/healthz`, `/agent/ws`, `/api/enroll` are not exposed by `hub.blackserv.eu`; `mcp.blackserv.eu` public OAuth still exposes exactly 10 tools; four agents online; SentinelX/Bridge healthy; existing os2 vhosts remain <500 where expected.
 
