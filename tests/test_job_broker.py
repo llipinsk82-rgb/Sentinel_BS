@@ -220,3 +220,59 @@ async def test_send_failure_is_terminal_and_not_replayable(tmp_path) -> None:
     assert jobs[0].status is JobStatus.FAILED
     assert jobs[0].error_code == "dispatch_failed"
     assert broker.audit.recent(host_id=identity.host_id)[0].result == "failed"
+
+
+def test_broker_startup_resolves_nonfinal_jobs_once(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+
+    first = broker.store.create(
+        host_id=identity.host_id,
+        operation="exec",
+        args_summary={"command": "echo", "argc": 1, "sha256": "a"},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="corr-a",
+    )
+    second = broker.store.create(
+        host_id=identity.host_id,
+        operation="exec",
+        args_summary={"command": "printf", "argc": 1, "sha256": "b"},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="corr-b",
+    )
+    broker.store.transition(second.job_id, JobStatus.DISPATCHED)
+    third = broker.store.create(
+        host_id=identity.host_id,
+        operation="exec",
+        args_summary={"command": "true", "argc": 1, "sha256": "c"},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="corr-c",
+    )
+    broker.store.transition(third.job_id, JobStatus.DISPATCHED)
+    broker.store.transition(third.job_id, JobStatus.RUNNING)
+
+    fresh = JobBroker(storage, sessions)
+    expected = {first.job_id, second.job_id, third.job_id}
+    for job_id in expected:
+        job = fresh.get(job_id)
+        assert job is not None
+        assert job.status is JobStatus.FAILED
+        assert job.error_code == "hub_restart_outcome_unknown"
+
+    events = [
+        event
+        for event in fresh.audit.recent(host_id=identity.host_id, limit=20)
+        if event.job_id in expected
+    ]
+    assert {event.job_id for event in events} == expected
+    assert all(event.result == "failed" for event in events)
+
+    fresh_again = JobBroker(storage, sessions)
+    events_again = [
+        event
+        for event in fresh_again.audit.recent(host_id=identity.host_id, limit=20)
+        if event.job_id in expected
+    ]
+    assert len(events_again) == 3

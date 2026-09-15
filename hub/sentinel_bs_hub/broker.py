@@ -45,6 +45,67 @@ class JobBroker:
         self.store.initialize()
         self.audit = AuditLog(storage)
         self.audit.initialize()
+        self._recover_nonfinal_after_restart()
+
+    def _recover_nonfinal_after_restart(self) -> int:
+        now = datetime.now(UTC).isoformat()
+        nonfinal = (
+            JobStatus.QUEUED.value,
+            JobStatus.DISPATCHED.value,
+            JobStatus.RUNNING.value,
+        )
+        recovered = 0
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT job_id, host_id, operation, args_summary_json, actor,
+                       correlation_id
+                FROM jobs
+                WHERE status IN (?, ?, ?)
+                ORDER BY created_at, job_id
+                """,
+                nonfinal,
+            ).fetchall()
+            for row in rows:
+                updated = connection.execute(
+                    """
+                    UPDATE jobs
+                    SET status = ?, updated_at = ?, duration_ms = COALESCE(duration_ms, 0),
+                        error_code = ?
+                    WHERE job_id = ? AND status IN (?, ?, ?)
+                    """,
+                    (
+                        JobStatus.FAILED.value,
+                        now,
+                        "hub_restart_outcome_unknown",
+                        row["job_id"],
+                        *nonfinal,
+                    ),
+                )
+                if updated.rowcount != 1:
+                    continue
+                connection.execute(
+                    """
+                    INSERT INTO audit_events (
+                        timestamp, actor, host_id, operation, args_summary_json,
+                        job_id, result, duration_ms, correlation_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        now,
+                        row["actor"],
+                        row["host_id"],
+                        row["operation"],
+                        row["args_summary_json"],
+                        row["job_id"],
+                        JobStatus.FAILED.value,
+                        0,
+                        row["correlation_id"],
+                    ),
+                )
+                recovered += 1
+        return recovered
 
     async def submit(
         self,

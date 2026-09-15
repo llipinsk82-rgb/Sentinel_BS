@@ -76,3 +76,18 @@ def test_heartbeat_updates_last_seen_and_hosts_api_hides_credentials(tmp_path) -
     assert "credential" not in hosts[0]
     assert "credential_hash" not in hosts[0]
     assert after is not None and before is not None and after >= before
+
+
+def test_new_registry_clears_transient_host_states(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    enrollment = EnrollmentService(storage)
+    first = enrollment.enroll(enrollment.create_token(), "os1", "0.1.0")
+    second = enrollment.enroll(enrollment.create_token(), "os2", "0.1.0")
+    storage.set_host_status(first.host_id, HostStatus.ONLINE)
+    storage.set_host_status(second.host_id, HostStatus.RECONNECTING)
+
+    HostRegistry(storage)
+
+    assert storage.get_host(first.host_id).status is HostStatus.OFFLINE
+    assert storage.get_host(second.host_id).status is HostStatus.OFFLINE
