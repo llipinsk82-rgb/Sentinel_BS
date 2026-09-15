@@ -2,8 +2,24 @@ from pathlib import Path
 
 import pytest
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from sentinel_bs_agent.identity import AgentIdentityFile, load_identity
-from sentinel_bs_agent.main import enroll_identity, resolve_run_identity
+from sentinel_bs_agent.main import (
+    enroll_identity,
+    migrate_root_trust,
+    parse_args,
+    resolve_run_identity,
+)
+from sentinel_bs_agent.policy_trust import load_root_trust
+from sentinel_bs_agent.runtime import (
+    TrustedEnrollmentResult,
+    TrustMigrationResult,
+    enroll_root_trusted_once,
+    migrate_root_trust_once,
+)
+from sentinel_bs_shared.policy_crypto import key_id_for_public_key
 
 
 @pytest.mark.asyncio
@@ -58,3 +74,211 @@ def test_run_requires_preexisting_identity(tmp_path) -> None:
     existing = tmp_path / "identity.json"
     existing.write_text('{"host_id":"host-1","credential":"value-1"}', encoding="utf-8")
     assert resolve_run_identity(existing) == AgentIdentityFile("host-1", "value-1")
+
+
+@pytest.mark.asyncio
+async def test_root_trusted_enrollment_generates_key_before_enroll_and_finalizes_trust(
+    tmp_path, monkeypatch
+) -> None:
+    identity_path = tmp_path / "identity.json"
+    trust_dir = tmp_path / "trust"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    authority_key_id = key_id_for_public_key(authority.public_key())
+    observed = {}
+
+    async def fake_trusted_enroll(
+        hub_url,
+        supplied_value,
+        hostname,
+        agent_version,
+        *,
+        attestation_public_key,
+        attestation_key_id,
+    ):
+        observed["hub"] = hub_url
+        observed["token"] = supplied_value
+        observed["hostname"] = hostname
+        observed["attestation_public_key"] = attestation_public_key
+        observed["attestation_key_id"] = attestation_key_id
+        assert (trust_dir / "attestation.key").is_file()
+        return TrustedEnrollmentResult(
+            identity=AgentIdentityFile(
+                "00000000-0000-0000-0000-0000000000aa",
+                "issued-value",
+            ),
+            authority_public_key=authority_public,
+            authority_key_id=authority_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    identity = await enroll_identity(
+        identity_path=identity_path,
+        hub_http_url="https://hub.example",
+        token="one-time-value",
+        hostname="os1.blackserv.eu",
+        policy_trust_dir=trust_dir,
+        trusted_enroll_func=fake_trusted_enroll,
+    )
+
+    assert identity.host_id == "00000000-0000-0000-0000-0000000000aa"
+    assert load_identity(identity_path) == identity
+    trust = load_root_trust(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    assert trust.host_id == identity.host_id
+    assert trust.authority_key_id == authority_key_id
+    assert trust.attestation_key_id == observed["attestation_key_id"]
+    assert observed["token"] == "one-time-value"
+
+
+@pytest.mark.asyncio
+async def test_root_trusted_enrollment_refuses_non_root(tmp_path, monkeypatch) -> None:
+    trust_dir = tmp_path / "trust"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 1000)
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("trusted enrollment ran as non-root")
+
+    with pytest.raises(RuntimeError, match="root"):
+        await enroll_identity(
+            identity_path=tmp_path / "identity.json",
+            hub_http_url="https://hub.example",
+            token="one-time-value",
+            hostname="os1.blackserv.eu",
+            policy_trust_dir=trust_dir,
+            trusted_enroll_func=must_not_run,
+        )
+
+
+@pytest.mark.asyncio
+async def test_root_trust_migration_uses_host_scoped_token_and_finalizes_trust(
+    tmp_path, monkeypatch
+) -> None:
+    trust_dir = tmp_path / "trust-migrate"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    authority_key_id = key_id_for_public_key(authority.public_key())
+    observed = {}
+
+    async def fake_migrate(
+        hub_url,
+        supplied_value,
+        host_id,
+        *,
+        attestation_public_key,
+        attestation_key_id,
+    ):
+        observed["hub"] = hub_url
+        observed["token"] = supplied_value
+        observed["host_id"] = host_id
+        observed["attestation_key_id"] = attestation_key_id
+        assert len(attestation_public_key) == 32
+        assert (trust_dir / "attestation.key").is_file()
+        return TrustMigrationResult(
+            authority_public_key=authority_public,
+            authority_key_id=authority_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    await migrate_root_trust(
+        hub_http_url="https://hub.example",
+        token="migration-token",
+        host_id="00000000-0000-0000-0000-0000000000aa",
+        policy_trust_dir=trust_dir,
+        migrate_func=fake_migrate,
+    )
+
+    trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    assert trust.host_id == observed["host_id"]
+    assert trust.authority_key_id == authority_key_id
+    assert trust.attestation_key_id == observed["attestation_key_id"]
+    assert observed["token"] == "migration-token"
+
+
+def test_trust_migration_has_explicit_root_admin_cli() -> None:
+    args = parse_args(
+        [
+            "trust-migrate",
+            "--hub-http-url",
+            "https://hub.example",
+            "--host-id",
+            "00000000-0000-0000-0000-0000000000aa",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+        ]
+    )
+    assert args.command == "trust-migrate"
+    assert args.hub_http_url == "https://hub.example"
+    assert args.host_id == "00000000-0000-0000-0000-0000000000aa"
+    assert args.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert args.token_stdin is True
+
+
+@pytest.mark.asyncio
+async def test_root_trust_bootstrap_and_migration_require_https(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("root trust network call used insecure transport")
+
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        await enroll_identity(
+            identity_path=tmp_path / "identity.json",
+            hub_http_url="http://hub.example",
+            token="one-time-value",
+            hostname="os1.blackserv.eu",
+            policy_trust_dir=tmp_path / "bootstrap",
+            trusted_enroll_func=must_not_run,
+        )
+
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        await migrate_root_trust(
+            hub_http_url="http://hub.example",
+            token="migration-token",
+            host_id="00000000-0000-0000-0000-0000000000aa",
+            policy_trust_dir=tmp_path / "migration",
+            migrate_func=must_not_run,
+        )
+
+
+@pytest.mark.asyncio
+async def test_root_trust_http_clients_reject_plain_http_before_network() -> None:
+    attestation = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    public = attestation.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    key_id = key_id_for_public_key(attestation.public_key())
+
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        await enroll_root_trusted_once(
+            "http://127.0.0.1:1",
+            "token",
+            "os1.blackserv.eu",
+            attestation_public_key=public,
+            attestation_key_id=key_id,
+        )
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        await migrate_root_trust_once(
+            "http://127.0.0.1:1",
+            "token",
+            "00000000-0000-0000-0000-0000000000aa",
+            attestation_public_key=public,
+            attestation_key_id=key_id,
+        )

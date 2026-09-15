@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import hmac
 import tempfile
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ValidationError
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
@@ -30,15 +32,69 @@ from .sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionHand
 from .storage import SQLiteStorage
 
 
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode_32(value: str) -> bytes:
+    if not value or "=" in value:
+        raise ValueError("invalid public key encoding")
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid public key encoding") from exc
+    if len(raw) != 32 or _b64u_encode(raw) != value:
+        raise ValueError("invalid public key encoding")
+    return raw
+
+
 class EnrollmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     token: str
     hostname: str
     agent_version: str
+    attestation_public_key_b64u: str | None = None
+    attestation_key_id: str | None = None
+
+    @model_validator(mode="after")
+    def complete_attestation_binding(self) -> "EnrollmentRequest":
+        if (self.attestation_public_key_b64u is None) != (self.attestation_key_id is None):
+            raise ValueError("attestation binding must be complete")
+        if self.attestation_public_key_b64u is not None:
+            _b64u_decode_32(self.attestation_public_key_b64u)
+        return self
 
 
 class EnrollmentResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     host_id: str
     credential: str
+    authority_public_key_b64u: str | None = None
+    authority_key_id: str | None = None
+
+
+class TrustMigrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    host_id: str
+    attestation_public_key_b64u: str
+    attestation_key_id: str
+
+    @model_validator(mode="after")
+    def validate_public_key(self) -> "TrustMigrationRequest":
+        _b64u_decode_32(self.attestation_public_key_b64u)
+        return self
+
+
+class TrustMigrationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    authority_public_key_b64u: str
+    authority_key_id: str
 
 
 def create_app(
@@ -50,6 +106,7 @@ def create_app(
     access_verifier: CloudflareAccessVerifier | None = None,
     panel_auth_settings: PanelAuthSettings | None = None,
     panel_access_verifier: CloudflareAccessVerifier | None = None,
+    policy_authority_public_key: bytes | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -57,7 +114,10 @@ def create_app(
         storage = SQLiteStorage(Path(temp_dir.name) / "hub.db")
     storage.initialize()
 
-    enrollment = EnrollmentService(storage)
+    enrollment = EnrollmentService(
+        storage,
+        authority_public_key=policy_authority_public_key,
+    )
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
@@ -126,12 +186,55 @@ def create_app(
     @app.post("/api/enroll", response_model=EnrollmentResponse, status_code=201)
     async def enroll(request: EnrollmentRequest) -> EnrollmentResponse:
         try:
+            attestation_public_key = (
+                _b64u_decode_32(request.attestation_public_key_b64u)
+                if request.attestation_public_key_b64u is not None
+                else None
+            )
             result = app.state.enrollment.enroll(
-                request.token, request.hostname, request.agent_version
+                request.token,
+                request.hostname,
+                request.agent_version,
+                attestation_public_key=attestation_public_key,
+                attestation_key_id=request.attestation_key_id,
             )
         except EnrollmentError as exc:
             raise HTTPException(status_code=401, detail="invalid enrollment token") from exc
-        return EnrollmentResponse(host_id=result.host_id, credential=result.credential)
+        return EnrollmentResponse(
+            host_id=result.host_id,
+            credential=result.credential,
+            authority_public_key_b64u=(
+                _b64u_encode(result.authority_public_key)
+                if result.authority_public_key is not None
+                else None
+            ),
+            authority_key_id=result.authority_key_id,
+        )
+
+    @app.post("/api/trust/migrate", response_model=TrustMigrationResponse)
+    async def migrate_trust(request: TrustMigrationRequest) -> TrustMigrationResponse:
+        try:
+            app.state.enrollment.bind_existing_host_trust(
+                request.token,
+                request.host_id,
+                attestation_public_key=_b64u_decode_32(
+                    request.attestation_public_key_b64u
+                ),
+                attestation_key_id=request.attestation_key_id,
+            )
+        except EnrollmentError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid trust migration token",
+            ) from exc
+        authority_public_key = app.state.enrollment.authority_public_key
+        authority_key_id = app.state.enrollment.authority_key_id
+        if authority_public_key is None or authority_key_id is None:
+            raise HTTPException(status_code=503, detail="policy authority unavailable")
+        return TrustMigrationResponse(
+            authority_public_key_b64u=_b64u_encode(authority_public_key),
+            authority_key_id=authority_key_id,
+        )
 
     @app.websocket("/agent/ws")
     async def agent_ws(websocket: WebSocket) -> None:

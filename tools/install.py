@@ -25,6 +25,7 @@ class InstallError(RuntimeError):
 
 VenvBuilder = Callable[[Path], None]
 EnrollmentRunner = Callable[[Path, Path, str, str], None]
+TrustedEnrollmentRunner = Callable[[Path, Path, str, str, Path], None]
 
 DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
 DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
@@ -128,6 +129,34 @@ def _default_enrollment_runner(release_dir: Path, identity_path: Path, hub_http_
     )
 
 
+def _default_trusted_enrollment_runner(
+    release_dir: Path,
+    identity_path: Path,
+    hub_http_url: str,
+    value: str,
+    trust_dir: Path,
+) -> None:
+    agent = release_dir / "venv/bin/sentinel-bs-agent"
+    if not agent.is_file():
+        raise InstallError("agent CLI missing from installed release")
+    subprocess.run(
+        [
+            str(agent),
+            "enroll",
+            "--identity-path",
+            str(identity_path),
+            "--hub-http-url",
+            hub_http_url,
+            "--policy-trust-dir",
+            str(trust_dir),
+            "--token-stdin",
+        ],
+        input=value + "\n",
+        text=True,
+        check=True,
+    )
+
+
 def _atomic_current(link: Path, release_dir: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     temp = link.parent / f".{link.name}.new-{os.getpid()}"
@@ -180,7 +209,9 @@ def _prepare_persistent_layout(
     panel_cf_access_aud: str,
     enrollment_value: str | None,
     defer_enrollment: bool,
+    policy_trust_bootstrap: bool,
     enrollment_runner: EnrollmentRunner,
+    trusted_enrollment_runner: TrustedEnrollmentRunner,
 ) -> None:
     etc_dir = _under(root, "/etc/sentinel-bs")
     state_dir = _under(root, "/var/lib/sentinel-bs")
@@ -249,12 +280,27 @@ def _prepare_persistent_layout(
             raise InstallError("agent install requires ws/wss hub_ws_url")
 
         identity = etc_dir / "identity.json"
+        if policy_trust_bootstrap and (defer_enrollment or identity.exists()):
+            raise InstallError("policy trust bootstrap requires new immediate enrollment")
+        if policy_trust_bootstrap and (
+            not hub_http_url or not hub_http_url.startswith("https://")
+        ):
+            raise InstallError("policy trust bootstrap requires verified HTTPS")
         if not identity.exists() and not defer_enrollment:
             if not hub_http_url or not hub_http_url.startswith(("http://", "https://")):
                 raise InstallError("first agent install requires http/https hub_http_url")
             if not enrollment_value or not enrollment_value.strip():
                 raise InstallError("first agent install requires enrollment input")
-            enrollment_runner(release_dir, identity, hub_http_url, enrollment_value)
+            if policy_trust_bootstrap:
+                trusted_enrollment_runner(
+                    release_dir,
+                    identity,
+                    hub_http_url,
+                    enrollment_value,
+                    etc_dir,
+                )
+            else:
+                enrollment_runner(release_dir, identity, hub_http_url, enrollment_value)
         if identity.exists():
             if not identity.is_file():
                 raise InstallError("agent identity path is not a file")
@@ -314,9 +360,11 @@ def install_release(
     panel_cf_access_aud: str = "",
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
+    policy_trust_bootstrap: bool = False,
     no_systemctl: bool = False,
     venv_builder: VenvBuilder = _default_venv_builder,
     enrollment_runner: EnrollmentRunner = _default_enrollment_runner,
+    trusted_enrollment_runner: TrustedEnrollmentRunner = _default_trusted_enrollment_runner,
 ) -> Path:
     if role not in {"hub", "agent"}:
         raise InstallError("role must be hub or agent")
@@ -374,7 +422,9 @@ def install_release(
             panel_cf_access_aud=panel_cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
+            policy_trust_bootstrap=policy_trust_bootstrap,
             enrollment_runner=enrollment_runner,
+            trusted_enrollment_runner=trusted_enrollment_runner,
         )
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
         if _live_root(root) and not no_systemctl:
@@ -444,6 +494,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--panel-cf-access-aud", default="")
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
+    install.add_argument("--policy-trust-bootstrap", action="store_true")
 
     rollback = subparsers.add_parser("rollback")
     rollback.add_argument("--role", choices=["hub", "agent"], required=True)
@@ -481,6 +532,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             panel_cf_access_aud=args.panel_cf_access_aud,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
+            policy_trust_bootstrap=args.policy_trust_bootstrap,
             no_systemctl=args.no_systemctl,
         )
     else:

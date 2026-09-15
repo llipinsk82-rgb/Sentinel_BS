@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
 from .models import HostRecord, HostStatus
 from .storage import SQLiteStorage
 
@@ -18,6 +22,8 @@ class EnrollmentError(Exception):
 class EnrollmentResult:
     host_id: str
     credential: str
+    authority_public_key: bytes | None = None
+    authority_key_id: str | None = None
 
 
 def secret_hash(value: str) -> str:
@@ -25,8 +31,31 @@ def secret_hash(value: str) -> str:
 
 
 class EnrollmentService:
-    def __init__(self, storage: SQLiteStorage) -> None:
+    def __init__(
+        self,
+        storage: SQLiteStorage,
+        *,
+        authority_public_key: bytes | None = None,
+    ) -> None:
         self.storage = storage
+        self._authority_public_key = authority_public_key
+        self._authority_key_id: str | None = None
+        if authority_public_key is not None:
+            if len(authority_public_key) != 32:
+                raise ValueError("authority public key must be 32 bytes")
+            try:
+                public_key = Ed25519PublicKey.from_public_bytes(authority_public_key)
+            except ValueError as exc:
+                raise ValueError("invalid authority public key") from exc
+            self._authority_key_id = key_id_for_public_key(public_key)
+
+    @property
+    def authority_public_key(self) -> bytes | None:
+        return self._authority_public_key
+
+    @property
+    def authority_key_id(self) -> str | None:
+        return self._authority_key_id
 
     def create_token(self, ttl_seconds: int = 600) -> str:
         token = secrets.token_urlsafe(32)
@@ -34,24 +63,118 @@ class EnrollmentService:
         self.storage.create_enrollment_token(secret_hash(token), expires_at)
         return token
 
-    def enroll(self, token: str, hostname: str, agent_version: str) -> EnrollmentResult:
-        if not self.storage.consume_enrollment_token(secret_hash(token), datetime.now(UTC)):
-            raise EnrollmentError("invalid enrollment token")
+    def _validate_attestation_binding(
+        self,
+        attestation_public_key: bytes | None,
+        attestation_key_id: str | None,
+    ) -> tuple[bytes, str, str] | None:
+        if attestation_public_key is None and attestation_key_id is None:
+            return None
+        if attestation_public_key is None or attestation_key_id is None:
+            raise EnrollmentError("incomplete attestation binding")
+        if self._authority_public_key is None or self._authority_key_id is None:
+            raise EnrollmentError("policy authority unavailable")
+        if len(attestation_public_key) != 32:
+            raise EnrollmentError("invalid attestation public key")
+        try:
+            public_key = Ed25519PublicKey.from_public_bytes(attestation_public_key)
+        except ValueError as exc:
+            raise EnrollmentError("invalid attestation public key") from exc
+        derived_key_id = key_id_for_public_key(public_key)
+        if not secrets.compare_digest(derived_key_id, attestation_key_id):
+            raise EnrollmentError("attestation key id mismatch")
+        return attestation_public_key, derived_key_id, self._authority_key_id
 
+    def enroll(
+        self,
+        token: str,
+        hostname: str,
+        agent_version: str,
+        *,
+        attestation_public_key: bytes | None = None,
+        attestation_key_id: str | None = None,
+    ) -> EnrollmentResult:
+        binding = self._validate_attestation_binding(
+            attestation_public_key,
+            attestation_key_id,
+        )
         host_id = str(uuid4())
         credential = secrets.token_urlsafe(32)
-        self.storage.create_host(
-            HostRecord(
-                host_id=host_id,
-                hostname=hostname,
-                label=None,
-                agent_version=agent_version,
-                credential_hash=secret_hash(credential),
-                status=HostStatus.OFFLINE,
-                last_seen_at=None,
-                capabilities=[],
-                capabilities_hash="",
-                config_revision=1,
-            )
+        host = HostRecord(
+            host_id=host_id,
+            hostname=hostname,
+            label=None,
+            agent_version=agent_version,
+            credential_hash=secret_hash(credential),
+            status=HostStatus.OFFLINE,
+            last_seen_at=None,
+            capabilities=[],
+            capabilities_hash="",
+            config_revision=1,
         )
-        return EnrollmentResult(host_id=host_id, credential=credential)
+        accepted = self.storage.consume_enrollment_token_and_create_host(
+            secret_hash(token),
+            datetime.now(UTC),
+            host,
+            attestation_public_key=(binding[0] if binding else None),
+            attestation_key_id=(binding[1] if binding else None),
+            authority_key_id=(binding[2] if binding else None),
+        )
+        if not accepted:
+            raise EnrollmentError("invalid enrollment token")
+        return EnrollmentResult(
+            host_id=host_id,
+            credential=credential,
+            authority_public_key=(self._authority_public_key if binding else None),
+            authority_key_id=(self._authority_key_id if binding else None),
+        )
+
+    def create_trust_migration_token(
+        self,
+        host_id: str,
+        *,
+        ttl_seconds: int = 600,
+    ) -> str:
+        if self._authority_public_key is None or self._authority_key_id is None:
+            raise EnrollmentError("policy authority unavailable")
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, int)
+            or not 1 <= ttl_seconds <= 600
+        ):
+            raise EnrollmentError("trust migration ttl must be 1..600 seconds")
+        if self.storage.get_host(host_id) is None:
+            raise EnrollmentError("unknown host")
+        token = secrets.token_urlsafe(32)
+        expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+        self.storage.create_trust_migration_token(
+            secret_hash(token),
+            host_id,
+            expires_at,
+        )
+        return token
+
+    def bind_existing_host_trust(
+        self,
+        migration_token: str,
+        host_id: str,
+        *,
+        attestation_public_key: bytes,
+        attestation_key_id: str,
+    ) -> None:
+        binding = self._validate_attestation_binding(
+            attestation_public_key,
+            attestation_key_id,
+        )
+        if binding is None:
+            raise EnrollmentError("attestation binding required")
+        accepted = self.storage.consume_trust_migration_token_and_bind(
+            secret_hash(migration_token),
+            host_id,
+            datetime.now(UTC),
+            attestation_public_key=binding[0],
+            attestation_key_id=binding[1],
+            authority_key_id=binding[2],
+        )
+        if not accepted:
+            raise EnrollmentError("invalid trust migration token")

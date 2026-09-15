@@ -9,8 +9,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
+from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, attest_policy_state
 
 DEFAULT_SOCKET_PATH = Path("/run/sentinel-bs/privileged.sock")
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
@@ -55,9 +59,67 @@ def _failure(error_code: str, *, stderr: str = "", started: float | None = None)
     )
 
 
+class PolicyControlError(RuntimeError):
+    def __init__(self, error_code: str) -> None:
+        super().__init__(error_code)
+        self.error_code = error_code
+
+
 class UnixPrivilegedClient:
     def __init__(self, socket_path: str | Path = DEFAULT_SOCKET_PATH) -> None:
         self.socket_path = Path(socket_path)
+
+    async def attest_policy_state(
+        self,
+        challenge: PolicyStateChallengePayloadV1,
+        *,
+        expected_host_id: str,
+    ) -> SignatureEnvelopeV1:
+        encoded = (
+            json.dumps(
+                {
+                    "kind": "policy_state_challenge",
+                    "host_id": expected_host_id,
+                    "payload": challenge.model_dump(mode="json"),
+                },
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+            + b"\n"
+        )
+        if len(encoded) > MAX_REQUEST_BYTES:
+            raise PolicyControlError("request_too_large")
+        try:
+            reader, writer = await asyncio.open_unix_connection(
+                str(self.socket_path), limit=MAX_RESPONSE_BYTES + 1024
+            )
+        except OSError as exc:
+            raise PolicyControlError("privileged_helper_unavailable") from exc
+        try:
+            writer.write(encoded)
+            await writer.drain()
+            response = await asyncio.wait_for(reader.readline(), timeout=10)
+            if not response or len(response) > MAX_RESPONSE_BYTES:
+                raise PolicyControlError("invalid_helper_response")
+            payload = json.loads(response)
+            if not isinstance(payload, dict):
+                raise PolicyControlError("invalid_helper_response")
+            if payload.get("ok") is not True:
+                error_code = payload.get("error_code")
+                raise PolicyControlError(
+                    str(error_code) if isinstance(error_code, str) else "policy_attestation_failed"
+                )
+            return SignatureEnvelopeV1.model_validate(payload.get("attestation"))
+        except (TimeoutError, json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+            if isinstance(exc, PolicyControlError):
+                raise
+            raise PolicyControlError("invalid_helper_response") from exc
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
@@ -130,25 +192,80 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
     return await executor.execute(request)
 
 
+def _execute_policy_state_request(
+    payload: dict[str, Any],
+    *,
+    config_path: Path,
+    trust_dir: Path,
+    expected_uid: int,
+    expected_gid: int,
+) -> dict[str, Any]:
+    try:
+        if set(payload) != {"kind", "host_id", "payload"}:
+            raise ValueError("invalid policy control request")
+        if payload.get("kind") != "policy_state_challenge":
+            raise ValueError("unsupported policy control request")
+        host_id = payload.get("host_id")
+        if not isinstance(host_id, str):
+            raise ValueError("invalid host id")
+        challenge = PolicyStateChallengePayloadV1.model_validate(payload.get("payload"))
+        envelope = attest_policy_state(
+            challenge,
+            expected_host_id=host_id,
+            config_path=config_path,
+            trust_dir=trust_dir,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+        )
+        return {"ok": True, "attestation": envelope.model_dump(mode="json")}
+    except (PolicyTrustError, ValueError, TypeError):
+        return {"ok": False, "error_code": "policy_attestation_failed"}
+
+
 async def serve_privileged_socket(
     *,
     socket_path: str | Path,
     config_path: str | Path,
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
     inherited_socket: socket.socket | None = None,
 ) -> asyncio.AbstractServer:
     config = Path(config_path)
+    trust = Path(trust_dir)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             raw = await reader.readline()
             if len(raw) > MAX_REQUEST_BYTES:
-                result = _failure("request_too_large")
+                response_payload: dict[str, Any] = _result_payload(
+                    _failure("request_too_large")
+                )
             elif not raw.endswith(b"\n"):
-                result = _failure("invalid_request")
+                response_payload = _result_payload(_failure("invalid_request"))
             else:
-                result = await _execute_root_request(raw[:-1], config)
+                body = raw[:-1]
+                try:
+                    decoded = json.loads(body)
+                except json.JSONDecodeError:
+                    decoded = None
+                if (
+                    isinstance(decoded, dict)
+                    and set(decoded) == {"kind", "host_id", "payload"}
+                    and decoded.get("kind") == "policy_state_challenge"
+                ):
+                    response_payload = _execute_policy_state_request(
+                        decoded,
+                        config_path=config,
+                        trust_dir=trust,
+                        expected_uid=expected_uid,
+                        expected_gid=expected_gid,
+                    )
+                else:
+                    result = await _execute_root_request(body, config)
+                    response_payload = _result_payload(result)
             encoded = json.dumps(
-                _result_payload(result), separators=(",", ":"), ensure_ascii=False
+                response_payload, separators=(",", ":"), ensure_ascii=False
             ).encode("utf-8") + b"\n"
             if len(encoded) > MAX_RESPONSE_BYTES:
                 encoded = json.dumps(

@@ -1,0 +1,485 @@
+from __future__ import annotations
+
+import fcntl
+import os
+import stat
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+import yaml
+from pydantic import ValidationError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
+from sentinel_bs_shared.policy_crypto import (
+    PolicyStateAttestationSignedV1,
+    SignatureEnvelopeV1,
+    key_id_for_public_key,
+    sign_model,
+)
+from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+
+
+DEFAULT_TRUST_DIR = Path("/etc/sentinel-bs")
+_LOCK_NAME = ".policy-control.lock"
+
+
+class PolicyTrustError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class RootTrustMaterial:
+    host_id: str
+    authority_public_key: Ed25519PublicKey
+    authority_key_id: str
+    attestation_private_key: Ed25519PrivateKey
+    attestation_key_id: str
+
+
+def _trusted_dir_fd(path: Path, *, expected_uid: int) -> int:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise PolicyTrustError("trusted directory unavailable") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise PolicyTrustError("trusted directory type invalid")
+    if info.st_uid != expected_uid:
+        raise PolicyTrustError("trusted directory owner invalid")
+    if stat.S_IMODE(info.st_mode) & 0o022:
+        raise PolicyTrustError("trusted directory is writable by group or other")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        return os.open(path, flags)
+    except OSError as exc:
+        raise PolicyTrustError("trusted directory unavailable") from exc
+
+
+def _read_exact_file(
+    dir_fd: int,
+    name: str,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    mode: int,
+    exact_size: int | None = None,
+) -> bytes:
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file unavailable: {name}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise PolicyTrustError(f"trust file type invalid: {name}")
+    if info.st_uid != expected_uid or info.st_gid != expected_gid:
+        raise PolicyTrustError(f"trust file owner invalid: {name}")
+    if stat.S_IMODE(info.st_mode) != mode:
+        raise PolicyTrustError(f"trust file mode invalid: {name}")
+    if exact_size is not None and info.st_size != exact_size:
+        raise PolicyTrustError(f"trust file size invalid: {name}")
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file unavailable: {name}") from exc
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise PolicyTrustError(f"trust file type invalid: {name}")
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise PolicyTrustError(f"trust file changed while opening: {name}")
+        data = b""
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > 8192:
+                raise PolicyTrustError(f"trust file too large: {name}")
+    finally:
+        os.close(fd)
+    if exact_size is not None and len(data) != exact_size:
+        raise PolicyTrustError(f"trust file size invalid: {name}")
+    return data
+
+
+def _read_managed_config(
+    config_path: str | Path,
+    *,
+    expected_uid: int,
+) -> AgentConfigV1:
+    path = Path(config_path)
+    dir_fd = _trusted_dir_fd(path.parent, expected_uid=expected_uid)
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise PolicyTrustError("config file unavailable") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise PolicyTrustError("config file type invalid")
+        if info.st_uid != expected_uid:
+            raise PolicyTrustError("config file owner invalid")
+        if stat.S_IMODE(info.st_mode) & 0o022:
+            raise PolicyTrustError("config file is writable by group or other")
+        if info.st_size > 1024 * 1024:
+            raise PolicyTrustError("config file too large")
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path.name, flags, dir_fd=dir_fd)
+        except OSError as exc:
+            raise PolicyTrustError("config file unavailable") from exc
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                raise PolicyTrustError("config file type invalid")
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                raise PolicyTrustError("config file changed while opening")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 1024 * 1024:
+                    raise PolicyTrustError("config file too large")
+                chunks.append(chunk)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+    try:
+        raw = yaml.safe_load(b"".join(chunks).decode("utf-8"))
+        return AgentConfigV1.model_validate({} if raw is None else raw)
+    except (UnicodeDecodeError, yaml.YAMLError, ValidationError, ValueError, TypeError) as exc:
+        raise PolicyTrustError("config is not policy-manager compatible") from exc
+
+
+def _write_new_or_match_file(
+    dir_fd: int,
+    name: str,
+    content: bytes,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    mode: int,
+) -> None:
+    try:
+        existing = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        existing = None
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file unavailable: {name}") from exc
+
+    if existing is not None:
+        current = _read_exact_file(
+            dir_fd,
+            name,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=mode,
+            exact_size=len(content),
+        )
+        if current != content:
+            raise PolicyTrustError(f"immutable trust file mismatch: {name}")
+        return
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(name, flags, mode, dir_fd=dir_fd)
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file create failed: {name}") from exc
+    try:
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, expected_uid, expected_gid)
+        view = memoryview(content)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.fsync(dir_fd)
+
+
+def _prepare_host_attestation_key_unlocked(
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> tuple[bytes, str]:
+    root = Path(trust_dir)
+    dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+    try:
+        try:
+            seed = _read_exact_file(
+                dir_fd,
+                "attestation.key",
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+        except PolicyTrustError as exc:
+            try:
+                os.stat("attestation.key", dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                private_key = Ed25519PrivateKey.generate()
+                seed = private_key.private_bytes(
+                    encoding=serialization.Encoding.Raw,
+                    format=serialization.PrivateFormat.Raw,
+                    encryption_algorithm=serialization.NoEncryption(),
+                )
+                _write_new_or_match_file(
+                    dir_fd,
+                    "attestation.key",
+                    seed,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                )
+            except OSError:
+                raise exc
+            else:
+                raise exc
+        private_key = Ed25519PrivateKey.from_private_bytes(seed)
+        public_raw = private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        return public_raw, key_id_for_public_key(private_key.public_key())
+    finally:
+        os.close(dir_fd)
+
+
+def _finalize_root_trust_unlocked(
+    trust_dir: str | Path,
+    *,
+    host_id: str,
+    authority_public_key: bytes,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    try:
+        if str(UUID(host_id)) != host_id:
+            raise ValueError
+        if len(authority_public_key) != 32:
+            raise ValueError
+        Ed25519PublicKey.from_public_bytes(authority_public_key)
+    except ValueError as exc:
+        raise PolicyTrustError("invalid trust bootstrap material") from exc
+
+    root = Path(trust_dir)
+    dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+    try:
+        _read_exact_file(
+            dir_fd,
+            "attestation.key",
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o600,
+            exact_size=32,
+        )
+        _write_new_or_match_file(
+            dir_fd,
+            "policy-authority.pub",
+            authority_public_key,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+        )
+        _write_new_or_match_file(
+            dir_fd,
+            "host-id",
+            (host_id + "\n").encode("ascii"),
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+        )
+    finally:
+        os.close(dir_fd)
+
+
+def load_root_trust(
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> RootTrustMaterial:
+    root = Path(trust_dir)
+    dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+    try:
+        authority_raw = _read_exact_file(
+            dir_fd,
+            "policy-authority.pub",
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+            exact_size=32,
+        )
+        attestation_raw = _read_exact_file(
+            dir_fd,
+            "attestation.key",
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o600,
+            exact_size=32,
+        )
+        host_raw = _read_exact_file(
+            dir_fd,
+            "host-id",
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+        )
+    finally:
+        os.close(dir_fd)
+
+    try:
+        host_text = host_raw.decode("ascii")
+        if not host_text.endswith("\n") or host_text.count("\n") != 1:
+            raise ValueError
+        host_id = host_text[:-1]
+        if str(UUID(host_id)) != host_id:
+            raise ValueError
+        authority_public = Ed25519PublicKey.from_public_bytes(authority_raw)
+        attestation_private = Ed25519PrivateKey.from_private_bytes(attestation_raw)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise PolicyTrustError("root trust material invalid") from exc
+
+    return RootTrustMaterial(
+        host_id=host_id,
+        authority_public_key=authority_public,
+        authority_key_id=key_id_for_public_key(authority_public),
+        attestation_private_key=attestation_private,
+        attestation_key_id=key_id_for_public_key(attestation_private.public_key()),
+    )
+
+
+@contextmanager
+def policy_transaction_lock(
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    *,
+    expected_uid: int = 0,
+) -> object:
+    root = Path(trust_dir)
+    dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+    fd = -1
+    try:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(_LOCK_NAME, flags, 0o600, dir_fd=dir_fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid:
+            raise PolicyTrustError("policy lock file invalid")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    except OSError as exc:
+        raise PolicyTrustError("policy lock unavailable") from exc
+    finally:
+        if fd >= 0:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        os.close(dir_fd)
+
+
+def prepare_host_attestation_key(
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> tuple[bytes, str]:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        return _prepare_host_attestation_key_unlocked(
+            trust_dir,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+        )
+
+
+def finalize_root_trust(
+    trust_dir: str | Path,
+    *,
+    host_id: str,
+    authority_public_key: bytes,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        _finalize_root_trust_unlocked(
+            trust_dir,
+            host_id=host_id,
+            authority_public_key=authority_public_key,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+        )
+
+
+def attest_policy_state(
+    challenge: PolicyStateChallengePayloadV1,
+    *,
+    expected_host_id: str,
+    config_path: str | Path,
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    now: int | None = None,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> SignatureEnvelopeV1:
+    current_time = int(time.time()) if now is None else now
+    if isinstance(current_time, bool) or not isinstance(current_time, int):
+        raise PolicyTrustError("invalid current time")
+    if challenge.expires_at <= current_time:
+        raise PolicyTrustError("policy challenge expired")
+    if challenge.expires_at > current_time + 30:
+        raise PolicyTrustError("policy challenge expiry invalid")
+
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        trust = load_root_trust(
+            trust_dir,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+        )
+        if trust.host_id != expected_host_id:
+            raise PolicyTrustError("policy challenge host mismatch")
+
+        managed_config = _read_managed_config(
+            config_path,
+            expected_uid=expected_uid,
+        )
+        policy = PolicyDocumentV1.model_validate(
+            managed_config.model_dump(exclude={"agent"})
+        )
+        signed = PolicyStateAttestationSignedV1(
+            host_id=trust.host_id,
+            challenge_id=challenge.challenge_id,
+            nonce_b64u=challenge.nonce_b64u,
+            attestation_key_id=trust.attestation_key_id,
+            config_digest=sha256_digest(managed_config),
+            policy_digest=sha256_digest(policy),
+            config_document=managed_config,
+            issued_at=current_time,
+        )
+        return sign_model(
+            trust.attestation_private_key,
+            signed,
+            key_id=trust.attestation_key_id,
+        )

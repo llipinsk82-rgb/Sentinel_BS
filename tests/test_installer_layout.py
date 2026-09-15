@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tools.install import InstallError, install_release, rollback_release
-from sentinel_bs_agent.identity import AgentIdentityFile, save_identity
+from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
 from tools.sentinel_bs_release import write_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -465,3 +465,79 @@ def test_agent_upgrade_rejects_unsolicited_replacement_config(tmp_path) -> None:
 
     assert (root / "etc/sentinel-bs/config.yaml").read_bytes() == original.read_bytes()
     assert (root / "opt/sentinel-bs/current").resolve().name == "6" * 40
+
+
+def test_agent_first_install_can_use_explicit_root_policy_trust_bootstrap(tmp_path) -> None:
+    source = _release(tmp_path, "a1" * 20)
+    root = tmp_path / "root"
+    config = tmp_path / "agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    calls: list[tuple[Path, Path, str, str, Path]] = []
+
+    def legacy_runner(*args, **kwargs):
+        raise AssertionError("legacy enrollment runner used during trust bootstrap")
+
+    def trusted_runner(
+        release_dir: Path,
+        identity_path: Path,
+        hub_http_url: str,
+        value: str,
+        trust_dir: Path,
+    ) -> None:
+        calls.append((release_dir, identity_path, hub_http_url, value, trust_dir))
+        save_identity(identity_path, AgentIdentityFile("host-trusted", "credential-trusted"))
+        trust_dir.mkdir(parents=True, exist_ok=True)
+        (trust_dir / "attestation.key").write_bytes(b"a" * 32)
+        (trust_dir / "attestation.key").chmod(0o600)
+        (trust_dir / "policy-authority.pub").write_bytes(b"b" * 32)
+        (trust_dir / "policy-authority.pub").chmod(0o644)
+        (trust_dir / "host-id").write_text("00000000-0000-0000-0000-0000000000aa\n")
+        (trust_dir / "host-id").chmod(0o644)
+
+    install_release(
+        source,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="wss://hub.example/agent/ws",
+        hub_http_url="https://hub.example",
+        enrollment_value="one-time-value",
+        policy_trust_bootstrap=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+        enrollment_runner=legacy_runner,
+        trusted_enrollment_runner=trusted_runner,
+    )
+
+    assert len(calls) == 1
+    _, identity_path, hub_url, value, trust_dir = calls[0]
+    assert identity_path == root / "etc/sentinel-bs/identity.json"
+    assert hub_url == "https://hub.example"
+    assert value == "one-time-value"
+    assert trust_dir == root / "etc/sentinel-bs"
+    assert load_identity(identity_path) == AgentIdentityFile("host-trusted", "credential-trusted")
+
+
+def test_policy_trust_bootstrap_rejects_plain_http_before_runner(tmp_path) -> None:
+    source = _release(tmp_path, "b1" * 20)
+    root = tmp_path / "root"
+    config = tmp_path / "agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("trusted enrollment runner used over plain HTTP")
+
+    with pytest.raises(InstallError, match="HTTPS"):
+        install_release(
+            source,
+            target_root=root,
+            role="agent",
+            config_source=config,
+            hub_ws_url="wss://hub.example/agent/ws",
+            hub_http_url="http://hub.example",
+            enrollment_value="one-time-value",
+            policy_trust_bootstrap=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+            trusted_enrollment_runner=must_not_run,
+        )

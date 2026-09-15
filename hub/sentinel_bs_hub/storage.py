@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .models import HostRecord, HostStatus
+
+
+@dataclass(frozen=True, slots=True)
+class HostTrustBinding:
+    host_id: str
+    attestation_public_key: bytes
+    attestation_key_id: str
+    authority_key_id: str
 
 
 class SQLiteStorage:
@@ -46,7 +55,31 @@ class SQLiteStorage:
                     last_seen_at TEXT,
                     capabilities_json TEXT NOT NULL,
                     capabilities_hash TEXT NOT NULL,
-                    config_revision INTEGER NOT NULL CHECK(config_revision >= 1)
+                    config_revision INTEGER NOT NULL CHECK(config_revision >= 1),
+                    attestation_public_key BLOB,
+                    attestation_key_id TEXT,
+                    authority_key_id TEXT
+                )
+                """
+            )
+            existing_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(hosts)").fetchall()
+            }
+            for name, definition in (
+                ("attestation_public_key", "BLOB"),
+                ("attestation_key_id", "TEXT"),
+                ("authority_key_id", "TEXT"),
+            ):
+                if name not in existing_columns:
+                    connection.execute(f"ALTER TABLE hosts ADD COLUMN {name} {definition}")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trust_migration_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT
                 )
                 """
             )
@@ -82,6 +115,178 @@ class SQLiteStorage:
             return True
         finally:
             connection.close()
+
+    def consume_enrollment_token_and_create_host(
+        self,
+        token_hash: str,
+        now: datetime,
+        host: HostRecord,
+        *,
+        attestation_public_key: bytes | None = None,
+        attestation_key_id: str | None = None,
+        authority_key_id: str | None = None,
+    ) -> bool:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT expires_at, consumed_at FROM enrollment_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None or row["consumed_at"] is not None:
+                connection.rollback()
+                return False
+            if datetime.fromisoformat(row["expires_at"]) < now:
+                connection.rollback()
+                return False
+            connection.execute(
+                """
+                INSERT INTO hosts (
+                    host_id, hostname, label, agent_version, credential_hash,
+                    status, last_seen_at, capabilities_json, capabilities_hash,
+                    config_revision, attestation_public_key, attestation_key_id,
+                    authority_key_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    host.host_id,
+                    host.hostname,
+                    host.label,
+                    host.agent_version,
+                    host.credential_hash,
+                    host.status.value,
+                    host.last_seen_at.isoformat() if host.last_seen_at else None,
+                    json.dumps(host.capabilities, separators=(",", ":")),
+                    host.capabilities_hash,
+                    host.config_revision,
+                    attestation_public_key,
+                    attestation_key_id,
+                    authority_key_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE enrollment_tokens SET consumed_at = ? WHERE token_hash = ?",
+                (now.isoformat(), token_hash),
+            )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def create_trust_migration_token(
+        self,
+        token_hash: str,
+        host_id: str,
+        expires_at: datetime,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO trust_migration_tokens (
+                    token_hash, host_id, expires_at, consumed_at
+                ) VALUES (?, ?, ?, NULL)
+                """,
+                (token_hash, host_id, expires_at.isoformat()),
+            )
+
+    def consume_trust_migration_token_and_bind(
+        self,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        attestation_public_key: bytes,
+        attestation_key_id: str,
+        authority_key_id: str,
+    ) -> bool:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            token = connection.execute(
+                """
+                SELECT host_id, expires_at, consumed_at
+                FROM trust_migration_tokens
+                WHERE token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if (
+                token is None
+                or token["consumed_at"] is not None
+                or token["host_id"] != host_id
+                or datetime.fromisoformat(token["expires_at"]) < now
+            ):
+                connection.rollback()
+                return False
+            host = connection.execute(
+                """
+                SELECT attestation_public_key, attestation_key_id, authority_key_id
+                FROM hosts WHERE host_id = ?
+                """,
+                (host_id,),
+            ).fetchone()
+            if host is None:
+                connection.rollback()
+                return False
+            if any(
+                host[name] is not None
+                for name in (
+                    "attestation_public_key",
+                    "attestation_key_id",
+                    "authority_key_id",
+                )
+            ):
+                connection.rollback()
+                return False
+            connection.execute(
+                """
+                UPDATE hosts
+                SET attestation_public_key = ?, attestation_key_id = ?, authority_key_id = ?
+                WHERE host_id = ?
+                """,
+                (attestation_public_key, attestation_key_id, authority_key_id, host_id),
+            )
+            connection.execute(
+                "UPDATE trust_migration_tokens SET consumed_at = ? WHERE token_hash = ?",
+                (now.isoformat(), token_hash),
+            )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def get_host_trust(self, host_id: str) -> HostTrustBinding | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT host_id, attestation_public_key, attestation_key_id, authority_key_id
+                FROM hosts WHERE host_id = ?
+                """,
+                (host_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        values = (
+            row["attestation_public_key"],
+            row["attestation_key_id"],
+            row["authority_key_id"],
+        )
+        if values == (None, None, None):
+            return None
+        if any(value is None for value in values):
+            raise RuntimeError("partial host trust binding")
+        return HostTrustBinding(
+            host_id=str(row["host_id"]),
+            attestation_public_key=bytes(row["attestation_public_key"]),
+            attestation_key_id=str(row["attestation_key_id"]),
+            authority_key_id=str(row["authority_key_id"]),
+        )
 
     def journal_mode(self) -> str:
         with self._connect() as connection:

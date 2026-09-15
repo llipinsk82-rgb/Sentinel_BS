@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from sentinel_bs_agent.config import ConfigManager
+from sentinel_bs_agent.policy_trust import (
+    PolicyTrustError,
+    attest_policy_state,
+    finalize_root_trust,
+    load_root_trust,
+    prepare_host_attestation_key,
+)
+from sentinel_bs_shared.policy_control import PolicyDocumentV1, sha256_digest
+from sentinel_bs_shared.policy_crypto import (
+    PolicyStateAttestationSignedV1,
+    key_id_for_public_key,
+    verify_signed_model,
+)
+from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+
+
+HOST_ID = "00000000-0000-0000-0000-0000000000aa"
+CHALLENGE_ID = "00000000-0000-0000-0000-0000000000bb"
+NONCE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+
+def _raw_public(private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+
+
+def _raw_private(private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+
+def _write_trust(root: Path, attestation_key: Ed25519PrivateKey) -> Ed25519PrivateKey:
+    root.mkdir(parents=True)
+    root.chmod(0o755)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    (root / "policy-authority.pub").write_bytes(_raw_public(authority))
+    (root / "policy-authority.pub").chmod(0o644)
+    (root / "attestation.key").write_bytes(_raw_private(attestation_key))
+    (root / "attestation.key").chmod(0o600)
+    (root / "host-id").write_text(HOST_ID + "\n", encoding="ascii")
+    (root / "host-id").chmod(0o644)
+    return authority
+
+
+def _write_config(path: Path) -> None:
+    path.write_text(
+        "agent:\n  label: os2\n"
+        "allowed_commands:\n  - hostname\n"
+        "file_ops:\n  paths:\n    - path: /opt\n      access: rw\n"
+        "features:\n  exec: true\n  files: true\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o640)
+
+
+def test_root_attestation_signs_exact_managed_config(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    config = tmp_path / "config.yaml"
+    _write_config(config)
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        expires_at=2_000_000_030,
+    )
+
+    envelope = attest_policy_state(
+        challenge,
+        expected_host_id=HOST_ID,
+        config_path=config,
+        trust_dir=trust,
+        now=2_000_000_000,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    signed = verify_signed_model(
+        attestation_key.public_key(),
+        envelope,
+        PolicyStateAttestationSignedV1,
+    )
+    snapshot = ConfigManager(config).load()
+    assert snapshot.managed_config is not None
+    expected_policy = PolicyDocumentV1.model_validate(
+        snapshot.managed_config.model_dump(exclude={"agent"})
+    )
+    assert signed.host_id == HOST_ID
+    assert signed.challenge_id == CHALLENGE_ID
+    assert signed.nonce_b64u == NONCE
+    assert signed.attestation_key_id == key_id_for_public_key(attestation_key.public_key())
+    assert signed.config_document == snapshot.managed_config
+    assert signed.config_digest == snapshot.config_digest
+    assert signed.policy_digest == sha256_digest(expected_policy)
+    assert signed.issued_at == 2_000_000_000
+
+
+def test_root_attestation_rejects_wrong_host_and_expired_challenge(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    config = tmp_path / "config.yaml"
+    _write_config(config)
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        expires_at=2_000_000_001,
+    )
+
+    with pytest.raises(PolicyTrustError, match="host"):
+        attest_policy_state(
+            challenge,
+            expected_host_id="00000000-0000-0000-0000-0000000000cc",
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_000,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+    with pytest.raises(PolicyTrustError, match="expired"):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_001,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+    with pytest.raises(PolicyTrustError, match="expired"):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_002,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+
+
+def test_root_attestation_rejects_symlink_or_wrong_mode_trust_file(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    config = tmp_path / "config.yaml"
+    _write_config(config)
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        expires_at=2_000_000_030,
+    )
+
+    real = trust / "real.key"
+    real.write_bytes((trust / "attestation.key").read_bytes())
+    real.chmod(0o600)
+    (trust / "attestation.key").unlink()
+    (trust / "attestation.key").symlink_to(real)
+    with pytest.raises(PolicyTrustError):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_000,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+
+    (trust / "attestation.key").unlink()
+    (trust / "attestation.key").write_bytes(_raw_private(attestation_key))
+    (trust / "attestation.key").chmod(0o640)
+    with pytest.raises(PolicyTrustError, match="mode"):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_000,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+
+
+def test_root_attestation_rejects_symlink_config(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    real_config = tmp_path / "real-config.yaml"
+    _write_config(real_config)
+    config = tmp_path / "config.yaml"
+    config.symlink_to(real_config)
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        expires_at=2_000_000_030,
+    )
+
+    with pytest.raises(PolicyTrustError, match="config"):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=2_000_000_000,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+
+
+def test_root_bootstrap_prepares_attestation_key_once_and_finalizes_immutable_trust(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    trust.mkdir()
+    trust.chmod(0o755)
+    uid = os.geteuid()
+    gid = os.getegid()
+
+    first_public, first_key_id = prepare_host_attestation_key(
+        trust,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    second_public, second_key_id = prepare_host_attestation_key(
+        trust,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    assert first_public == second_public
+    assert first_key_id == second_key_id
+    assert (trust / "attestation.key").stat().st_mode & 0o777 == 0o600
+
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = _raw_public(authority)
+    finalize_root_trust(
+        trust,
+        host_id=HOST_ID,
+        authority_public_key=authority_public,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    loaded = load_root_trust(trust, expected_uid=uid, expected_gid=gid)
+    assert loaded.host_id == HOST_ID
+    assert loaded.attestation_key_id == first_key_id
+    assert loaded.authority_key_id == key_id_for_public_key(authority.public_key())
+
+    other_authority = Ed25519PrivateKey.generate()
+    with pytest.raises(PolicyTrustError):
+        finalize_root_trust(
+            trust,
+            host_id=HOST_ID,
+            authority_public_key=_raw_public(other_authority),
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+    with pytest.raises(PolicyTrustError):
+        finalize_root_trust(
+            trust,
+            host_id="00000000-0000-0000-0000-0000000000cc",
+            authority_public_key=authority_public,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+
+
+def test_root_bootstrap_and_finalize_require_shared_policy_lock(tmp_path) -> None:
+    uid = os.geteuid()
+    gid = os.getegid()
+
+    prepare_dir = tmp_path / "prepare-lock"
+    prepare_dir.mkdir()
+    prepare_dir.chmod(0o755)
+    outside = tmp_path / "outside-lock"
+    outside.write_bytes(b"")
+    (prepare_dir / ".policy-control.lock").symlink_to(outside)
+    with pytest.raises(PolicyTrustError, match="lock"):
+        prepare_host_attestation_key(
+            prepare_dir,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+
+    finalize_dir = tmp_path / "finalize-lock"
+    finalize_dir.mkdir()
+    finalize_dir.chmod(0o755)
+    attestation = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    (finalize_dir / "attestation.key").write_bytes(_raw_private(attestation))
+    (finalize_dir / "attestation.key").chmod(0o600)
+    (finalize_dir / ".policy-control.lock").symlink_to(outside)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    with pytest.raises(PolicyTrustError, match="lock"):
+        finalize_root_trust(
+            finalize_dir,
+            host_id=HOST_ID,
+            authority_public_key=_raw_public(authority),
+            expected_uid=uid,
+            expected_gid=gid,
+        )

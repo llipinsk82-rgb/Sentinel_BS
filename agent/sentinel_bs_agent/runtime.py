@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import random
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
+from sentinel_bs_shared.policy_crypto import key_id_for_public_key
 from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, MessageType
 
 from . import __version__
@@ -21,6 +26,118 @@ from .job_runner import AgentJobRunner
 from .privileged import UnixPrivilegedClient
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedEnrollmentResult:
+    identity: AgentIdentityFile
+    authority_public_key: bytes
+    authority_key_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class TrustMigrationResult:
+    authority_public_key: bytes
+    authority_key_id: str
+
+
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode_32(value: object) -> bytes:
+    if not isinstance(value, str) or not value or "=" in value:
+        raise RuntimeError("invalid authority public key")
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise RuntimeError("invalid authority public key") from exc
+    if len(raw) != 32 or _b64u_encode(raw) != value:
+        raise RuntimeError("invalid authority public key")
+    return raw
+
+
+async def enroll_root_trusted_once(
+    hub_http_url: str,
+    token: str,
+    hostname: str,
+    agent_version: str = __version__,
+    *,
+    attestation_public_key: bytes,
+    attestation_key_id: str,
+) -> TrustedEnrollmentResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("policy trust enrollment requires verified HTTPS")
+    if len(attestation_public_key) != 32:
+        raise RuntimeError("invalid attestation public key")
+    url = f"{hub_http_url.rstrip('/')}/api/enroll"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "token": token,
+                "hostname": hostname,
+                "agent_version": agent_version,
+                "attestation_public_key_b64u": _b64u_encode(attestation_public_key),
+                "attestation_key_id": attestation_key_id,
+            },
+        )
+    response.raise_for_status()
+    payload = response.json()
+    authority_public_key = _b64u_decode_32(payload.get("authority_public_key_b64u"))
+    authority_key_id = payload.get("authority_key_id")
+    if not isinstance(authority_key_id, str):
+        raise RuntimeError("missing authority key id")
+    authority_public = Ed25519PublicKey.from_public_bytes(authority_public_key)
+    if key_id_for_public_key(authority_public) != authority_key_id:
+        raise RuntimeError("authority key id mismatch")
+    return TrustedEnrollmentResult(
+        identity=AgentIdentityFile(
+            host_id=str(payload["host_id"]),
+            credential=str(payload["credential"]),
+        ),
+        authority_public_key=authority_public_key,
+        authority_key_id=authority_key_id,
+    )
+
+
+async def migrate_root_trust_once(
+    hub_http_url: str,
+    token: str,
+    host_id: str,
+    *,
+    attestation_public_key: bytes,
+    attestation_key_id: str,
+) -> TrustMigrationResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("policy trust migration requires verified HTTPS")
+    if len(attestation_public_key) != 32:
+        raise RuntimeError("invalid attestation public key")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/migrate"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "token": token,
+                "host_id": host_id,
+                "attestation_public_key_b64u": _b64u_encode(attestation_public_key),
+                "attestation_key_id": attestation_key_id,
+            },
+        )
+    response.raise_for_status()
+    payload = response.json()
+    authority_public_key = _b64u_decode_32(payload.get("authority_public_key_b64u"))
+    authority_key_id = payload.get("authority_key_id")
+    if not isinstance(authority_key_id, str):
+        raise RuntimeError("missing authority key id")
+    authority_public = Ed25519PublicKey.from_public_bytes(authority_public_key)
+    if key_id_for_public_key(authority_public) != authority_key_id:
+        raise RuntimeError("authority key id mismatch")
+    return TrustMigrationResult(
+        authority_public_key=authority_public_key,
+        authority_key_id=authority_key_id,
+    )
 
 
 async def enroll_once(

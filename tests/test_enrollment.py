@@ -1,6 +1,7 @@
 import sqlite3
 from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 
 from sentinel_bs_hub.app import create_app
@@ -87,3 +88,210 @@ def test_enroll_http_endpoint_returns_generic_401_for_reuse(tmp_path) -> None:
     assert response.json()["credential"]
     assert reused.status_code == 401
     assert reused.json() == {"detail": "invalid enrollment token"}
+
+
+def _raw_public_key(private_key):
+    from cryptography.hazmat.primitives import serialization
+
+    return private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+
+
+def test_enrollment_atomically_binds_attestation_key_and_returns_authority(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+
+    result = service.enroll(
+        token,
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+
+    binding = storage.get_host_trust(result.host_id)
+    assert binding is not None
+    assert binding.attestation_public_key == host_public
+    assert binding.attestation_key_id == host_key_id
+    assert binding.authority_key_id == key_id_for_public_key(authority.public_key())
+    assert result.authority_public_key == _raw_public_key(authority)
+    assert result.authority_key_id == binding.authority_key_id
+
+    other = Ed25519PrivateKey.generate()
+    with pytest.raises(EnrollmentError):
+        service.enroll(
+            token,
+            "stolen.example",
+            "0.1.0",
+            attestation_public_key=_raw_public_key(other),
+            attestation_key_id=key_id_for_public_key(other.public_key()),
+        )
+
+
+def test_existing_host_trust_binding_requires_migration_token_and_is_immutable(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    enrollment_token = service.create_token(ttl_seconds=600)
+    enrolled = service.enroll(enrollment_token, "legacy.example", "0.1.0")
+    assert storage.get_host_trust(enrolled.host_id) is None
+
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+
+    with pytest.raises(EnrollmentError):
+        service.bind_existing_host_trust(
+            enrolled.credential,
+            enrolled.host_id,
+            attestation_public_key=host_public,
+            attestation_key_id=host_key_id,
+        )
+
+    migration_token = service.create_trust_migration_token(enrolled.host_id, ttl_seconds=600)
+    service.bind_existing_host_trust(
+        migration_token,
+        enrolled.host_id,
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+    binding = storage.get_host_trust(enrolled.host_id)
+    assert binding is not None
+    assert binding.attestation_public_key == host_public
+
+    second_key = Ed25519PrivateKey.generate()
+    second_token = service.create_trust_migration_token(enrolled.host_id, ttl_seconds=600)
+    with pytest.raises(EnrollmentError):
+        service.bind_existing_host_trust(
+            second_token,
+            enrolled.host_id,
+            attestation_public_key=_raw_public_key(second_key),
+            attestation_key_id=key_id_for_public_key(second_key.public_key()),
+        )
+
+
+def test_enroll_http_can_atomically_bootstrap_root_attestation_binding(tmp_path) -> None:
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = _raw_public_key(authority)
+    app = create_app(storage=storage, policy_authority_public_key=authority_public)
+    token = app.state.enrollment.create_token()
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/enroll",
+            json={
+                "token": token,
+                "hostname": "os1.blackserv.eu",
+                "agent_version": "0.1.0",
+                "attestation_public_key_b64u": b64u(host_public),
+                "attestation_key_id": host_key_id,
+            },
+        )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["authority_public_key_b64u"] == b64u(authority_public)
+    assert payload["authority_key_id"] == key_id_for_public_key(authority.public_key())
+    binding = storage.get_host_trust(payload["host_id"])
+    assert binding is not None
+    assert binding.attestation_public_key == host_public
+
+
+def test_trust_migration_http_rejects_agent_credential_and_binds_single_use_token(tmp_path) -> None:
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(
+        storage=storage,
+        policy_authority_public_key=_raw_public_key(authority),
+    )
+    enrollment_token = app.state.enrollment.create_token()
+
+    with TestClient(app) as client:
+        enrolled = client.post(
+            "/api/enroll",
+            json={
+                "token": enrollment_token,
+                "hostname": "legacy.example",
+                "agent_version": "0.1.0",
+            },
+        ).json()
+        host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+        request = {
+            "host_id": enrolled["host_id"],
+            "attestation_public_key_b64u": b64u(_raw_public_key(host_key)),
+            "attestation_key_id": key_id_for_public_key(host_key.public_key()),
+        }
+        denied = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": enrolled["credential"]},
+        )
+        migration_token = app.state.enrollment.create_trust_migration_token(
+            enrolled["host_id"]
+        )
+        accepted = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": migration_token},
+        )
+        replay = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": migration_token},
+        )
+
+    assert denied.status_code == 401
+    assert accepted.status_code == 200
+    assert accepted.json()["authority_public_key_b64u"] == b64u(_raw_public_key(authority))
+    assert accepted.json()["authority_key_id"] == key_id_for_public_key(authority.public_key())
+    assert replay.status_code == 401
+    binding = storage.get_host_trust(enrolled["host_id"])
+    assert binding is not None
+    assert binding.attestation_public_key == _raw_public_key(host_key)
+
+
+def test_trust_migration_token_ttl_is_short_and_bounded(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    enrolled = service.enroll(token, "legacy.example", "0.1.0")
+
+    with pytest.raises(EnrollmentError, match="ttl"):
+        service.create_trust_migration_token(enrolled.host_id, ttl_seconds=0)
+    with pytest.raises(EnrollmentError, match="ttl"):
+        service.create_trust_migration_token(enrolled.host_id, ttl_seconds=601)
+    assert service.create_trust_migration_token(
+        enrolled.host_id,
+        ttl_seconds=600,
+    )
