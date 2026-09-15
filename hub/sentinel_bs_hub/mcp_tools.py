@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from .broker import JobDispatchError
 from .jobs import JobRecord
 
 
@@ -176,13 +177,16 @@ class MCPToolService:
             raise MCPToolError("unknown host")
         if timeout_seconds <= 0:
             raise MCPToolError("timeout_seconds must be positive")
-        job = await self.jobs.submit(
-            host_id,
-            operation,
-            args,
-            actor=self.actor,
-            timeout_seconds=timeout_seconds,
-        )
+        try:
+            job = await self.jobs.submit(
+                host_id,
+                operation,
+                args,
+                actor=self.actor,
+                timeout_seconds=timeout_seconds,
+            )
+        except JobDispatchError as exc:
+            raise MCPToolError(exc.code) from exc
         return self._serialize_job(job)
 
     @classmethod

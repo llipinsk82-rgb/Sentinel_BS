@@ -52,7 +52,12 @@ class JobRecord:
 class JobStore:
     _TRANSITIONS = {
         JobStatus.QUEUED: frozenset(
-            {JobStatus.DISPATCHED, JobStatus.CANCELLED, JobStatus.TIMED_OUT}
+            {
+                JobStatus.DISPATCHED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                JobStatus.TIMED_OUT,
+            }
         ),
         JobStatus.DISPATCHED: frozenset(
             {

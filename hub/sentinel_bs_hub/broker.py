@@ -27,7 +27,10 @@ class SessionSender(Protocol):
 
 
 class JobDispatchError(RuntimeError):
-    pass
+    def __init__(self, code: str, *, retryable: bool = False) -> None:
+        self.code = code
+        self.retryable = retryable
+        super().__init__(code)
 
 
 class JobProtocolError(ValueError):
@@ -55,11 +58,15 @@ class JobBroker:
     ) -> JobRecord:
         host = self.storage.get_host(host_id)
         if host is None:
-            raise JobDispatchError("unknown host")
-        if host.status is not HostStatus.ONLINE or not self.sessions.is_connected(host_id):
-            raise JobDispatchError("host is not online")
+            raise JobDispatchError("unknown_host")
+        if host.status is HostStatus.RECONNECTING:
+            raise JobDispatchError("host_reconnecting", retryable=True)
+        if host.status is not HostStatus.ONLINE:
+            raise JobDispatchError("host_offline")
+        if not self.sessions.is_connected(host_id):
+            raise JobDispatchError("host_reconnecting", retryable=True)
         if timeout_seconds <= 0:
-            raise JobDispatchError("timeout must be positive")
+            raise JobDispatchError("invalid_timeout")
 
         job = self.store.create(
             host_id=host_id,
@@ -89,7 +96,7 @@ class JobBroker:
                 duration_ms=0,
             )
             self._append_audit(failed)
-            raise JobDispatchError("job dispatch failed") from exc
+            raise JobDispatchError("dispatch_failed") from exc
         return self.store.transition(job.job_id, JobStatus.DISPATCHED)
 
     def handle_ack(self, message: Envelope) -> JobRecord:

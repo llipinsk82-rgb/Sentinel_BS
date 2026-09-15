@@ -153,3 +153,70 @@ async def test_timed_out_result_is_persisted_and_audited(tmp_path) -> None:
     assert timed.status is JobStatus.TIMED_OUT
     assert timed.error_code == "timeout"
     assert broker.audit.recent()[0].result == "timed_out"
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_host_fails_fast_without_creating_job(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.RECONNECTING)
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "ok"]},
+            actor="operator:test",
+            timeout_seconds=10,
+        )
+
+    assert exc_info.value.code == "host_reconnecting"
+    assert exc_info.value.retryable is True
+    assert broker.list_recent(host_id=identity.host_id) == []
+
+
+@pytest.mark.asyncio
+async def test_offline_host_fails_fast_without_creating_job(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.OFFLINE)
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "ok"]},
+            actor="operator:test",
+            timeout_seconds=10,
+        )
+
+    assert exc_info.value.code == "host_offline"
+    assert exc_info.value.retryable is False
+    assert broker.list_recent(host_id=identity.host_id) == []
+
+
+@pytest.mark.asyncio
+async def test_send_failure_is_terminal_and_not_replayable(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    async def fail_send(host_id: str, message: Envelope) -> None:
+        raise RuntimeError("socket gone")
+
+    sessions.send = fail_send
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "ok"]},
+            actor="operator:test",
+            timeout_seconds=10,
+        )
+
+    assert exc_info.value.code == "dispatch_failed"
+    assert exc_info.value.retryable is False
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error_code == "dispatch_failed"
+    assert broker.audit.recent(host_id=identity.host_id)[0].result == "failed"

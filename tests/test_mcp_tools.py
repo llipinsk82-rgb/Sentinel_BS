@@ -160,3 +160,18 @@ def test_job_get_and_audit_are_safely_serialized() -> None:
     assert missing == {"found": False, "job_id": "missing"}
     assert audit[0]["operation"] == "exec"
     assert audit[0]["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_error_is_mapped_to_stable_mcp_error() -> None:
+    from sentinel_bs_hub.broker import JobDispatchError
+
+    service, jobs = _service()
+
+    async def fail_submit(*args, **kwargs):
+        raise JobDispatchError("host_reconnecting", retryable=True)
+
+    jobs.submit = fail_submit
+
+    with pytest.raises(MCPToolError, match="host_reconnecting"):
+        await service.host_exec("host-1", ["echo", "ok"])
