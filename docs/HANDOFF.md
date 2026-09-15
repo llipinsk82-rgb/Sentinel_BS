@@ -1,3 +1,18 @@
+# M5B-0 checkpoint — 2026-09-15
+
+- M5A jest opublikowane i stabilne na `main=aaca47e17f4abb0f7d9299ad72864d1e376eecee`; nie wracać do zamkniętych zadań M5A bez świeżej regresji.
+- Utworzono izolowany worktree `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-live-control-plane`, branch `feature/m5b-live-control-plane`, exact base `aaca47e17f4abb0f7d9299ad72864d1e376eecee`. Main nie został zmieniony.
+- Przed M5B browser mutations aktywny jest obowiązkowy M5B-0 Live Control Plane/Lifeboat design gate wynikający z wymogu hot-plug/hot-reload bez nowego czatu.
+- Fresh code discovery potwierdził istniejące fundamenty: persistent identity `host_id`, `ConfigManager` z runtime revision/LKG, `CAPABILITIES_UPDATE`, agent reconnect/backoff, Hub reconnect grace i stały host-agnostyczny 10-tool MCP surface. Obecny `JobBroker.submit()` odrzuca host `reconnecting`, a `AgentSessionRegistry.disconnect(host_id)` nie rozróżnia generacji sesji — to są główne luki do zaprojektowania/testowania.
+- Brainstorming/design draft zapisany jako `docs/superpowers/specs/2026-09-15-m5b-0-live-control-plane-design.md`. Kierunek minimalny: generation-safe session replacement + bounded durable queue tylko dla nowych jobów podczas reconnect; żadnego blind replay dispatched/running; ordinary MCP reconnect acceptance przed rozważeniem osobnego gatewaya.
+- `git diff --check` PASS; placeholder scan clean. To jest DESIGN DRAFT, bez kodu implementacyjnego i bez live mutacji. Następny gate: niezależny security/architecture review (Codex VM101, jeśli dostępny), poprawki specu, następnie obowiązkowy owner-review design gate. Dopiero po akceptacji: writing-plan -> TDD.
+- Fresh revalidation 2026-09-15: branch `feature/m5b-live-control-plane`, HEAD i `origin/main` nadal exact `aaca47e17f4abb0f7d9299ad72864d1e376eecee`; feature nie jest pushowany; zmiany ograniczone do HANDOFF + nowego specu. Jednorazowy `safe.directory` był użyty wyłącznie per-command, bez globalnej zmiany Git.
+- Próba niezależnego Codex VM101 review przez istniejący bootstrap SSH została zablokowana przez warstwę bezpieczeństwa przed wykonaniem; nie obchodzono blokady i nie odczytywano credential stores.
+- Bezpieczny self-review specu doprecyzował race contract: jedna istniejąca reconnect grace, existing durable `queued` + jawne reconnect metadata, transactional/CAS claim i timeout, generation-aware disconnect/dispatch, queue bounds przed create, audit transition events z redaction, oraz wyraźny brak obietnicy exactly-once dla zdalnych side effects. `git diff --check` po zmianie PASS.
+- CURRENT GATE: obowiązkowy owner-review M5B-0 design. Nie pisać implementation code przed akceptacją designu; przy braku akceptacji można wykonywać tylko dalsze read-only/review/docs przygotowanie.
+
+---
+
 # NOWY CZAT — START HERE — Sentinel_BS CTO / M5A Web Panel — 2026-09-14
 
 ## Tryb pracy
@@ -514,3 +529,10 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Cloudflare Access `Sentinel_BS Panel`: app id `f6918b60-96b2-403a-955c-1a3da9d5115f`, AUD `5b0fbd786ac802ee65e551a9eb5953ad6dfc1c45cfdbd0954262452df2a77461`, owner-only allow policy `Sentinel_BS Owner`; `hub.blackserv.eu` proxied.
 - Negative/regression live gate PASS: missing/invalid panel assertion 403; direct-origin panel 403; `/mcp`, `/api/hosts`, `/healthz`, `/agent/ws`, `/api/enroll` not proxied by hub vhost; public MCP still exactly 10 tools with 4/4 hosts online; SentinelX, Franek Bridge and Nginx healthy; existing os2 vhosts unchanged.
 - Publication policy: push feature, then fast-forward `main` without force only while remote `main` remains ancestor of feature. `/loop` stays enabled.
+
+## M5B-0 CTO ruling — 2026-09-15
+
+- Independent Codex architecture/security review of the first reconnect-queue draft returned 2 BLOCKER + 5 IMPORTANT findings: crash/delivery ambiguity, stale-generation execution, audit atomicity, insufficient queue DoS bounds, agent backward-compatibility ambiguity, weak restart-continuity proof and reconnect ordering gaps.
+- CTO ruling: remove the durable reconnect queue from M5B-0. The owner requirement is stable chat/tool/host continuity, not transparent execution during an unavailable interval. Reconnecting now fails fast with stable retryable `host_reconnecting`; offline fails `host_offline`; no job row is created and nothing is automatically replayed.
+- Revised M5B-0 spec keeps stable 10-tool MCP surface, durable `host_id`, hot config reload/LKG, single-active-session + opaque session handle for stale-disconnect safety, deterministic `dispatch_failed`, and crash-atomic Hub startup terminalization of pre-existing non-final jobs as `hub_restart_outcome_unknown` with no replay.
+- M5B-1 Policy Manager remains the next owner-facing slice after M5B-0 GREEN. Frontend Design Premium is working independently as UX Lead; its UX contract will be reviewed and consumed before M5B-1 frontend implementation. It is not allowed to own backend architecture or production deployment.
