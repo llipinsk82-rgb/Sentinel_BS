@@ -1,4 +1,6 @@
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
 from websockets.asyncio.server import serve
@@ -284,3 +286,88 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
     assert config.snapshot is not None
     assert config.snapshot.revision == 1
     assert config.snapshot.policy.resolve_exec_rule(["true"]).command == "true"
+
+
+@pytest.mark.asyncio
+async def test_runtime_hot_reload_resizes_parallel_admission_without_restart(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    python_name = Path(sys.executable).name
+    config_path.write_text(
+        f"allowed_commands:\n  - {python_name}\n"
+        "features:\n  exec: true\n  heartbeat: true\n"
+        "limits:\n  max_parallel_jobs: 1\n"
+    )
+    config = ConfigManager(config_path)
+    identity = AgentIdentityFile("host-1", "credential-1")
+    stop = asyncio.Event()
+    job_messages: list[Envelope] = []
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(
+            Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json()
+        )
+        first_update = Envelope.model_validate_json(await websocket.recv())
+        assert first_update.payload["config_revision"] == 1
+
+        config_path.write_text(
+            f"allowed_commands:\n  - {python_name}\n"
+            "features:\n  exec: true\n  heartbeat: true\n"
+            "limits:\n  max_parallel_jobs: 3\n"
+        )
+
+        while True:
+            update = Envelope.model_validate_json(await websocket.recv())
+            if (
+                update.message_type is MessageType.CAPABILITIES_UPDATE
+                and update.payload["config_revision"] == 2
+            ):
+                break
+
+        for idx in range(3):
+            await websocket.send(
+                Envelope.new(
+                    MessageType.JOB_DISPATCH,
+                    host_id=identity.host_id,
+                    job_id=f"resize-{idx}",
+                    payload={
+                        "operation": "exec",
+                        "args": {
+                            "argv": [
+                                sys.executable,
+                                "-c",
+                                "import time; time.sleep(0.12)",
+                            ]
+                        },
+                        "timeout_seconds": 1.0,
+                    },
+                ).model_dump_json()
+            )
+
+        results = 0
+        while results < 3:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id and message.job_id.startswith("resize-"):
+                job_messages.append(message)
+                if message.message_type is MessageType.JOB_RESULT:
+                    results += 1
+        stop.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1.blackserv.eu",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=config,
+            heartbeat_interval=10,
+            config_poll_interval=0.01,
+            jitter_fn=lambda: 0.0,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=3)
+
+    assert [message.message_type for message in job_messages[:3]] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_ACK,
+        MessageType.JOB_ACK,
+    ]

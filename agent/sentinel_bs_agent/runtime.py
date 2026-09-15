@@ -102,6 +102,8 @@ class AgentRuntime:
         self.privileged_client = privileged_client or UnixPrivilegedClient()
         self._session_ready = False
         self._job_runner: AgentJobRunner | None = None
+        self._config_publish_lock = asyncio.Lock()
+        self._published_snapshot: AgentConfigSnapshot | None = None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         attempt = 0
@@ -131,9 +133,23 @@ class AgentRuntime:
                 max_parallel=snapshot.policy.limits.max_parallel_jobs,
                 cache_size=snapshot.policy.limits.job_cache_size,
             )
-        else:
-            self._job_runner.set_policy(snapshot.policy)
         return self._job_runner
+
+    async def _publish_loaded_config(
+        self,
+        snapshot: AgentConfigSnapshot,
+        *,
+        client: AgentClient,
+        runner: AgentJobRunner,
+    ) -> None:
+        async with self._config_publish_lock:
+            runner.apply_policy(
+                snapshot.policy,
+                max_parallel=snapshot.policy.limits.max_parallel_jobs,
+                cache_size=snapshot.policy.limits.job_cache_size,
+            )
+            client.config = snapshot
+            self._published_snapshot = snapshot
 
     async def _run_session(self, stop_event: asyncio.Event) -> None:
         snapshot = self.config_manager.load()
@@ -164,8 +180,9 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
 
             self._session_ready = True
-            await send_envelope(client.build_capabilities_update(snapshot))
             runner = self._configure_job_runner(snapshot)
+            await self._publish_loaded_config(snapshot, client=client, runner=runner)
+            await send_envelope(client.build_capabilities_update(self._published_snapshot))
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
@@ -217,11 +234,12 @@ class AgentRuntime:
                         loaded = current_snapshot
 
                     if loaded.revision != current_snapshot.revision:
+                        await self._publish_loaded_config(loaded, client=client, runner=runner)
                         current_snapshot = loaded
                         snapshot = loaded
-                        client.config = loaded
-                        runner.set_policy(loaded.policy)
-                        await send_envelope(client.build_capabilities_update(loaded))
+                        await send_envelope(
+                            client.build_capabilities_update(self._published_snapshot)
+                        )
 
                     now = self.monotonic_fn()
                     if now >= next_heartbeat:

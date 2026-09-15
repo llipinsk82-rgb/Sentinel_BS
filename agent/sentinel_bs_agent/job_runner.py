@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 
 from pydantic import ValidationError
@@ -21,6 +21,56 @@ from .policy import LocalPolicy
 SendEnvelope = Callable[[Envelope], Awaitable[None]]
 
 
+class _ResizableAdmissionGate:
+    def __init__(self, limit: int) -> None:
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        self._limit = limit
+        self._active = 0
+        self._waiters: deque[asyncio.Future[None]] = deque()
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    async def acquire(self) -> None:
+        future = asyncio.get_running_loop().create_future()
+        self._waiters.append(future)
+        self._drain()
+        try:
+            await future
+        except BaseException:
+            if future.done() and not future.cancelled():
+                self.release()
+            else:
+                try:
+                    self._waiters.remove(future)
+                except ValueError:
+                    pass
+                self._drain()
+            raise
+
+    def release(self) -> None:
+        if self._active <= 0:
+            raise RuntimeError("admission gate release without active slot")
+        self._active -= 1
+        self._drain()
+
+    def resize(self, limit: int) -> None:
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        self._limit = limit
+        self._drain()
+
+    def _drain(self) -> None:
+        while self._waiters and self._active < self._limit:
+            future = self._waiters.popleft()
+            if future.cancelled():
+                continue
+            self._active += 1
+            future.set_result(None)
+
+
 class AgentJobRunner:
     def __init__(
         self,
@@ -32,12 +82,27 @@ class AgentJobRunner:
         if max_parallel <= 0 or cache_size <= 0:
             raise ValueError("max_parallel and cache_size must be positive")
         self._executor = executor
-        self._semaphore = asyncio.Semaphore(max_parallel)
+        self._admission = _ResizableAdmissionGate(max_parallel)
         self._cache_size = cache_size
         self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
 
     def set_policy(self, policy: LocalPolicy) -> None:
         self._executor = self._executor.with_policy(policy)
+
+    def apply_policy(
+        self,
+        policy: LocalPolicy,
+        *,
+        max_parallel: int,
+        cache_size: int,
+    ) -> None:
+        if max_parallel <= 0 or cache_size <= 0:
+            raise ValueError("max_parallel and cache_size must be positive")
+        self._executor = self._executor.with_policy(policy)
+        self._admission.resize(max_parallel)
+        self._cache_size = cache_size
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
 
     async def handle_dispatch(self, message: Envelope, send: SendEnvelope) -> None:
         if message.message_type is not MessageType.JOB_DISPATCH:
@@ -55,7 +120,8 @@ class AgentJobRunner:
             await send(self._result_envelope(message, cached))
             return
 
-        async with self._semaphore:
+        await self._admission.acquire()
+        try:
             cached = self._cache.get(message.job_id)
             if cached is not None:
                 self._cache.move_to_end(message.job_id)
@@ -89,6 +155,8 @@ class AgentJobRunner:
             )
             self._remember(message.job_id, payload)
             await send(self._result_envelope(message, payload))
+        finally:
+            self._admission.release()
 
     def _remember(self, job_id: str, payload: JobResultPayload) -> None:
         self._cache[job_id] = payload

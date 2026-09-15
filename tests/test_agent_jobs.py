@@ -9,6 +9,7 @@ from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_agent.executor import ExecutionResult, ExecutionStatus, OperationExecutor
 from sentinel_bs_agent.identity import AgentIdentityFile
 from sentinel_bs_agent.job_runner import AgentJobRunner
+from sentinel_bs_agent.policy import LocalPolicy
 from sentinel_bs_agent.runtime import AgentRuntime
 from sentinel_bs_shared.protocol import (
     Envelope,
@@ -38,6 +39,9 @@ class CountingExecutor:
         self.active = 0
         self.max_active = 0
         self.delay = delay
+
+    def with_policy(self, policy):
+        return self
 
     async def execute(self, request):
         self.calls += 1
@@ -193,3 +197,115 @@ limits:
     assert MessageType.HEARTBEAT in observed
     assert MessageType.JOB_RESULT in observed
     assert observed.index(MessageType.HEARTBEAT) < observed.index(MessageType.JOB_RESULT)
+
+
+class BlockingExecutor:
+    def __init__(self, slots: int = 4) -> None:
+        self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.releases = [asyncio.Event() for _ in range(slots)]
+
+    def with_policy(self, policy):
+        return self
+
+    async def execute(self, request):
+        index = self.calls
+        self.calls += 1
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await self.releases[index].wait()
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="ok\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+        finally:
+            self.active -= 1
+
+
+async def _wait_until(predicate, *, timeout: float = 1.0) -> None:
+    async def wait_loop() -> None:
+        while not predicate():
+            await asyncio.sleep(0)
+    await asyncio.wait_for(wait_loop(), timeout=timeout)
+
+
+@pytest.mark.asyncio
+async def test_runner_decrease_limit_does_not_cancel_running_jobs() -> None:
+    executor = BlockingExecutor(slots=3)
+    runner = AgentJobRunner(executor, max_parallel=2, cache_size=8)
+
+    async def send(message: Envelope) -> None:
+        return None
+
+    first = asyncio.create_task(runner.handle_dispatch(_dispatch("job-1"), send))
+    second = asyncio.create_task(runner.handle_dispatch(_dispatch("job-2"), send))
+    await _wait_until(lambda: executor.active == 2)
+
+    runner.apply_policy(LocalPolicy(), max_parallel=1, cache_size=8)
+    third = asyncio.create_task(runner.handle_dispatch(_dispatch("job-3"), send))
+    await asyncio.sleep(0)
+    assert executor.calls == 2
+
+    executor.releases[0].set()
+    await first
+    await asyncio.sleep(0)
+    assert executor.active == 1
+    assert executor.calls == 2
+
+    executor.releases[1].set()
+    await second
+    await _wait_until(lambda: executor.calls == 3)
+    assert not third.done()
+    executor.releases[2].set()
+    await third
+
+
+@pytest.mark.asyncio
+async def test_runner_increase_limit_releases_waiting_jobs_immediately() -> None:
+    executor = BlockingExecutor(slots=3)
+    runner = AgentJobRunner(executor, max_parallel=1, cache_size=8)
+
+    async def send(message: Envelope) -> None:
+        return None
+
+    tasks = [
+        asyncio.create_task(runner.handle_dispatch(_dispatch(f"job-{idx}"), send))
+        for idx in range(3)
+    ]
+    await _wait_until(lambda: executor.active == 1)
+    assert executor.calls == 1
+
+    runner.apply_policy(LocalPolicy(), max_parallel=3, cache_size=8)
+    await _wait_until(lambda: executor.active == 3)
+    assert executor.calls == 3
+
+    for event in executor.releases[:3]:
+        event.set()
+    await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_runner_cache_shrink_keeps_newest_terminal_results() -> None:
+    executor = CountingExecutor()
+    runner = AgentJobRunner(executor, max_parallel=1, cache_size=3)
+    sent: list[Envelope] = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    for idx in range(1, 4):
+        await runner.handle_dispatch(_dispatch(f"job-{idx}"), send)
+    assert executor.calls == 3
+
+    runner.apply_policy(LocalPolicy(), max_parallel=1, cache_size=2)
+    await runner.handle_dispatch(_dispatch("job-3"), send)
+    assert executor.calls == 3
+
+    await runner.handle_dispatch(_dispatch("job-1"), send)
+    assert executor.calls == 4
