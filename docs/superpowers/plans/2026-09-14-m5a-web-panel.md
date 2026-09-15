@@ -229,7 +229,7 @@ Self-hosted app `Sentinel_BS Panel`, hostname `hub.blackserv.eu`, owner-only pol
 
 Update CT103 `hub.env` using installer/config contract, restart Hub, verify private MCP remains healthy, then enable Nginx `/panel*`. Direct-origin access from non-Cloudflare source must be 403.
 
-- [ ] **Step 6: Browser live acceptance**
+- [x] **Step 6: Browser live acceptance**
 
 Verify Access login then Dashboard, one Host detail, Jobs, Audit, HTMX refresh and mobile-width rendering. Verify no mutation controls/endpoints exist.
 
@@ -237,7 +237,7 @@ Verify Access login then Dashboard, one Host detail, Jobs, Audit, HTMX refresh a
 
 Missing/invalid panel assertion 403; `/mcp`, `/api`, `/healthz`, `/agent/ws`, `/api/enroll` are not exposed by `hub.blackserv.eu`; `mcp.blackserv.eu` public OAuth still exposes exactly 10 tools; four agents online; SentinelX/Bridge healthy; existing os2 vhosts remain <500 where expected.
 
-- [ ] **Step 8: Publication**
+- [x] **Step 8: Publication**
 
 Update HANDOFF with exact release SHA, artifact hash, backup paths, Access app ID/AUD and live evidence. Push feature; fast-forward `main` without force only if remote `main` is still the M4B ancestor. Save continuity checkpoint. Leave `/loop` enabled.
 

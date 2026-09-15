@@ -177,7 +177,7 @@
 
 - Public IP origin: `135.125.222.94`; public 80/443 trafiają na os2/Nginx `192.168.1.100`.
 - `mcp.blackserv.eu` jest Cloudflare proxied i działa.
-- Dla M5A `hub.blackserv.eu` jeszcze NIE jest wdrożone jako publiczny panel; przygotować jako osobny vhost + osobną Access app po green code/release gate.
+- `hub.blackserv.eu` jest live jako osobny Cloudflare Access-protected read-only Panel M5A; Nginx wystawia wyłącznie `/panel*`, a Hub API/MCP/agent/enrollment pozostają zamknięte na tym hostname.
 - Nginx przed reload zawsze `nginx -t`, backup, rollback.
 - Istniejące vhosty po M4B smoke: blackserv 200, app 200, admin 200, os1 401, os2 302, frank 200, search 401, upload 200, wg 200.
 - `admin.blackserv.eu` został wcześniej naprawiony: aktywny upstream Proxmox używa prywatnego `https://192.168.1.254:8006`, nie publicznego hairpin `135.125.222.94:8006`.
@@ -193,9 +193,9 @@
 Po połączeniu SentinelX:
 1. Resume `sentinelx_context_sxc_DH6PYTRD` (rev 16).
 2. Read ten `docs/HANDOFF.md`.
-3. `git status --short` w M5A worktree — MUSI pokazać dwa untracked WIP `panel/auth.py` i `tests/test_panel_auth.py`, chyba że hourly loop zdążył je dalej naprawić; zawsze traktuj najnowszy HANDOFF/HEAD jako nadrzędny.
-4. Uruchom dokładnie failing test Task 2 i kontynuuj od security log-leak fixu, a nie od designu od nowa.
-5. Po GREEN jedź autonomicznie do końca M5A zgodnie z planem.
+3. Zweryfikuj najnowszy `main`, live CT103/os2/Cloudflare i ten HANDOFF bez reset/clean.
+4. M5A jest zakończone po publikacji; następny development milestone to M5B (mutacje/enrollment/CSRF/confirm/audit) dopiero według nowego spec/plan gate.
+5. `/loop` pozostaje aktywny; nie wracaj do zamkniętych Tasków M5A bez świeżej regresji.
 
 ---
 
@@ -500,3 +500,17 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Step 7 technical negative/regression gate DONE: trusted proxy with missing Access assertion -> 403 `forbidden`; invalid assertion -> 403; public unauthenticated requests are intercepted by Cloudflare; SentinelX active; Franek Bridge active; Nginx active and syntax PASS. Public Sentinel_BS MCP regression through Codex PASS when the unrelated expired Cloudflare MCP is disabled for that invocation: exactly 10 tools and 4/4 hosts online, marker `SENTINEL_BS_M5A_MCP_OK`.
 - Existing os2 local-vhost smoke after opening panel: `blackserv.eu 200`, `app 200`, `admin 200`, `os1 401`, `os2 302`, `frank 200`, `search 401`, `upload 200`, `wg 200`; no regression.
 - Remaining gate before publication: Step 6 browser live acceptance through normal Cloudflare Access login: Dashboard, one Host detail, Jobs, Audit, HTMX refresh and mobile-width rendering; confirm no mutation controls/endpoints. After PASS run final publication Step 8.
+
+### M5A Task 7 — browser acceptance + publication gate PASS 2026-09-15
+
+- Owner browser acceptance przez normalną sesję Cloudflare Access PASS na telefonie: Dashboard renderuje 4 hosty / 4 online / Attention 0 / Running jobs 0; lista hostów pokazuje `franek`, `os1`, `os2`, `proxmox` jako online.
+- Host detail PASS: live `Last seen`, config rev, capabilities oraz Recent jobs renderują się poprawnie.
+- Jobs PASS: filtry Host/Status/Limit oraz tabela jobów z `success`/`failed` i rozwijanym Output są widoczne.
+- Audit PASS: filtry Host/Operation/Limit i tabela audytu renderują actor/host/operation.
+- Mobile-width rendering PASS na realnym telefonie. Brak browser mutation controls; M5A pozostaje read-only.
+- Final fresh source gate na publication HEAD: Python 3.12 `259 passed`, Python 3.13 `259 passed`, oba `pip check` PASS, `git diff --check` PASS.
+- Live release CT103: `4c686f6cfcabc3c42a835e1deb6ee661bb56f006`; deterministic artifact SHA-256 `f7b4fd9ed15ae89197c654f2c68b8f40d8c9c70202175d4220e5a0b09903c910`; manifest SHA-256 `f7024a559544906983baa989db73b725d819374087aee9020d9f987601d616b2`.
+- Rollback backups: CT103 `/var/backups/sentinel-bs-m5a-preflight-20260914T235851Z/ct103-hub.tgz` SHA-256 `ba01ef35db7d3d9ba3fc9c1b73c2a995dced3a47e15a1696cbc7c1e62c236d7e`; os2 preflight `/var/backups/sentinel-bs-m5a-preflight-20260914T235851Z/nginx.tgz` SHA-256 `d18c57781e2a6c5845952aa5e7e0bdc5af9470d8077b297c9d231f8c3dfc190c`; fresh edge backup `/var/backups/sentinel-bs-m5a-nginx-pre-20260915T123436Z.tgz` SHA-256 `b0a45663e55e05fc09a2e33b0dd3b816b538fe9e36a6fe9eb7af55cedead1658`.
+- Cloudflare Access `Sentinel_BS Panel`: app id `f6918b60-96b2-403a-955c-1a3da9d5115f`, AUD `5b0fbd786ac802ee65e551a9eb5953ad6dfc1c45cfdbd0954262452df2a77461`, owner-only allow policy `Sentinel_BS Owner`; `hub.blackserv.eu` proxied.
+- Negative/regression live gate PASS: missing/invalid panel assertion 403; direct-origin panel 403; `/mcp`, `/api/hosts`, `/healthz`, `/agent/ws`, `/api/enroll` not proxied by hub vhost; public MCP still exactly 10 tools with 4/4 hosts online; SentinelX, Franek Bridge and Nginx healthy; existing os2 vhosts unchanged.
+- Publication policy: push feature, then fast-forward `main` without force only while remote `main` remains ancestor of feature. `/loop` stays enabled.
