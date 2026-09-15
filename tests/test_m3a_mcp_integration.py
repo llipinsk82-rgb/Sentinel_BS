@@ -241,6 +241,25 @@ limits:
 
                 tools_after_restart = await session.list_tools()
                 assert {tool.name for tool in tools_after_restart.tools} == EXPECTED_TOOLS
+
+                submitted_after_restart = await session.call_tool(
+                    "host_exec",
+                    {
+                        "host_id": identity.host_id,
+                        "argv": [sys.executable, "-c", "print('mcp-after-restart')"],
+                        "timeout_seconds": 1,
+                    },
+                )
+                assert not submitted_after_restart.isError
+                restarted_job_id = submitted_after_restart.structuredContent["job_id"]
+                restarted_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": restarted_job_id},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert restarted_job["host_id"] == identity.host_id
+                assert "mcp-after-restart" in restarted_job["stdout"]
     finally:
         await _stop_agent(stop1, agent1)
         await _stop_agent(stop2, agent2)

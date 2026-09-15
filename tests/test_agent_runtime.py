@@ -160,3 +160,52 @@ async def test_runtime_hot_reloads_config_and_sends_update(tmp_path) -> None:
     assert [message.payload["config_revision"] for message in updates] == [1, 2]
     assert updates[-1].payload["label"] == "os1-new"
     assert updates[-1].payload["capabilities"] == ["heartbeat", "ping"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_keeps_last_known_good_policy_when_config_becomes_invalid(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("agent:\n  label: os1\nfeatures:\n  ping: true\n")
+    config = ConfigManager(config_path)
+    identity = AgentIdentityFile("host-1", "credential-1")
+    stop = asyncio.Event()
+    revisions: list[int] = []
+    heartbeats = 0
+
+    async def handler(websocket) -> None:
+        nonlocal heartbeats
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(
+            Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json()
+        )
+        first_update = Envelope.model_validate_json(await websocket.recv())
+        revisions.append(first_update.payload["config_revision"])
+        config_path.write_text("allowed_commands: invalid-value\n")
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.message_type is MessageType.CAPABILITIES_UPDATE:
+                revisions.append(message.payload["config_revision"])
+            if message.message_type is MessageType.HEARTBEAT:
+                heartbeats += 1
+                if heartbeats >= 2:
+                    stop.set()
+                    return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1.blackserv.eu",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=config,
+            heartbeat_interval=0.01,
+            config_poll_interval=0.005,
+            jitter_fn=lambda: 0.0,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert revisions == [1]
+    assert heartbeats >= 2
+    assert config.snapshot is not None
+    assert config.snapshot.revision == 1
+    assert config.snapshot.label == "os1"
