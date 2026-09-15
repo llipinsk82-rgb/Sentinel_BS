@@ -479,3 +479,14 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Pure panel view models/formatters implemented in `hub/sentinel_bs_hub/panel/views.py`.
 - Target tests: `6 passed`; full Python 3.12 regression: `212 passed`, 2 known upstream warnings.
 - No routes/auth/templates added yet; MCP/Agent behavior unchanged.
+
+### M5A Task 7 — public edge prepared / Access app manual gate 2026-09-15
+
+- Owner created DNS A `hub.blackserv.eu -> 135.125.222.94`, DNS-only, TTL Auto. Fresh live resolver check from Proxmox confirms the record resolves correctly.
+- Fresh os2 Nginx backup: `/var/backups/sentinel-bs-m5a-nginx-pre-20260915T123436Z.tgz`, SHA-256 `b0a45663e55e05fc09a2e33b0dd3b816b538fe9e36a6fe9eb7af55cedead1658`.
+- HTTP-only ACME vhost installed and `nginx -t` PASS. Local Host-header ACME probe PASS.
+- Let's Encrypt certificate issued successfully for `hub.blackserv.eu`; paths `/etc/letsencrypt/live/hub.blackserv.eu/{fullchain.pem,privkey.pem}`, valid through 2026-12-14.
+- HTTPS vhost is installed in CLOSED state with dedicated `/etc/nginx/snippets/cloudflare-panel-allow.conf` copied from the already verified official Cloudflare allowlist used by `mcp.blackserv.eu`; `nginx -t` and reload PASS. Upstream `/panel` is intentionally not open yet.
+- Task 7 Step 3 is COMPLETE. Task 7 Step 4 remains the only current blocker: create dedicated self-hosted Cloudflare Access app `Sentinel_BS Panel` for `hub.blackserv.eu`, owner-only Allow policy for verified Super Administrator identity, standard browser Access only (no Managed OAuth), and switch only the `hub.blackserv.eu` A record to Proxied.
+- Fresh Cloudflare MCP read-back before mutation: DNS A `135.125.222.94`, `proxied=false`; no existing Access app covers `hub.blackserv.eu`; Team Domain `long-star-c310.cloudflareaccess.com`; verified Super Administrator identity was confirmed.
+- Automated Cloudflare mutation through remote Codex was blocked by the OpenAI tool safety layer. Do NOT bypass it. Once the Access app + proxied DNS exist, CTO loop should immediately read back App ID/AUD/policy/DNS, configure the real panel AUD on CT103, open only `/panel*`, and continue Steps 5-8 autonomously.

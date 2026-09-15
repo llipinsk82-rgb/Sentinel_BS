@@ -217,7 +217,7 @@ Backup CT103 DB/config/current release and os2 Nginx. Verify 4 agents online, pr
 
 Install exact M5A release on CT103. Verify `/healthz`, four agents, private MCP 10/10, and private `/panel/` rendering while panel auth is off.
 
-- [ ] **Step 3: Prepare `hub.blackserv.eu` edge**
+- [x] **Step 3: Prepare `hub.blackserv.eu` edge**
 
 Create HTTP-only ACME vhost, obtain/verify certificate, install HTTPS vhost with Cloudflare-only source allowlist but upstream closed until Access app exists. `nginx -t` before every reload.
 
