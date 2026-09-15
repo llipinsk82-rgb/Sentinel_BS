@@ -1,3 +1,15 @@
+# M5B-1 Task 6 GREEN — 2026-09-16 night shift
+
+- Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
+- Task 6 committed: `b8946e9 feat: add root policy attestation trust`.
+- Focused Task 6 + authenticated WS regression: `22 passed`; `git diff --check` PASS before commit.
+- Implemented immutable enrollment/migration attestation-key binding, agent credential cannot replace trust, strict no-symlink/root-owned trust-file validation, root-only Ed25519 attestation seed, exact signed managed-config state challenge with host/nonce/expiry checks, installer/CLI wiring.
+- Removed only generated safe-editor `.bak.20260915-*` artifacts; no reset/clean. Main/live untouched.
+- Fresh pre-Task-7 baseline: agent/hub/session/M3A MCP regression `7 passed`; no existing `policy_manager_v1` negotiation implementation found.
+- NEXT: Task 7 RED compatibility matrix and generation-bound policy state challenge relay. Public MCP must remain exactly 10 tools.
+
+---
+
 # M5B-1 Task 2 GREEN — 2026-09-15 night shift
 
 - Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
