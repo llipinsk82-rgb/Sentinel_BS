@@ -1,3 +1,15 @@
+# M5B-1 Task 2 GREEN — 2026-09-15 night shift
+
+- Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
+- Task 1 remains complete: `074e494 feat: harden strict policy control models`; focused policy-model gate 22/22 PASS.
+- Task 2 complete: `7b56d59 feat: add signed policy protocol`.
+- Task 2 added strict Ed25519 `SignatureEnvelopeV1`, `PolicyConfirmationBindingV1`, `PolicyStateAttestationSignedV1`, `PolicyApplyAuthorizationV1`, canonical base64url verification, deterministic key IDs, exact signature length validation, known-byte Ed25519 fixtures, HELLO `policy_manager_v1` negotiation payload, four policy MessageType values, strict challenge/attestation/apply/result payloads and explicit rejection of authoritative `status=applied` from Agent.
+- Focused Task 2 regression: `tests/test_policy_crypto.py tests/test_protocol.py tests/test_agent_client.py tests/test_hub_agent_ws.py` => 19 passed, 2 known upstream warnings; shared compileall PASS; `git diff --check` PASS; safe-editor `.bak` files removed before commit.
+- Public MCP surface has not been changed; production/main untouched.
+- NEXT: Task 3 from `docs/superpowers/plans/2026-09-15-m5b-policy-manager.md`: RED tests for managed `AgentConfigV1` projection, stable root-authoritative `config_digest`, and legacy/unknown config remaining runnable but read-only/non-mutable for Policy Manager. Continue TDD without waiting for owner.
+
+---
+
 # M5B-1 design GREEN / implementation start — 2026-09-15
 
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`, branch `feature/m5b-policy-manager`, based on stable `origin/main=8165195f4e6fe072238a8fb27ff5a328ad2a2650` plus UX commit `9128e89`.
