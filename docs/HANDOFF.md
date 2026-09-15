@@ -98,11 +98,23 @@
 - Real staging Hub `panel_auth=off` na `127.0.0.1:18780`: `/healthz` 200, `/panel/` 200 z CSP + `Cache-Control: no-store`, `/api/hosts` 200 `[]`, clean shutdown.
 - Continuity checkpoint: revision 20. Produkcja/CT103/Nginx/Cloudflare nie były mutowane; `main` pozostaje M4B.
 
-## CURRENT NEXT ACTION — Task 7 controlled live rollout
+## Task 7 live rollout — Step 1-2 DONE (private-first)
 
-1. Fresh read-only preflight + backup readiness: CT103 current release/config/DB, 4/4 agents, private MCP 10/10, SentinelX/Franek Bridge, os2 Nginx/vhosts.
-2. Nie otwierać publicznego `/panel*` przy `panel_auth=off`. Zgodnie z zatwierdzonym kontraktem private-first: najpierw prywatny exact-release acceptance, następnie zamknięty edge, dedykowana Cloudflare Access app/AUD, dopiero potem `panel_auth=cloudflare-access` i publiczne `/panel*`.
-3. Push feature/main dopiero po pełnym M5A live acceptance i finalnych regression gates.
+- Fresh preflight: CT103 `running`, przed deployem M4B `6c91237ef59b2f8e8c4e47f474788833e0572f4c`, Hub active, `/healthz` PASS, 4/4 agents online; private MCP dokładnie 10/10 tools + `hosts_list` PASS; SentinelX active; Franek Bridge active; os2 `nginx -t` PASS i istniejące vhosty bez 5xx przy local-SNI smoke.
+- Preflight backup CT103: `/var/backups/sentinel-bs-m5a-preflight-20260914T235851Z/ct103-hub.tgz`, mode 0600, SHA-256 `ba01ef35db7d3d9ba3fc9c1b73c2a995dced3a47e15a1696cbc7c1e62c236d7e`.
+- Preflight backup os2: `/var/backups/sentinel-bs-m5a-preflight-20260914T235851Z/nginx.tgz`, mode 0600, SHA-256 `d18c57781e2a6c5845952aa5e7e0bdc5af9470d8077b297c9d231f8c3dfc190c`.
+- Exact M5A artifact checksum po transferze do CT103 zgodny: `f7b4fd9ed15ae89197c654f2c68b8f40d8c9c70202175d4220e5a0b09903c910`.
+- Private deploy M5A: CT103 current `4c686f6cfcabc3c42a835e1deb6ee661bb56f006`, Hub active; M4B env poza `SENTINEL_BS_PANEL_*` byte-equivalent hash PASS; `SENTINEL_BS_PANEL_AUTH_MODE=off` explicit.
+- Private acceptance po deployu: `/healthz` 200, `/panel/` 200 + CSP + `Cache-Control: no-store`, 4/4 agents online, private MCP nadal 10/10 + `hosts_list` PASS, brak ERROR/Traceback/Exception/failed w świeżym journalu.
+- Pierwszy deploy wrapper zwrócił FAIL wyłącznie dlatego, że CT103 nie ma `curl`; sam install i Hub były zdrowe. Próba rollback starym M4B installerem nie przełączyła `current`, ponieważ stary inactive release nie przechodził manifestu: zmieniony tracked runtime `.pyc`. Nie instalowano `curl` ani dodatkowych pakietów.
+- Rollback target naprawiony z wcześniej zachowanych deterministic M4B artifacts A/B: oba SHA-256 `bceba0989884b9c3c12a45606209bcd893daed3e286182a951461089213640ab`; fresh manifest verify `5405` entries PASS; offline venv rebuilt pod finalnym release path; rollback target manifest+venv verify PASS. Uszkodzona kopia zachowana jako `/opt/sentinel-bs/releases/.6c91237ef59b2f8e8c4e47f474788833e0572f4c.invalid-20260915T000254Z`. Działający M5A nie był podczas naprawy przełączany.
+
+## CURRENT NEXT ACTION — Task 7 Step 3
+
+1. Read-only DNS/certbot/edge discovery dla `hub.blackserv.eu`.
+2. Przygotować HTTP-only ACME vhost i cert, następnie HTTPS Cloudflare-source-only vhost, ale **bez upstream `/panel*`** dopóki dedykowana Access app/AUD nie istnieje i CT103 nie ma `panel_auth=cloudflare-access`.
+3. `nginx -t` przed każdym reload; rollback z preflight `nginx.tgz` przy FAIL.
+4. Push feature/main dopiero po pełnym M5A live acceptance i finalnych regression gates.
 
 ## Produkcja Sentinel_BS po M4B — nie regresować
 

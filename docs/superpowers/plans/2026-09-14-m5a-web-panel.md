@@ -209,11 +209,11 @@ Do not move `main` yet.
 
 **Systems:** CT103 Hub, os2 Nginx, Cloudflare zone `blackserv.eu`, hostname `hub.blackserv.eu`.
 
-- [ ] **Step 1: Preflight + backups**
+- [x] **Step 1: Preflight + backups**
 
 Backup CT103 DB/config/current release and os2 Nginx. Verify 4 agents online, private MCP 10/10, SentinelX operational, Franek Bridge active, existing os2 vhosts healthy.
 
-- [ ] **Step 2: Deploy Hub privately with panel auth off**
+- [x] **Step 2: Deploy Hub privately with panel auth off**
 
 Install exact M5A release on CT103. Verify `/healthz`, four agents, private MCP 10/10, and private `/panel/` rendering while panel auth is off.
 
