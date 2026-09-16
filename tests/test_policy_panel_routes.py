@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+import html
+import json
+import re
+
+from fastapi.testclient import TestClient
+
+from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+from sentinel_bs_hub.panel.policy_views import (
+    PolicyApplyView,
+    PolicyDiffRow,
+    PolicyPanelSnapshot,
+    PolicyReviewView,
+)
+from sentinel_bs_hub.panel.routes import build_panel_app
+from sentinel_bs_shared.policy_control import PolicyDocumentV1
+
+
+HOST_ID = "host-alpha"
+DIGEST = "a" * 64
+DESIRED_DIGEST = "b" * 64
+
+
+class _Registry:
+    def public_hosts(self):
+        return [
+            {
+                "host_id": HOST_ID,
+                "hostname": "alpha.blackserv.eu",
+                "label": "Alpha",
+                "agent_version": "0.2.0",
+                "status": "online",
+                "last_seen_at": None,
+                "capabilities": ["exec", "read"],
+                "capabilities_hash": "caps",
+                "config_revision": 7,
+            }
+        ]
+
+
+class _Jobs:
+    def list_recent(self, *, host_id=None, limit=50):
+        return []
+
+
+class _Audit:
+    def recent(self, *, host_id=None, operation=None, limit=100):
+        return []
+
+
+class _SubjectMiddleware:
+    def __init__(self, app, subject: str | None):
+        self.app = app
+        self.subject = subject
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and self.subject is not None:
+            scope = dict(scope)
+            scope["sentinel_bs.panel_subject"] = self.subject
+        await self.app(scope, receive, send)
+
+
+class _Backend:
+    def __init__(self, *, editable: bool = True, reason: str | None = None):
+        self.snapshot_value = PolicyPanelSnapshot(
+            host_id=HOST_ID,
+            display_name="Alpha",
+            policy=PolicyDocumentV1.model_validate(
+                {
+                    "allowed_commands": [
+                        {
+                            "command": "<img src=x onerror=alert(1)>",
+                            "allowed_subcommands": ["--version"],
+                            "privileged": False,
+                        }
+                    ],
+                    "file_ops": {"paths": [{"path": "/opt/sandbox", "access": "rw"}]},
+                    "services": {
+                        "demo": {
+                            "unit": "demo.service",
+                            "actions": ["status", "restart"],
+                            "privileged": False,
+                        }
+                    },
+                    "features": {
+                        "exec": True,
+                        "script_run": False,
+                        "files": True,
+                        "services": True,
+                        "git": False,
+                        "heartbeat": True,
+                    },
+                    "limits": {
+                        "max_timeout_seconds": 120,
+                        "max_output_bytes": 65536,
+                        "max_read_bytes": 262144,
+                        "max_write_bytes": 262144,
+                        "max_parallel_jobs": 2,
+                        "job_cache_size": 128,
+                    },
+                }
+            ),
+            config_digest=DIGEST,
+            config_revision=7,
+            editable=editable,
+            read_only_reason=reason,
+            state="ready",
+        )
+        self.review_value = PolicyReviewView(
+            review_id="00000000-0000-0000-0000-000000000111",
+            host_id=HOST_ID,
+            base_config_digest=DIGEST,
+            desired_config_digest=DESIRED_DIGEST,
+            risk="high_risk",
+            diff=(
+                PolicyDiffRow(
+                    domain="commands",
+                    action="add",
+                    key="sudo",
+                    before="Not allowed",
+                    after="Privileged command",
+                ),
+            ),
+        )
+        self.apply_value = PolicyApplyView(status="conflict", observed_config_digest="c" * 64)
+        self.review_calls = []
+        self.apply_calls = []
+
+    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+        assert host_id == HOST_ID
+        return self.snapshot_value
+
+    async def review(self, host_id: str, desired: PolicyDocumentV1, actor: str) -> PolicyReviewView:
+        self.review_calls.append((host_id, desired, actor))
+        return self.review_value
+
+    async def get_review(self, review_id: str) -> PolicyReviewView | None:
+        return self.review_value if review_id == self.review_value.review_id else None
+
+    async def apply(self, host_id: str, review_id: str, actor: str) -> PolicyApplyView:
+        self.apply_calls.append((host_id, review_id, actor))
+        return self.apply_value
+
+
+def _security(tmp_path, *, enabled: bool = True) -> PolicyManagerSecuritySettings:
+    if not enabled:
+        return PolicyManagerSecuritySettings.from_values(mode="off")
+    owners = tmp_path / "owners.json"
+    owners.write_text('{"version":1,"subjects":["owner-sub"]}', encoding="utf-8")
+    owners.chmod(0o640)
+    csrf = tmp_path / "csrf.key"
+    csrf.write_bytes(b"c" * 32)
+    csrf.chmod(0o640)
+    signing = tmp_path / "signing.key"
+    signing.write_bytes(b"s" * 32)
+    signing.chmod(0o640)
+    return PolicyManagerSecuritySettings.from_values(
+        mode="enabled",
+        panel_auth_mode="cloudflare-access",
+        public_origin="https://hub.example",
+        owner_subjects_file=owners,
+        csrf_secret_file=csrf,
+        signing_key_file=signing,
+        enforce_root_owner=False,
+    )
+
+
+def _client(tmp_path, *, subject="owner-sub", enabled=True, editable=True, reason=None):
+    backend = _Backend(editable=editable, reason=reason)
+    app = build_panel_app(
+        registry=_Registry(),
+        jobs=_Jobs(),
+        audit=_Audit(),
+        storage=None,
+        policy_security=_security(tmp_path, enabled=enabled),
+        policy_backend=backend,
+    )
+    return TestClient(_SubjectMiddleware(app, subject)), backend
+
+
+def _csrf(response_text: str) -> str:
+    match = re.search(r'name="csrf_token" value="([^"]+)"', response_text)
+    assert match is not None
+    return html.unescape(match.group(1))
+
+
+def _desired_json(backend: _Backend) -> str:
+    return json.dumps(
+        backend.snapshot_value.policy.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def test_policy_mode_off_has_read_only_page_and_no_mutation_routes(tmp_path):
+    client, _ = _client(tmp_path, enabled=False)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    assert page.status_code == 200
+    assert "Policy Manager is disabled" in page.text
+    assert client.post(f"/policy/{HOST_ID}/review").status_code in {404, 405}
+    assert client.post(f"/policy/{HOST_ID}/apply").status_code in {404, 405}
+
+
+def test_owner_policy_page_renders_compact_editor_and_escapes_hostile_values(tmp_path):
+    client, _ = _client(tmp_path)
+    response = client.get(f"/policy/{HOST_ID}/commands")
+    assert response.status_code == 200
+    assert "Policy version aaaaaaaa" in response.text
+    assert "Config rev 7" in response.text
+    assert "Commands" in response.text
+    assert "Paths" in response.text
+    assert "Services" in response.text
+    assert "Capabilities" in response.text
+    assert "Limits" in response.text
+    assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
+    assert "<img src=x onerror=alert(1)>" not in response.text
+    assert "Review changes" in response.text
+    assert 'data-policy-editor="commands"' in response.text
+
+
+def test_legacy_host_is_visible_but_read_only_with_reason(tmp_path):
+    client, _ = _client(
+        tmp_path,
+        editable=False,
+        reason="Agent does not support policy_manager_v1",
+    )
+    response = client.get(f"/policy/{HOST_ID}/paths")
+    assert response.status_code == 200
+    assert "Read only" in response.text
+    assert "Agent does not support policy_manager_v1" in response.text
+    assert "Review changes" not in response.text
+
+
+def test_review_requires_owner_exact_origin_and_csrf(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(page.text)
+    body = {"csrf_token": token, "desired_policy_json": _desired_json(backend)}
+
+    assert client.post(f"/policy/{HOST_ID}/review", data=body).status_code == 403
+    assert (
+        client.post(
+            f"/policy/{HOST_ID}/review",
+            data=body,
+            headers={"Origin": "https://evil.example"},
+        ).status_code
+        == 403
+    )
+
+    non_owner, _ = _client(tmp_path, subject="not-owner")
+    non_owner_page = non_owner.get(f"/policy/{HOST_ID}/commands")
+    assert non_owner_page.status_code == 200
+    assert "Read only" in non_owner_page.text
+    assert (
+        non_owner.post(
+            f"/policy/{HOST_ID}/review",
+            data=body,
+            headers={"Origin": "https://hub.example"},
+        ).status_code
+        == 403
+    )
+
+    accepted = client.post(
+        f"/policy/{HOST_ID}/review",
+        data=body,
+        headers={"Origin": "https://hub.example"},
+    )
+    assert accepted.status_code == 200
+    assert backend.review_calls[0][2] == "cf-access:owner-sub"
+
+
+def test_review_renders_authoritative_diff_and_high_risk_confirmation(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(page.text)
+    review = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={"csrf_token": token, "desired_policy_json": _desired_json(backend)},
+        headers={"Origin": "https://hub.example"},
+    )
+    assert review.status_code == 200
+    assert "High-risk expansion" in review.text
+    assert "sudo" in review.text
+    assert "Not allowed" in review.text
+    assert "Privileged command" in review.text
+    assert 'data-initial-focus="cancel"' in review.text
+    assert "Apply policy" in review.text
+
+
+def test_apply_conflict_preserves_review_and_unknown_never_claims_applied(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(page.text)
+
+    conflict = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": token,
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert conflict.status_code == 200
+    assert 'data-policy-state="conflict"' in conflict.text
+    assert "Policy changed since review" in conflict.text
+    assert "Apply policy" in conflict.text
+    assert "disabled" in conflict.text
+    assert "Applied" not in conflict.text
+
+    backend.apply_value = PolicyApplyView(status="unknown", observed_config_digest=None)
+    unknown = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": token,
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert unknown.status_code == 200
+    assert 'data-policy-state="unknown"' in unknown.text
+    assert "Apply outcome is unknown" in unknown.text
+    assert "Applied" not in unknown.text
+
+
+def test_owner_editor_exposes_structured_controls_for_every_policy_domain(tmp_path):
+    client, _ = _client(tmp_path)
+    expectations = {
+        "commands": ("data-policy-command", "data-policy-subcommands", 'data-policy-add="command"'),
+        "paths": ("data-policy-path", "data-policy-access", 'data-policy-add="path"'),
+        "services": ("data-policy-service-name", "data-policy-service-unit", 'data-policy-add="service"'),
+        "capabilities": ("data-policy-feature", "exec", "heartbeat"),
+        "limits": ("data-policy-limit", "max_parallel_jobs", "max_timeout_seconds"),
+    }
+    for domain, markers in expectations.items():
+        response = client.get(f"/policy/{HOST_ID}/{domain}")
+        assert response.status_code == 200
+        for marker in markers:
+            assert marker in response.text
+
+
+def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "hub"
+        / "sentinel_bs_hub"
+        / "panel"
+        / "static"
+        / "panel.js"
+    ).read_text(encoding="utf-8")
+    assert "syncPolicyDraft" in script
+    assert "JSON.parse" in script
+    assert "data-policy-add" in script
+    assert "data-policy-remove" in script
+    assert "data-policy-limit" in script
+
+
+def test_applied_state_updates_trusted_policy_version_oob(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(page.text)
+    backend.apply_value = PolicyApplyView(status="applied", observed_config_digest="d" * 64)
+    response = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": token,
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert response.status_code == 200
+    assert 'id="policy-version"' in response.text
+    assert 'hx-swap-oob="outerHTML"' in response.text
+    assert "Policy version dddddddd" in response.text

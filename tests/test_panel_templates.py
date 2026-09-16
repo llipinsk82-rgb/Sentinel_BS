@@ -36,10 +36,17 @@ def test_templates_use_only_local_assets_and_safe_rendering():
     assert "https://" not in lowered
     assert "http://" not in lowered
     assert "|safe" not in combined
-    assert "hx-post" not in lowered
-    assert "hx-put" not in lowered
-    assert "hx-patch" not in lowered
-    assert "hx-delete" not in lowered
+
+    non_policy = [
+        path
+        for path in templates
+        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html"}
+    ]
+    legacy = "\n".join(path.read_text(encoding="utf-8") for path in non_policy).lower()
+    assert "hx-post" not in legacy
+    assert "hx-put" not in legacy
+    assert "hx-patch" not in legacy
+    assert "hx-delete" not in legacy
     assert "hx-get" in lowered
     base_template = (PANEL_DIR / "templates" / "base.html").read_text(encoding="utf-8")
     assert "htmx.min.js" in base_template
@@ -52,3 +59,57 @@ def test_panel_js_has_non_modal_refresh_failure_indicator():
     script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
     assert "htmx:responseError" in script
     assert ".refresh-warning" in script
+
+
+def test_policy_templates_are_local_and_never_disable_autoescaping() -> None:
+    template_paths = [
+        PANEL_DIR / "templates" / "policy.html",
+        PANEL_DIR / "templates" / "partials" / "policy_editor.html",
+        PANEL_DIR / "templates" / "partials" / "policy_review.html",
+    ]
+    for path in template_paths:
+        text = path.read_text(encoding="utf-8")
+        assert "|safe" not in text
+        assert "http://" not in text
+        assert "https://" not in text
+
+
+def test_policy_ui_has_no_native_browser_confirmation_primitives() -> None:
+    text = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
+    assert "confirm(" not in text
+    assert "prompt(" not in text
+    assert "alert(" not in text
+    assert "data-policy-dialog" in text
+    assert "data-dirty-policy" in text
+
+
+def test_host_detail_exposes_deep_link_to_policy_manager() -> None:
+    text = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
+    assert "/policy/" in text
+    assert "/commands" in text
+
+
+def test_policy_editor_contains_all_domains_and_accessible_state_regions() -> None:
+    text = (PANEL_DIR / "templates" / "policy.html").read_text(encoding="utf-8")
+    for domain in ("commands", "paths", "services", "capabilities", "limits"):
+        assert f'/{domain}' in text
+    assert 'aria-live="polite"' in text
+    assert 'data-policy-status' in text
+    assert 'data-policy-version' in text
+
+
+def test_high_risk_confirmation_defaults_focus_to_cancel() -> None:
+    text = (PANEL_DIR / "templates" / "partials" / "policy_review.html").read_text(encoding="utf-8")
+    assert 'data-initial-focus="cancel"' in text
+    assert "High-risk expansion" in text
+    assert "autofocus" in text
+
+
+def test_policy_page_has_app_owned_unsaved_changes_guard() -> None:
+    page = (PANEL_DIR / "templates" / "policy.html").read_text(encoding="utf-8")
+    script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
+    assert "data-policy-dirty-dialog" in page
+    assert "Keep editing" in page
+    assert "Discard changes" in page
+    assert "data-policy-dirty-dialog" in script
+    assert "data-policy-discard" in script

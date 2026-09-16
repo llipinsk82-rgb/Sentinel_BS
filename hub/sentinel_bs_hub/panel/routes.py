@@ -3,14 +3,30 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Protocol, Sequence
+from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
+
+from sentinel_bs_shared.policy_control import PolicyDocumentV1
 
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
+from .policy_security import (
+    PolicyManagerSecuritySettings,
+    PolicySecurityError,
+    issue_csrf_token,
+    verify_csrf_request,
+)
+from .policy_views import (
+    POLICY_DOMAINS,
+    PolicyApplyView,
+    PolicyPanelSnapshot,
+    PolicyReviewView,
+)
 from .views import build_audit_rows, build_dashboard_view, build_host_view, build_job_rows
 
 _PANEL_DIR = Path(__file__).resolve().parent
@@ -60,6 +76,85 @@ class AuditReader(Protocol):
         operation: str | None = None,
         limit: int = 100,
     ) -> list[AuditEvent]: ...
+
+
+class PolicyPanelBackend(Protocol):
+    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot: ...
+
+    async def review(
+        self,
+        host_id: str,
+        desired: PolicyDocumentV1,
+        actor: str,
+    ) -> PolicyReviewView: ...
+
+    async def get_review(self, review_id: str) -> PolicyReviewView | None: ...
+
+    async def apply(
+        self,
+        host_id: str,
+        review_id: str,
+        actor: str,
+    ) -> PolicyApplyView: ...
+
+
+def _request_subject(request: Request) -> str:
+    value = request.scope.get("sentinel_bs.panel_subject")
+    return value if isinstance(value, str) else ""
+
+
+def _origin_headers(request: Request) -> list[bytes]:
+    return [value for key, value in request.scope.get("headers", []) if key.lower() == b"origin"]
+
+
+async def _urlencoded_fields(request: Request) -> dict[str, list[str]]:
+    content_type = request.headers.get("content-type", "")
+    if not content_type.lower().startswith("application/x-www-form-urlencoded"):
+        raise HTTPException(status_code=400, detail="invalid form")
+    body = await request.body()
+    if len(body) > 1_048_576:
+        raise HTTPException(status_code=413, detail="form too large")
+    try:
+        text = body.decode("utf-8", "strict")
+        pairs = parse_qsl(
+            text,
+            keep_blank_values=True,
+            strict_parsing=False,
+            max_num_fields=64,
+            encoding="utf-8",
+            errors="strict",
+        )
+    except (UnicodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="invalid form") from exc
+    fields: dict[str, list[str]] = {}
+    for key, value in pairs:
+        fields.setdefault(key, []).append(value)
+    return fields
+
+
+def _one_field(fields: dict[str, list[str]], name: str, *, required: bool = True) -> str:
+    values = fields.get(name, [])
+    if len(values) != 1 or (required and not values[0]):
+        raise HTTPException(status_code=400, detail="invalid form")
+    return values[0]
+
+
+def _mutation_actor(
+    request: Request,
+    fields: dict[str, list[str]],
+    security: PolicyManagerSecuritySettings,
+) -> str:
+    subject = _request_subject(request)
+    try:
+        verify_csrf_request(
+            security,
+            subject=subject,
+            origins=_origin_headers(request),
+            tokens=fields.get("csrf_token", []),
+        )
+        return security.require_owner(subject)
+    except PolicySecurityError as exc:
+        raise HTTPException(status_code=403, detail="forbidden") from exc
 
 
 def _clamped_limit(request: Request, *, default: int = 100) -> int:
@@ -117,12 +212,22 @@ def _audit_rows(
     return build_audit_rows(events, _host_names(hosts))
 
 
-def build_panel_app(*, registry: RegistryReader, jobs: JobReader, audit: AuditReader, storage) -> FastAPI:
+def build_panel_app(
+    *,
+    registry: RegistryReader,
+    jobs: JobReader,
+    audit: AuditReader,
+    storage,
+    policy_security: PolicyManagerSecuritySettings | None = None,
+    policy_backend: PolicyPanelBackend | None = None,
+) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
     app.state.jobs = jobs
     app.state.audit = audit
     app.state.storage = storage
+    app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
+    app.state.policy_backend = policy_backend
     app.mount("/static", StaticFiles(directory=_PANEL_DIR / "static"), name="static")
 
     @app.middleware("http")
@@ -208,6 +313,153 @@ def build_panel_app(*, registry: RegistryReader, jobs: JobReader, audit: AuditRe
             "audit.html",
             {"rows": rows, "hosts": hosts, "selected_host": host_id, "selected_operation": operation, "limit": limit},
         )
+
+    @app.get("/policy")
+    async def policy_index(request: Request):
+        hosts = registry.public_hosts()
+        if not hosts:
+            raise HTTPException(status_code=404, detail="no hosts")
+        host_id = str(hosts[0].get("host_id") or "")
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/policy/{host_id}/commands",
+            status_code=307,
+        )
+
+    @app.get("/policy/{host_id}/{domain}", response_class=HTMLResponse)
+    async def policy_page(request: Request, host_id: str, domain: str):
+        if domain not in POLICY_DOMAINS:
+            raise HTTPException(status_code=404, detail="unknown policy domain")
+        hosts = registry.public_hosts()
+        host = _find_host(hosts, host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+
+        security = app.state.policy_security
+        backend = app.state.policy_backend
+        display_name = str(host.get("label") or host.get("hostname") or host_id)
+        if security.mode == "off":
+            snapshot = PolicyPanelSnapshot(
+                host_id=host_id,
+                display_name=display_name,
+                policy=None,
+                config_digest=None,
+                config_revision=int(host.get("config_revision") or 0) or None,
+                editable=False,
+                read_only_reason="Policy Manager is disabled",
+                state="read_only",
+            )
+            owner = False
+        elif backend is None:
+            snapshot = PolicyPanelSnapshot(
+                host_id=host_id,
+                display_name=display_name,
+                policy=None,
+                config_digest=None,
+                config_revision=int(host.get("config_revision") or 0) or None,
+                editable=False,
+                read_only_reason="Policy state is unavailable",
+                state="error",
+            )
+            owner = False
+        else:
+            snapshot = await backend.snapshot(host_id)
+            subject = _request_subject(request)
+            try:
+                security.require_owner(subject)
+                owner = True
+            except PolicySecurityError:
+                owner = False
+            if snapshot.editable and not owner:
+                snapshot = PolicyPanelSnapshot(
+                    host_id=snapshot.host_id,
+                    display_name=snapshot.display_name,
+                    policy=snapshot.policy,
+                    config_digest=snapshot.config_digest,
+                    config_revision=snapshot.config_revision,
+                    editable=False,
+                    read_only_reason="Your account has read-only access",
+                    state="read_only",
+                )
+
+        csrf_token = None
+        if security.mode == "enabled" and snapshot.editable and owner:
+            csrf_token = issue_csrf_token(security, _request_subject(request))
+        desired_policy_json = (
+            snapshot.policy.model_dump_json(exclude_none=False)
+            if snapshot.policy is not None
+            else ""
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "policy.html",
+            {
+                "host": host,
+                "snapshot": snapshot,
+                "domain": domain,
+                "domains": POLICY_DOMAINS,
+                "csrf_token": csrf_token,
+                "desired_policy_json": desired_policy_json,
+                "policy_enabled": security.mode == "enabled",
+            },
+        )
+
+    if app.state.policy_security.mode == "enabled":
+
+        @app.post("/policy/{host_id}/review", response_class=HTMLResponse)
+        async def policy_review(request: Request, host_id: str):
+            hosts = registry.public_hosts()
+            if _find_host(hosts, host_id) is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            backend = app.state.policy_backend
+            if backend is None:
+                raise HTTPException(status_code=503, detail="policy backend unavailable")
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            raw_policy = _one_field(fields, "desired_policy_json")
+            try:
+                desired = PolicyDocumentV1.model_validate_json(raw_policy)
+            except (ValidationError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="invalid policy") from exc
+            review = await backend.review(host_id, desired, actor)
+            token = issue_csrf_token(app.state.policy_security, _request_subject(request))
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "partials/policy_review.html",
+                {
+                    "review": review,
+                    "apply_state": None,
+                    "csrf_token": token,
+                },
+            )
+
+        @app.post("/policy/{host_id}/apply", response_class=HTMLResponse)
+        async def policy_apply(request: Request, host_id: str):
+            hosts = registry.public_hosts()
+            if _find_host(hosts, host_id) is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            backend = app.state.policy_backend
+            if backend is None:
+                raise HTTPException(status_code=503, detail="policy backend unavailable")
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            review_id = _one_field(fields, "review_id")
+            review = await backend.get_review(review_id)
+            if review is None or review.host_id != host_id:
+                raise HTTPException(status_code=404, detail="unknown policy review")
+            confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
+            if review.risk != "no_expansion" and confirmation != "confirmed":
+                raise HTTPException(status_code=400, detail="confirmation required")
+            apply_state = await backend.apply(host_id, review_id, actor)
+            token = issue_csrf_token(app.state.policy_security, _request_subject(request))
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "partials/policy_review.html",
+                {
+                    "review": review,
+                    "apply_state": apply_state,
+                    "csrf_token": token,
+                },
+            )
 
     @app.get("/fragments/dashboard", response_class=HTMLResponse)
     async def dashboard_fragment(request: Request):

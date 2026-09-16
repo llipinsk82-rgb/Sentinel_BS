@@ -9,10 +9,151 @@
     if (node) node.hidden = true;
   };
 
+  const markPolicyDirty = (target) => {
+    const form = target.closest && target.closest('[data-policy-form]');
+    if (!form) return;
+    form.setAttribute('data-dirty-policy', 'true');
+    const counter = form.querySelector('[data-dirty-count]');
+    if (counter) counter.textContent = 'Unsaved policy changes';
+  };
+
+  const focusPolicyDialog = (root) => {
+    const dialog = root.querySelector && root.querySelector('[data-policy-dialog][open]');
+    if (!dialog) return;
+    const cancel = dialog.querySelector('[data-policy-dialog-cancel]');
+    if (cancel) cancel.focus();
+  };
+
+  const csvValues = (value) => value.split(',').map((item) => item.trim()).filter(Boolean);
+
+  const syncPolicyDraft = (form) => {
+    const holder = form.querySelector('textarea[name="desired_policy_json"]');
+    if (!holder) return;
+    const draft = JSON.parse(holder.value);
+    const domain = form.getAttribute('data-policy-editor');
+    if (domain === 'commands') {
+      draft.allowed_commands = Array.from(form.querySelectorAll('[data-policy-row="command"]')).map((row) => {
+        const subcommands = csvValues(row.querySelector('[data-policy-subcommands]').value);
+        return {
+          command: row.querySelector('[data-policy-command]').value,
+          allowed_subcommands: subcommands.length ? subcommands : null,
+          privileged: row.querySelector('[data-policy-privileged]').checked,
+        };
+      });
+    } else if (domain === 'paths') {
+      draft.file_ops.paths = Array.from(form.querySelectorAll('[data-policy-row="path"]')).map((row) => ({
+        path: row.querySelector('[data-policy-path]').value,
+        access: row.querySelector('[data-policy-access]').value,
+      }));
+    } else if (domain === 'services') {
+      const services = {};
+      form.querySelectorAll('[data-policy-row="service"]').forEach((row) => {
+        const name = row.querySelector('[data-policy-service-name]').value;
+        services[name] = {
+          unit: row.querySelector('[data-policy-service-unit]').value,
+          actions: csvValues(row.querySelector('[data-policy-service-actions]').value),
+          privileged: row.querySelector('[data-policy-privileged]').checked,
+        };
+      });
+      draft.services = services;
+    } else if (domain === 'capabilities') {
+      form.querySelectorAll('[data-policy-feature]').forEach((input) => {
+        draft.features[input.getAttribute('data-policy-feature')] = input.checked;
+      });
+    } else if (domain === 'limits') {
+      form.querySelectorAll('[data-policy-limit]').forEach((input) => {
+        draft.limits[input.getAttribute('data-policy-limit')] = Number.parseInt(input.value, 10);
+      });
+    }
+    holder.value = JSON.stringify(draft);
+  };
+
+  let pendingPolicyHref = null;
+
+  const openDirtyPolicyGuard = (href) => {
+    const dialog = document.querySelector('[data-policy-dirty-dialog]');
+    if (!dialog) return false;
+    pendingPolicyHref = href;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    const keep = dialog.querySelector('[data-policy-keep]');
+    if (keep) keep.focus();
+    return true;
+  };
+
+  const addPolicyRow = (button) => {
+    const form = button.closest('[data-policy-form]');
+    if (!form) return;
+    const kind = button.getAttribute('data-policy-add');
+    const template = form.querySelector(`[data-policy-template="${kind}"]`);
+    const containers = { command: 'commands', path: 'paths', service: 'services' };
+    const target = form.querySelector(`[data-policy-rows="${containers[kind] || ''}"]`);
+    if (!template || !target) return;
+    target.appendChild(template.content.cloneNode(true));
+    markPolicyDirty(button);
+    const rows = target.querySelectorAll('[data-policy-row]');
+    const newest = rows[rows.length - 1];
+    const first = newest && newest.querySelector('input,select,button');
+    if (first) first.focus();
+  };
+
   document.body.addEventListener('htmx:responseError', showWarning);
   document.body.addEventListener('htmx:sendError', showWarning);
   document.body.addEventListener('htmx:timeout', showWarning);
   document.body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail && event.detail.successful) clearWarning();
+  });
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    focusPolicyDialog(event.detail && event.detail.target ? event.detail.target : document);
+  });
+  document.body.addEventListener('input', (event) => markPolicyDirty(event.target));
+  document.body.addEventListener('change', (event) => markPolicyDirty(event.target));
+  document.body.addEventListener('submit', (event) => {
+    const form = event.target.closest && event.target.closest('[data-policy-form]');
+    if (form) syncPolicyDraft(form);
+  }, true);
+  document.body.addEventListener('click', (event) => {
+    const link = event.target.closest && event.target.closest('a[href]');
+    const dirty = document.querySelector('[data-policy-form][data-dirty-policy="true"]');
+    if (link && dirty && !link.closest('[data-policy-dirty-dialog]')) {
+      if (openDirtyPolicyGuard(link.href)) {
+        event.preventDefault();
+        return;
+      }
+    }
+    const keep = event.target.closest && event.target.closest('[data-policy-keep]');
+    if (keep) {
+      const dialog = keep.closest('[data-policy-dirty-dialog]');
+      if (dialog && typeof dialog.close === 'function') dialog.close();
+      else if (dialog) dialog.removeAttribute('open');
+      pendingPolicyHref = null;
+      return;
+    }
+    const discard = event.target.closest && event.target.closest('[data-policy-discard]');
+    if (discard) {
+      if (dirty) dirty.setAttribute('data-dirty-policy', 'false');
+      const href = pendingPolicyHref;
+      pendingPolicyHref = null;
+      if (href) window.location.assign(href);
+      return;
+    }
+    const add = event.target.closest && event.target.closest('[data-policy-add]');
+    if (add) {
+      addPolicyRow(add);
+      return;
+    }
+    const remove = event.target.closest && event.target.closest('[data-policy-remove]');
+    if (remove) {
+      const form = remove.closest('[data-policy-form]');
+      const row = remove.closest('[data-policy-row]');
+      if (row) row.remove();
+      if (form) markPolicyDirty(form);
+      return;
+    }
+    const cancel = event.target.closest && event.target.closest('[data-policy-dialog-cancel]');
+    if (!cancel) return;
+    const dialog = cancel.closest('[data-policy-dialog]');
+    if (dialog && typeof dialog.close === 'function') dialog.close();
+    else if (dialog) dialog.removeAttribute('open');
   });
 })();
