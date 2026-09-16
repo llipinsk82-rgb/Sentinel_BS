@@ -352,7 +352,25 @@ class AgentRuntime:
                             helper = await self.privileged_client.apply_policy(
                                 apply_payload.authorization
                             )
-                        except PolicyControlError:
+                        except PolicyControlError as exc:
+                            failure = PolicyApplyResultPayloadV1(
+                                request_id=apply_payload.request_id,
+                                status=(
+                                    "unknown"
+                                    if exc.error_code == "invalid_helper_response"
+                                    else "failed"
+                                ),
+                                observed_config_digest=None,
+                                runtime_config_revision=None,
+                                safe_error_code=exc.error_code,
+                            )
+                            await send_envelope(
+                                Envelope.new(
+                                    MessageType.POLICY_APPLY_RESULT,
+                                    host_id=self.identity.host_id,
+                                    payload=failure.model_dump(mode="json"),
+                                )
+                            )
                             continue
                         status = str(helper["status"])
                         request_id = str(helper["request_id"])

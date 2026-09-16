@@ -45,7 +45,7 @@ async def test_policy_apply_waiter_is_generation_bound_and_result_is_transport_o
     sessions=AgentSessionRegistry(); ws=WS(); handle=sessions.connect("h",ws,control_features=frozenset({"policy_manager_v1"}))
     rid=str(uuid4())
     signed=SignatureEnvelopeV1(key_id="ed25519-sha256:"+"11"*32,payload_b64u="e30",signature_b64u=base64.urlsafe_b64encode(b"s"*64).rstrip(b"=").decode())
-    payload=PolicyApplyPayloadV1(authorization=signed)
+    payload=PolicyApplyPayloadV1(request_id=rid, authorization=signed)
     task=asyncio.create_task(sessions.request_policy_apply("h",rid,payload,timeout=1)); await asyncio.sleep(0)
     assert ws.sent[-1].message_type is MessageType.POLICY_APPLY
     result=PolicyApplyResultPayloadV1(request_id=rid,status="helper_success",observed_config_digest="a"*64,runtime_config_revision=2)
@@ -58,7 +58,14 @@ async def test_stale_session_cannot_resolve_policy_apply():
     sessions=AgentSessionRegistry(); ws=WS(); old=sessions.connect("h",ws,control_features=frozenset({"policy_manager_v1"})); sessions.disconnect("h",old)
     ws2=WS(); current=sessions.connect("h",ws2,control_features=frozenset({"policy_manager_v1"})); rid=str(uuid4())
     signed=SignatureEnvelopeV1(key_id="ed25519-sha256:"+"11"*32,payload_b64u="e30",signature_b64u=base64.urlsafe_b64encode(b"s"*64).rstrip(b"=").decode())
-    task=asyncio.create_task(sessions.request_policy_apply("h",rid,PolicyApplyPayloadV1(authorization=signed),timeout=1)); await asyncio.sleep(0)
+    task=asyncio.create_task(
+        sessions.request_policy_apply(
+            "h",
+            rid,
+            PolicyApplyPayloadV1(request_id=rid, authorization=signed),
+            timeout=1,
+        )
+    ); await asyncio.sleep(0)
     result=PolicyApplyResultPayloadV1(request_id=rid,status="conflict",observed_config_digest="b"*64)
     assert sessions.resolve_policy_apply("h",old,result) is False
     assert sessions.resolve_policy_apply("h",current,result) is True

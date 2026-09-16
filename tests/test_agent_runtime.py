@@ -486,7 +486,10 @@ async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path) -> None:
             Envelope.new(
                 MessageType.POLICY_APPLY,
                 host_id=hello.host_id,
-                payload=PolicyApplyPayloadV1(authorization=authorization).model_dump(mode="json"),
+                payload=PolicyApplyPayloadV1(
+                    request_id=request_id,
+                    authorization=authorization,
+                ).model_dump(mode="json"),
             ).model_dump_json()
         )
         while True:
@@ -622,7 +625,11 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
 
     from sentinel_bs_agent.privileged import PolicyControlError
     from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
-    from sentinel_bs_shared.protocol import HelloAckPayloadV1, PolicyApplyPayloadV1
+    from sentinel_bs_shared.protocol import (
+        HelloAckPayloadV1,
+        PolicyApplyPayloadV1,
+        PolicyApplyResultPayloadV1,
+    )
 
     config_path = tmp_path / "config.yaml"
     python_name = Path(sys.executable).name
@@ -634,6 +641,8 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
     identity = AgentIdentityFile("host-policy-apply-helper-failure", "credential")
     stop = asyncio.Event()
     job_messages: list[Envelope] = []
+    apply_results: list[PolicyApplyResultPayloadV1] = []
+    request_id = "00000000-0000-0000-0000-000000000124"
 
     class FakePrivilegedClient:
         async def apply_policy(self, authorization):
@@ -688,12 +697,18 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
             Envelope.new(
                 MessageType.POLICY_APPLY,
                 host_id=hello.host_id,
-                payload=PolicyApplyPayloadV1(authorization=authorization).model_dump(mode="json"),
+                payload=PolicyApplyPayloadV1(
+                    request_id=request_id,
+                    authorization=authorization,
+                ).model_dump(mode="json"),
             ).model_dump_json()
         )
 
         while True:
             message = Envelope.model_validate_json(await websocket.recv())
+            if message.message_type is MessageType.POLICY_APPLY_RESULT:
+                apply_results.append(PolicyApplyResultPayloadV1.model_validate(message.payload))
+                continue
             if message.job_id != "survive-apply-helper-failure":
                 continue
             job_messages.append(message)
@@ -720,3 +735,9 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
     ]
     assert job_messages[-1].payload["status"] == "success"
     assert job_messages[-1].payload["stdout"].strip() == "ok"
+
+    assert len(apply_results) == 1
+    assert apply_results[0].request_id == request_id
+    assert apply_results[0].status == "failed"
+    assert apply_results[0].observed_config_digest is None
+    assert apply_results[0].safe_error_code == "privileged_helper_unavailable"

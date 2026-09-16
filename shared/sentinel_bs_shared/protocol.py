@@ -133,7 +133,13 @@ class PolicyStateAttestationPayloadV1(_StrictPayload):
 
 class PolicyApplyPayloadV1(_StrictPayload):
     version: Literal["policy-apply-envelope-v1"] = "policy-apply-envelope-v1"
+    request_id: str
     authorization: SignatureEnvelopeV1
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
 
 
 class PolicyApplyResultPayloadV1(_StrictPayload):

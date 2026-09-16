@@ -169,6 +169,10 @@ def test_policy_envelope_payloads_embed_strict_signature_envelope() -> None:
         challenge_id="00000000-0000-0000-0000-000000000022",
         attestation=envelope,
     )
-    apply = protocol.PolicyApplyPayloadV1(authorization=envelope)
+    apply = protocol.PolicyApplyPayloadV1(
+        request_id="00000000-0000-0000-0000-000000000023",
+        authorization=envelope,
+    )
     assert state.attestation == envelope
+    assert apply.request_id == "00000000-0000-0000-0000-000000000023"
     assert apply.authorization == envelope

@@ -91,7 +91,13 @@ class PolicyApplyCoordinator:
             return PolicyApplyOutcome("failed", None)
         try:
             result=await self.sessions.request_policy_apply(
-                host_id, signed.request_id, PolicyApplyPayloadV1(authorization=authorization), timeout=timeout
+                host_id,
+                signed.request_id,
+                PolicyApplyPayloadV1(
+                    request_id=signed.request_id,
+                    authorization=authorization,
+                ),
+                timeout=timeout,
             )
         except (SessionUnavailable, TimeoutError):
             return PolicyApplyOutcome("unknown", None)
