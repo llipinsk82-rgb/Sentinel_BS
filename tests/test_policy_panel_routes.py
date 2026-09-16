@@ -113,6 +113,7 @@ class _Backend:
             base_config_digest=DIGEST,
             desired_config_digest=DESIRED_DIGEST,
             risk="high_risk",
+            confirmation_token="fixture-confirmation-token",
             diff=(
                 PolicyDiffRow(
                     domain="commands",
@@ -138,8 +139,15 @@ class _Backend:
     async def get_review(self, review_id: str) -> PolicyReviewView | None:
         return self.review_value if review_id == self.review_value.review_id else None
 
-    async def apply(self, host_id: str, review_id: str, actor: str) -> PolicyApplyView:
-        self.apply_calls.append((host_id, review_id, actor))
+    async def apply(
+        self,
+        host_id: str,
+        review_id: str,
+        actor: str,
+        *,
+        confirmation_token: str | None = None,
+    ) -> PolicyApplyView:
+        self.apply_calls.append((host_id, review_id, actor, confirmation_token))
         return self.apply_value
 
 
@@ -299,6 +307,7 @@ def test_apply_conflict_preserves_review_and_unknown_never_claims_applied(tmp_pa
             "csrf_token": token,
             "review_id": backend.review_value.review_id,
             "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
         },
         headers={"Origin": "https://hub.example"},
     )
@@ -316,6 +325,7 @@ def test_apply_conflict_preserves_review_and_unknown_never_claims_applied(tmp_pa
             "csrf_token": token,
             "review_id": backend.review_value.review_id,
             "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
         },
         headers={"Origin": "https://hub.example"},
     )
@@ -370,6 +380,7 @@ def test_applied_state_updates_trusted_policy_version_oob(tmp_path):
             "csrf_token": token,
             "review_id": backend.review_value.review_id,
             "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
         },
         headers={"Origin": "https://hub.example"},
     )

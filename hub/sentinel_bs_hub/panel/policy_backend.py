@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from sentinel_bs_shared.policy_control import PolicyDocumentV1
+
+from ..policy_control import (
+    PolicyControlService,
+    PolicyControlUnavailable,
+)
+from .policy_views import (
+    PolicyApplyView,
+    PolicyDiffRow,
+    PolicyPanelSnapshot,
+    PolicyReviewView,
+)
+
+
+class HubPolicyPanelBackend:
+    def __init__(self, service: PolicyControlService, registry) -> None:
+        self.service = service
+        self.registry = registry
+
+    def _host(self, host_id: str) -> dict[str, object] | None:
+        return next(
+            (host for host in self.registry.public_hosts() if host.get("host_id") == host_id),
+            None,
+        )
+
+    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+        host = self._host(host_id)
+        display_name = (
+            str(host.get("label") or host.get("hostname") or host_id)
+            if host is not None
+            else host_id
+        )
+        config_revision = (
+            int(host.get("config_revision") or 0) or None if host is not None else None
+        )
+        try:
+            state = await self.service.attest(host_id)
+        except PolicyControlUnavailable:
+            return PolicyPanelSnapshot(
+                host_id=host_id,
+                display_name=display_name,
+                policy=None,
+                config_digest=None,
+                config_revision=config_revision,
+                editable=False,
+                read_only_reason="Root-attested policy state is unavailable",
+                state="read_only",
+            )
+        return PolicyPanelSnapshot(
+            host_id=host_id,
+            display_name=display_name,
+            policy=state.policy_document,
+            config_digest=state.config_digest,
+            config_revision=config_revision,
+            editable=True,
+            read_only_reason=None,
+            state="ready",
+        )
+
+    @staticmethod
+    def _review_view(result) -> PolicyReviewView:
+        return PolicyReviewView(
+            review_id=result.review_id,
+            host_id=result.host_id,
+            base_config_digest=result.base_config_digest,
+            desired_config_digest=result.desired_config_digest,
+            risk=result.risk,
+            diff=tuple(
+                PolicyDiffRow(
+                    domain=row.domain,
+                    action=row.action,
+                    key=row.key,
+                    before=row.before,
+                    after=row.after,
+                )
+                for row in result.diff
+            ),
+            confirmation_token=result.confirmation_token,
+        )
+
+    async def review(
+        self,
+        host_id: str,
+        desired: PolicyDocumentV1,
+        actor: str,
+    ) -> PolicyReviewView:
+        result = await self.service.review(host_id, desired, actor)
+        return self._review_view(result)
+
+    async def get_review(self, review_id: str) -> PolicyReviewView | None:
+        result = self.service.get_review(review_id)
+        return None if result is None else self._review_view(result)
+
+    async def apply(
+        self,
+        host_id: str,
+        review_id: str,
+        actor: str,
+        *,
+        confirmation_token: str | None = None,
+    ) -> PolicyApplyView:
+        try:
+            outcome = await self.service.apply(
+                host_id,
+                review_id,
+                actor,
+                confirmation_token=confirmation_token,
+            )
+        except PolicyControlUnavailable:
+            return PolicyApplyView(status="failed", observed_config_digest=None)
+        return PolicyApplyView(
+            status=outcome.status,
+            observed_config_digest=outcome.observed_config_digest,
+        )

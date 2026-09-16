@@ -123,3 +123,56 @@ def test_main_rejects_shared_mcp_and_panel_access_audience(monkeypatch, tmp_path
 
     with pytest.raises(ValueError, match="audience"):
         main(["serve", "--db", str(tmp_path / "hub.db")])
+
+
+def test_main_wires_policy_manager_security_from_installer_env(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeVerifier:
+        def __init__(self, *, team_domain: str, audience: str, **kwargs) -> None:
+            self.team_domain = team_domain
+            self.audience = audience
+
+        async def verify(self, token: str) -> dict[str, object]:
+            return {"sub": "owner-sub"}
+
+    def fake_run(app, **kwargs) -> None:
+        captured["app"] = app
+        captured.update(kwargs)
+
+    owners = tmp_path / "panel-owner-subjects.json"
+    owners.write_text('{"version":1,"subjects":["owner-sub"]}', encoding="utf-8")
+    owners.chmod(0o640)
+    csrf = tmp_path / "panel-csrf.secret"
+    csrf.write_bytes(b"c" * 32)
+    csrf.chmod(0o640)
+    signing = tmp_path / "policy-signing.seed"
+    signing.write_bytes(bytes(range(32)))
+    signing.chmod(0o640)
+
+    from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+
+    real_from_values = PolicyManagerSecuritySettings.from_values
+    monkeypatch.setattr(
+        "sentinel_bs_hub.main.PolicyManagerSecuritySettings.from_values",
+        lambda **kwargs: real_from_values(**kwargs, enforce_root_owner=False),
+    )
+    monkeypatch.setattr("sentinel_bs_hub.main.CloudflareAccessVerifier", FakeVerifier)
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)
+    monkeypatch.setenv("SENTINEL_BS_PANEL_AUTH_MODE", "cloudflare-access")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_CF_TEAM_DOMAIN", "https://team.cloudflareaccess.com")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_CF_ACCESS_AUD", "panel-aud")
+    monkeypatch.setenv("SENTINEL_BS_POLICY_MANAGER_MODE", "enabled")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_PUBLIC_ORIGIN", "https://hub.example")
+    monkeypatch.setenv("SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE", str(owners))
+    monkeypatch.setenv("SENTINEL_BS_PANEL_CSRF_SECRET_FILE", str(csrf))
+    monkeypatch.setenv("SENTINEL_BS_POLICY_SIGNING_KEY_FILE", str(signing))
+
+    main(["serve", "--db", str(tmp_path / "hub.db")])
+
+    app = captured["app"]
+    assert app.state.policy_security.mode == "enabled"
+    assert app.state.policy_security.public_origin == "https://hub.example"
+    assert app.state.policy_service is not None
+    assert app.state.policy_backend is not None

@@ -7,6 +7,8 @@ import hmac
 import tempfile
 from pathlib import Path
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
@@ -28,7 +30,10 @@ from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
 from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
+from .panel.policy_backend import HubPolicyPanelBackend
+from .panel.policy_security import PolicyManagerSecuritySettings
 from .panel.routes import build_panel_app
+from .policy_control import PolicyControlService
 from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionHandle
@@ -110,6 +115,7 @@ def create_app(
     panel_auth_settings: PanelAuthSettings | None = None,
     panel_access_verifier: CloudflareAccessVerifier | None = None,
     policy_authority_public_key: bytes | None = None,
+    policy_security: PolicyManagerSecuritySettings | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -117,19 +123,58 @@ def create_app(
         storage = SQLiteStorage(Path(temp_dir.name) / "hub.db")
     storage.initialize()
 
+    resolved_panel_auth_settings = panel_auth_settings or PanelAuthSettings.from_values(
+        mode="off"
+    )
+    resolved_policy_security = policy_security or PolicyManagerSecuritySettings.from_values(
+        mode="off"
+    )
+    authority_private_key: Ed25519PrivateKey | None = None
+    effective_authority_public_key = policy_authority_public_key
+    if resolved_policy_security.mode == "enabled":
+        if resolved_panel_auth_settings.mode != "cloudflare-access":
+            raise ValueError("Policy Manager requires panel Cloudflare Access")
+        if resolved_policy_security.signing_key_file is None:
+            raise ValueError("Policy Manager signing key unavailable")
+        seed = resolved_policy_security.signing_key_file.read_bytes()
+        if len(seed) != 32:
+            raise ValueError("Policy Manager signing key invalid")
+        authority_private_key = Ed25519PrivateKey.from_private_bytes(seed)
+        derived_public = authority_private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        if (
+            policy_authority_public_key is not None
+            and policy_authority_public_key != derived_public
+        ):
+            raise ValueError("Policy Manager authority key mismatch")
+        effective_authority_public_key = derived_public
+
     enrollment = EnrollmentService(
         storage,
-        authority_public_key=policy_authority_public_key,
+        authority_public_key=effective_authority_public_key,
     )
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
-    resolved_panel_auth_settings = panel_auth_settings or PanelAuthSettings.from_values(mode="off")
+    policy_service = (
+        PolicyControlService(storage, sessions, authority_private_key)
+        if authority_private_key is not None
+        else None
+    )
+    policy_backend = (
+        HubPolicyPanelBackend(policy_service, registry)
+        if policy_service is not None
+        else None
+    )
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,
         audit=jobs.audit,
         storage=storage,
+        policy_security=resolved_policy_security,
+        policy_backend=policy_backend,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -154,6 +199,7 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
         jobs.recover_nonfinal_after_restart()
+        storage.recover_inflight_policy_applies()
         async with mcp_server.session_manager.run():
             yield
 
@@ -173,6 +219,9 @@ def create_app(
     app.state.mcp_server = mcp_server
     app.state.public_auth_settings = public_auth_settings
     app.state.panel_auth_settings = resolved_panel_auth_settings
+    app.state.policy_security = resolved_policy_security
+    app.state.policy_service = policy_service
+    app.state.policy_backend = policy_backend
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:

@@ -1,16 +1,36 @@
 from __future__ import annotations
+
 import base64
+import hashlib
+import json
 import secrets
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import uuid4
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
 from sentinel_bs_shared.policy_crypto import (
-    PolicyApplyAuthorizationV1, PolicyStateAttestationSignedV1, SignatureEnvelopeV1,
-    SignatureValidationError, verify_signed_model,
+    PolicyApplyAuthorizationV1,
+    PolicyConfirmationBindingV1,
+    PolicyStateAttestationSignedV1,
+    SignatureEnvelopeV1,
+    SignatureValidationError,
+    key_id_for_public_key,
+    sign_model,
+    verify_signed_model,
 )
 from sentinel_bs_shared.protocol import PolicyApplyPayloadV1, PolicyStateChallengePayloadV1
-from sentinel_bs_shared.policy_control import PolicyDocumentV1
+from sentinel_bs_shared.policy_control import (
+    AgentConfigV1,
+    PolicyDocumentV1,
+    canonical_bytes,
+    sha256_digest,
+)
 from .sessions import AgentSessionRegistry, SessionUnavailable
 from .storage import SQLiteStorage
 
@@ -106,3 +126,408 @@ class PolicyApplyCoordinator:
         ):
             return PolicyApplyOutcome("unknown", attested.config_digest)
         return PolicyApplyOutcome("applied", attested.config_digest)
+
+
+class PolicyControlUnavailable(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedPolicyState:
+    host_id: str
+    config_digest: str
+    policy_digest: str
+    config_document: AgentConfigV1
+    policy_document: PolicyDocumentV1
+    attestation_digest: str
+    attested_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyDiffItem:
+    domain: str
+    action: str
+    key: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyReviewResult:
+    review_id: str
+    host_id: str
+    base_config_digest: str
+    desired_config_digest: str
+    risk: str
+    diff: tuple[PolicyDiffItem, ...]
+    confirmation_token: str | None = None
+
+
+def _policy_from_config(config: AgentConfigV1) -> PolicyDocumentV1:
+    return PolicyDocumentV1.model_validate(config.model_dump(exclude={"agent"}, mode="json"))
+
+
+def _render_value(value: object) -> str:
+    if value is None:
+        return "Not configured"
+    if isinstance(value, bool):
+        return "Enabled" if value else "Disabled"
+    if isinstance(value, (str, int)):
+        return str(value)
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json", exclude_none=False)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def semantic_policy_diff(
+    base: PolicyDocumentV1,
+    desired: PolicyDocumentV1,
+) -> tuple[PolicyDiffItem, ...]:
+    rows: list[PolicyDiffItem] = []
+
+    def compare_maps(domain: str, old: dict[str, object], new: dict[str, object]) -> None:
+        for key in sorted(set(old) | set(new)):
+            before = old.get(key)
+            after = new.get(key)
+            if before == after:
+                continue
+            if before is None:
+                action = "add"
+            elif after is None:
+                action = "remove"
+            else:
+                action = "change"
+            rows.append(
+                PolicyDiffItem(
+                    domain=domain,
+                    action=action,
+                    key=key,
+                    before=_render_value(before),
+                    after=_render_value(after),
+                )
+            )
+
+    compare_maps(
+        "commands",
+        {rule.command: rule for rule in base.allowed_commands},
+        {rule.command: rule for rule in desired.allowed_commands},
+    )
+    compare_maps(
+        "paths",
+        {rule.path: rule for rule in base.file_ops.paths},
+        {rule.path: rule for rule in desired.file_ops.paths},
+    )
+    compare_maps("services", dict(base.services), dict(desired.services))
+
+    old_features = base.features.model_dump(mode="json")
+    new_features = desired.features.model_dump(mode="json")
+    compare_maps("capabilities", old_features, new_features)
+
+    old_limits = base.limits.model_dump(mode="json")
+    new_limits = desired.limits.model_dump(mode="json")
+    compare_maps("limits", old_limits, new_limits)
+    return tuple(rows)
+
+
+def _diff_json(diff: tuple[PolicyDiffItem, ...]) -> str:
+    return json.dumps(
+        [
+            {
+                "domain": row.domain,
+                "action": row.action,
+                "key": row.key,
+                "before": row.before,
+                "after": row.after,
+            }
+            for row in diff
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _diff_from_json(value: str) -> tuple[PolicyDiffItem, ...]:
+    decoded = json.loads(value)
+    if not isinstance(decoded, list):
+        raise ValueError("invalid persisted policy diff")
+    return tuple(PolicyDiffItem(**item) for item in decoded)
+
+
+class PolicyControlService:
+    """Owner-only policy review/apply orchestration over root-attested state."""
+
+    def __init__(
+        self,
+        storage: SQLiteStorage,
+        sessions: AgentSessionRegistry,
+        authority_private_key: Ed25519PrivateKey,
+    ) -> None:
+        self.storage = storage
+        self.sessions = sessions
+        self.authority_private_key = authority_private_key
+        self.authority_key_id = key_id_for_public_key(authority_private_key.public_key())
+        self.coordinator = PolicyApplyCoordinator(storage, sessions)
+
+    async def attest(self, host_id: str, *, now: int | None = None) -> VerifiedPolicyState:
+        current = int(time.time()) if now is None else int(now)
+        trust = self.storage.get_host_trust(host_id)
+        if trust is None or trust.authority_key_id != self.authority_key_id:
+            raise PolicyControlUnavailable("policy trust unavailable")
+        if not self.sessions.supports(host_id, "policy_manager_v1"):
+            raise PolicyControlUnavailable("policy control unavailable")
+
+        challenge = PolicyStateChallengePayloadV1(
+            challenge_id=str(uuid4()),
+            nonce_b64u=base64.urlsafe_b64encode(secrets.token_bytes(32))
+            .rstrip(b"=")
+            .decode("ascii"),
+            expires_at=current + 30,
+        )
+        try:
+            response = await self.sessions.request_policy_state(host_id, challenge, timeout=10.0)
+            attested = verify_signed_model(
+                Ed25519PublicKey.from_public_bytes(trust.attestation_public_key),
+                response.attestation,
+                PolicyStateAttestationSignedV1,
+            )
+        except (SessionUnavailable, TimeoutError, SignatureValidationError, ValueError) as exc:
+            raise PolicyControlUnavailable("policy attestation unavailable") from exc
+
+        policy = _policy_from_config(attested.config_document)
+        if (
+            response.challenge_id != challenge.challenge_id
+            or attested.host_id != host_id
+            or attested.challenge_id != challenge.challenge_id
+            or attested.nonce_b64u != challenge.nonce_b64u
+            or attested.attestation_key_id != trust.attestation_key_id
+            or attested.config_digest != sha256_digest(attested.config_document)
+            or attested.policy_digest != sha256_digest(policy)
+            or attested.issued_at < current - 5
+            or attested.issued_at > current + 30
+        ):
+            raise PolicyControlUnavailable("policy attestation invalid")
+
+        return VerifiedPolicyState(
+            host_id=host_id,
+            config_digest=attested.config_digest,
+            policy_digest=attested.policy_digest,
+            config_document=attested.config_document,
+            policy_document=policy,
+            attestation_digest=hashlib.sha256(canonical_bytes(attested)).hexdigest(),
+            attested_at=attested.issued_at,
+        )
+
+    async def review(
+        self,
+        host_id: str,
+        desired: PolicyDocumentV1,
+        actor_subject: str,
+        *,
+        now: int | None = None,
+    ) -> PolicyReviewResult:
+        current = int(time.time()) if now is None else int(now)
+        state = await self.attest(host_id, now=current)
+        desired_config = AgentConfigV1.model_validate(
+            {
+                **desired.model_dump(mode="json"),
+                "agent": state.config_document.agent.model_dump(mode="json"),
+            }
+        )
+        diff = semantic_policy_diff(state.policy_document, desired)
+        risk = classify_policy_risk(state.policy_document, desired)
+        review_id = str(uuid4())
+
+        confirmation_token: str | None = None
+        confirmation_digest: str | None = None
+        confirmation_expires_at: datetime | None = None
+        if risk != "no_expansion":
+            binding = PolicyConfirmationBindingV1(
+                review_id=review_id,
+                host_id=host_id,
+                operator_subject=actor_subject,
+                expected_config_digest=state.config_digest,
+                desired_config_digest=sha256_digest(desired_config),
+                risk_class=risk,
+                expires_at=current + 300,
+            )
+            envelope = sign_model(
+                self.authority_private_key,
+                binding,
+                key_id=self.authority_key_id,
+            )
+            confirmation_token = envelope.model_dump_json()
+            confirmation_digest = hashlib.sha256(canonical_bytes(binding)).hexdigest()
+            confirmation_expires_at = datetime.fromtimestamp(binding.expires_at, tz=UTC)
+
+        self.storage.create_policy_review(
+            host_id=host_id,
+            review_id=review_id,
+            base_attestation_digest=state.attestation_digest,
+            base_config_digest=state.config_digest,
+            desired_policy_json=canonical_bytes(desired).decode("utf-8"),
+            desired_policy_digest=sha256_digest(desired),
+            desired_config_digest=sha256_digest(desired_config),
+            diff_json=_diff_json(diff),
+            risk=risk,
+            actor_subject=actor_subject,
+            confirmation_digest=confirmation_digest,
+            confirmation_expires_at=confirmation_expires_at,
+            created_at=datetime.fromtimestamp(current, tz=UTC),
+        )
+        return PolicyReviewResult(
+            review_id=review_id,
+            host_id=host_id,
+            base_config_digest=state.config_digest,
+            desired_config_digest=sha256_digest(desired_config),
+            risk=risk,
+            diff=diff,
+            confirmation_token=confirmation_token,
+        )
+
+    def get_review(self, review_id: str) -> PolicyReviewResult | None:
+        record = self.storage.get_policy_review(review_id)
+        if record is None:
+            return None
+        confirmation_token = None
+        return PolicyReviewResult(
+            review_id=record.review_id,
+            host_id=record.host_id,
+            base_config_digest=record.base_config_digest,
+            desired_config_digest=record.desired_config_digest,
+            risk=record.risk,
+            diff=_diff_from_json(record.diff_json),
+            confirmation_token=confirmation_token,
+        )
+
+    def _verify_confirmation(
+        self,
+        record,
+        token: str | None,
+        *,
+        actor_subject: str,
+        now: int,
+    ) -> str | None:
+        if record.risk == "no_expansion":
+            if token not in {None, ""}:
+                raise PolicyControlUnavailable("unexpected confirmation")
+            return None
+        if not token or record.confirmation_digest is None or record.confirmation_expires_at is None:
+            raise PolicyControlUnavailable("confirmation required")
+        try:
+            envelope = SignatureEnvelopeV1.model_validate_json(token)
+            binding = verify_signed_model(
+                self.authority_private_key.public_key(),
+                envelope,
+                PolicyConfirmationBindingV1,
+            )
+        except (ValueError, SignatureValidationError) as exc:
+            raise PolicyControlUnavailable("confirmation invalid") from exc
+        expected = (
+            binding.review_id == record.review_id
+            and binding.host_id == record.host_id
+            and binding.operator_subject == actor_subject
+            and binding.expected_config_digest == record.base_config_digest
+            and binding.desired_config_digest == record.desired_config_digest
+            and binding.risk_class == record.risk
+            and binding.expires_at >= now
+            and hashlib.sha256(canonical_bytes(binding)).hexdigest()
+            == record.confirmation_digest
+        )
+        if not expected:
+            raise PolicyControlUnavailable("confirmation invalid")
+        return record.confirmation_digest
+
+    async def apply(
+        self,
+        host_id: str,
+        review_id: str,
+        actor_subject: str,
+        *,
+        confirmation_token: str | None = None,
+        now: int | None = None,
+    ) -> PolicyApplyOutcome:
+        current = int(time.time()) if now is None else int(now)
+        record = self.storage.get_policy_review(review_id)
+        if record is None or record.host_id != host_id or record.actor_subject != actor_subject:
+            return PolicyApplyOutcome("failed", None)
+
+        state = await self.attest(host_id, now=current)
+        if state.config_digest != record.base_config_digest:
+            return PolicyApplyOutcome("conflict", state.config_digest)
+
+        desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
+        desired_config = AgentConfigV1.model_validate(
+            {
+                **desired.model_dump(mode="json"),
+                "agent": state.config_document.agent.model_dump(mode="json"),
+            }
+        )
+        diff = semantic_policy_diff(state.policy_document, desired)
+        risk = classify_policy_risk(state.policy_document, desired)
+        if (
+            sha256_digest(desired) != record.desired_policy_digest
+            or sha256_digest(desired_config) != record.desired_config_digest
+            or _diff_json(diff) != record.diff_json
+            or risk != record.risk
+        ):
+            return PolicyApplyOutcome("failed", state.config_digest)
+
+        confirmation_digest = self._verify_confirmation(
+            record,
+            confirmation_token,
+            actor_subject=actor_subject,
+            now=current,
+        )
+        request_id = str(uuid4())
+        signed = PolicyApplyAuthorizationV1(
+            request_id=request_id,
+            review_id=record.review_id,
+            host_id=host_id,
+            authority_key_id=self.authority_key_id,
+            expected_config_digest=record.base_config_digest,
+            desired_config_digest=record.desired_config_digest,
+            desired_policy_document=desired,
+            base_attestation_digest=record.base_attestation_digest,
+            issued_at=current,
+            expires_at=current + 60,
+            operator_subject=actor_subject,
+            risk_class=record.risk,
+            confirmation_digest=confirmation_digest,
+        )
+        envelope = sign_model(
+            self.authority_private_key,
+            signed,
+            key_id=self.authority_key_id,
+        )
+        self.storage.create_policy_apply(
+            apply_id=request_id,
+            review_id=review_id,
+            host_id=host_id,
+            expected_config_digest=record.base_config_digest,
+            desired_config_digest=record.desired_config_digest,
+            actor_subject=actor_subject,
+            status="applying",
+            created_at=datetime.fromtimestamp(current, tz=UTC),
+        )
+        try:
+            outcome = await self.coordinator.apply(
+                host_id,
+                envelope,
+                signed,
+                now=current,
+            )
+        except Exception:
+            self.storage.set_policy_apply_status(
+                request_id,
+                "unknown",
+                expected_status="applying",
+            )
+            raise
+        final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown"} else "unknown"
+        self.storage.set_policy_apply_status(
+            request_id,
+            final_status,
+            expected_status="applying",
+        )
+        return PolicyApplyOutcome(final_status, outcome.observed_config_digest)

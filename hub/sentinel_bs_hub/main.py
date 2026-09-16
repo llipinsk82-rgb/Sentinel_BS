@@ -12,6 +12,7 @@ from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
 from .panel.auth import PanelAuthSettings
+from .panel.policy_security import PolicyManagerSecuritySettings
 from .public_auth import DEFAULT_INTERNAL_CIDRS, PublicAuthSettings
 from .storage import SQLiteStorage
 
@@ -118,6 +119,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             audience=panel_auth_settings.audience,
         )
 
+    policy_security = PolicyManagerSecuritySettings.from_values(
+        mode=os.environ.get("SENTINEL_BS_POLICY_MANAGER_MODE", "off"),
+        panel_auth_mode=panel_auth_settings.mode,
+        public_origin=os.environ.get("SENTINEL_BS_PANEL_PUBLIC_ORIGIN"),
+        owner_subjects_file=os.environ.get("SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE"),
+        csrf_secret_file=os.environ.get("SENTINEL_BS_PANEL_CSRF_SECRET_FILE"),
+        signing_key_file=os.environ.get("SENTINEL_BS_POLICY_SIGNING_KEY_FILE"),
+    )
+
     uvicorn.run(
         create_app(
             storage=storage,
@@ -127,6 +137,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             access_verifier=access_verifier,
             panel_auth_settings=panel_auth_settings,
             panel_access_verifier=panel_access_verifier,
+            policy_security=policy_security,
         ),
         host=host,
         port=port,

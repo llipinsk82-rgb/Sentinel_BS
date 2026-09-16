@@ -43,6 +43,7 @@
         <form hx-post="{{ panel_base }}/policy/{{ review.host_id }}/apply" hx-target="#policy-review" hx-swap="innerHTML">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="review_id" value="{{ review.review_id }}">
+          <input type="hidden" name="confirmation_token" value="{{ review.confirmation_token }}">
           <button type="submit" class="button-danger" name="confirmation" value="confirmed">Apply policy</button>
         </form>
       </div>

@@ -95,6 +95,8 @@ class PolicyPanelBackend(Protocol):
         host_id: str,
         review_id: str,
         actor: str,
+        *,
+        confirmation_token: str | None = None,
     ) -> PolicyApplyView: ...
 
 
@@ -446,10 +448,27 @@ def build_panel_app(
             review = await backend.get_review(review_id)
             if review is None or review.host_id != host_id:
                 raise HTTPException(status_code=404, detail="unknown policy review")
-            confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
-            if review.risk != "no_expansion" and confirmation != "confirmed":
-                raise HTTPException(status_code=400, detail="confirmation required")
-            apply_state = await backend.apply(host_id, review_id, actor)
+            confirmation = (
+                _one_field(fields, "confirmation", required=False)
+                if "confirmation" in fields
+                else ""
+            )
+            confirmation_token = (
+                _one_field(fields, "confirmation_token")
+                if "confirmation_token" in fields
+                else None
+            )
+            if review.risk != "no_expansion":
+                if confirmation != "confirmed" or not confirmation_token:
+                    raise HTTPException(status_code=400, detail="confirmation required")
+            elif confirmation_token is not None:
+                raise HTTPException(status_code=400, detail="unexpected confirmation")
+            apply_state = await backend.apply(
+                host_id,
+                review_id,
+                actor,
+                confirmation_token=confirmation_token,
+            )
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
             return _TEMPLATES.TemplateResponse(
                 request,

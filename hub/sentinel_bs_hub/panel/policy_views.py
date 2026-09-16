@@ -50,6 +50,7 @@ class PolicyReviewView:
     desired_config_digest: str
     risk: Literal["no_expansion", "expands_access", "high_risk"]
     diff: tuple[PolicyDiffRow, ...]
+    confirmation_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
