@@ -114,3 +114,24 @@ def test_managed_digest_is_stable_for_semantically_equivalent_yaml(tmp_path) -> 
     assert same.policy_manager_compatible is True
     assert same.config_digest == first.config_digest
     assert same.revision == first.revision
+
+
+def test_file_rule_symlink_alias_does_not_expand_effective_runtime_policy(tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(outside, target_is_directory=True)
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "features:\n  files: true\n"
+        "file_ops:\n  paths:\n"
+        f"    - path: {alias}\n"
+        "      access: rw\n"
+    )
+
+    snapshot = ConfigManager(path).load()
+
+    assert str(snapshot.policy.file_rules[0].path) == str(alias)
+    from sentinel_bs_agent.policy import PolicyDenied
+    with pytest.raises(PolicyDenied):
+        snapshot.policy.authorize_write(alias / "secret.txt")
