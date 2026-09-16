@@ -679,21 +679,21 @@ sudo git -c safe.directory=$PWD commit -m 'feat: add owner policy manager ux'
 - Full in-process Hub + root helper + Agent + browser-control path.
 - Same MCP connection remains usable before/after policy hot apply.
 
-- [ ] **Step 1: Write E2E test**
+- [x] **Step 1: Write E2E test**
 
 Flow: enroll/bind root trust → connect Agent → assert 10 MCP tools → execute allowed read-only command → root-attest state → review restrictive policy → signed apply → local helper success → fresh root attestation → authoritative applied → same host_id/session remains → exact 10 tools → removed permission now denied.
 
-- [ ] **Step 2: Add compromised-Agent negative E2E**
+- [x] **Step 2: Add compromised-Agent negative E2E**
 
 Fake Agent forges `helper_success` and/or policy document; without matching root attestation Hub must not mark applied or sign from forged baseline.
 
-- [ ] **Step 3: Run focused E2E**
+- [x] **Step 3: Run focused E2E**
 
 ```bash
 sudo .venv/bin/python -m pytest -q tests/test_m5b_policy_manager_integration.py tests/test_m3a_mcp_integration.py tests/test_mcp_server.py
 ```
 
-- [ ] **Step 4: Run full Python 3.12 suite**
+- [x] **Step 4: Run full Python 3.12 suite**
 
 ```bash
 sudo ./RUN_TESTS.sh
@@ -702,7 +702,7 @@ sudo .venv/bin/python -m compileall -q shared hub agent tools
 sudo git -c safe.directory=$PWD diff --check
 ```
 
-- [ ] **Step 5: Run fresh Python 3.13 suite**
+- [x] **Step 5: Run fresh Python 3.13 suite**
 
 ```bash
 sudo .venv313/bin/python -m pytest -q
@@ -710,7 +710,7 @@ sudo .venv313/bin/python -m pip check
 sudo .venv313/bin/python -m compileall -q shared hub agent tools
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 sudo git -c safe.directory=$PWD add tests/test_m5b_policy_manager_integration.py tests/test_m3a_mcp_integration.py tests/test_mcp_server.py

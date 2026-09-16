@@ -1,3 +1,14 @@
+# M5B-1 Task 13 GREEN — end-to-end policy control — 2026-09-16
+
+- Commit `8023f30 test: verify policy manager end to end`.
+- Production `create_app()` now composes Policy Manager security, durable review/apply service, Hub signing authority, panel backend and installer-provided environment wiring without adding any public MCP tool.
+- Real E2E: Hub + Agent + Unix root-helper + owner panel + one live MCP session; restrictive policy apply preserves the same Agent session generation and exact 10-tool MCP surface, while a removed command is denied immediately after hot apply.
+- Compromised-Agent negative E2E: forged `helper_success` without matching fresh root attestation is persisted/returned as `unknown`, never authoritative `Applied`.
+- Task 13 focused security/integration gate: `56 passed`; canonical full source gates as root: Python 3.12 `374 passed, 2 known upstream warnings`, Python 3.13 `374 passed, 2 known upstream warnings`; both `pip check` PASS and compileall PASS; `git diff --check` PASS.
+- Main/live remain untouched. NEXT: Task 14 independent whole-branch security review, deterministic release x2, offline smoke, then private-first controlled rollout only after every release gate is GREEN.
+
+---
+
 # M5B-1 Task 12 GREEN — owner Policy Manager UX — 2026-09-16
 
 - Commit `824be6f feat: add owner policy manager ux`.
