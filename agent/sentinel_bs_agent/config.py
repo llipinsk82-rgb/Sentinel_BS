@@ -167,11 +167,14 @@ class ConfigManager:
                     raise ConfigError("command privileged must be boolean")
                 if not isinstance(command, str) or not command.strip():
                     raise ConfigError("command rule requires command")
-                if not isinstance(subcommands, list) or not subcommands:
-                    raise ConfigError("structured command rule requires allowed_subcommands")
-                if not all(isinstance(value, str) and value.strip() for value in subcommands):
-                    raise ConfigError("allowed_subcommands must contain non-empty strings")
-                allowed = frozenset(value.strip() for value in subcommands)
+                if subcommands is None:
+                    allowed = None
+                else:
+                    if not isinstance(subcommands, list) or not subcommands:
+                        raise ConfigError("structured command rule requires allowed_subcommands")
+                    if not all(isinstance(value, str) and value.strip() for value in subcommands):
+                        raise ConfigError("allowed_subcommands must contain non-empty strings")
+                    allowed = frozenset(value.strip() for value in subcommands)
                 command = command.strip()
             else:
                 raise ConfigError("invalid command rule")
