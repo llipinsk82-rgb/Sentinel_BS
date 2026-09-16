@@ -123,3 +123,138 @@ async def test_unknown_apply_reconciles_from_fresh_root_attestation_without_repl
     assert storage.get_policy_apply(
         "00000000-0000-0000-0000-000000000901"
     ).status == "applied_after_unknown_awaiting_owner_ack"
+
+
+@pytest.mark.asyncio
+async def test_review_rejects_privileged_unrestricted_command_while_legacy_rollback_is_supported(monkeypatch) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import (
+        PolicyControlService,
+        PolicyControlUnavailable,
+        VerifiedPolicyState,
+    )
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    class Storage:
+        def create_policy_review(self, **kwargs):
+            return None
+
+    current = AgentConfigV1()
+    current_policy = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    state = VerifiedPolicyState(
+        host_id="00000000-0000-0000-0000-000000000abc",
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current_policy),
+        config_document=current,
+        policy_document=current_policy,
+        attestation_digest="a" * 64,
+        attested_at=2_000_000_000,
+    )
+    service = PolicyControlService(Storage(), object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(host_id: str, *, now: int | None = None):
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    desired = PolicyDocumentV1.model_validate(
+        {
+            "allowed_commands": [
+                {
+                    "command": "systemctl",
+                    "allowed_subcommands": None,
+                    "privileged": True,
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(PolicyControlUnavailable, match="rollback"):
+        await service.review(
+            state.host_id,
+            desired,
+            "cf-access:owner",
+            now=2_000_000_000,
+        )
+
+
+@pytest.mark.asyncio
+async def test_apply_rejects_stored_privileged_unrestricted_policy_for_legacy_rollback(monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import (
+        PolicyControlService,
+        PolicyControlUnavailable,
+        VerifiedPolicyState,
+        _diff_json,
+        classify_policy_risk,
+        semantic_policy_diff,
+    )
+    from sentinel_bs_shared.policy_control import AgentConfigV1, canonical_bytes, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-000000000abd"
+    actor = "cf-access:owner"
+    review_id = "00000000-0000-0000-0000-000000000abe"
+    current = AgentConfigV1()
+    current_policy = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    desired = PolicyDocumentV1.model_validate(
+        {
+            "allowed_commands": [
+                {
+                    "command": "systemctl",
+                    "allowed_subcommands": None,
+                    "privileged": True,
+                }
+            ]
+        }
+    )
+    desired_config = AgentConfigV1.model_validate(
+        {**desired.model_dump(mode="json"), "agent": current.agent.model_dump(mode="json")}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current_policy),
+        config_document=current,
+        policy_document=current_policy,
+        attestation_digest="a" * 64,
+        attested_at=2_000_000_000,
+    )
+    record = SimpleNamespace(
+        review_id=review_id,
+        host_id=host_id,
+        actor_subject=actor,
+        base_attestation_digest=state.attestation_digest,
+        base_config_digest=state.config_digest,
+        desired_policy_json=canonical_bytes(desired).decode("utf-8"),
+        desired_policy_digest=sha256_digest(desired),
+        desired_config_digest=sha256_digest(desired_config),
+        diff_json=_diff_json(semantic_policy_diff(current_policy, desired)),
+        risk=classify_policy_risk(current_policy, desired),
+        confirmation_digest=None,
+        confirmation_expires_at=None,
+        created_at=datetime.fromtimestamp(2_000_000_000, tz=UTC),
+    )
+
+    class Storage:
+        def get_policy_review(self, candidate_review_id: str):
+            return record if candidate_review_id == review_id else None
+
+        def create_policy_apply(self, **kwargs):
+            raise AssertionError("rollback-incompatible stale review must not be applied")
+
+    service = PolicyControlService(Storage(), object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+
+    with pytest.raises(PolicyControlUnavailable, match="rollback"):
+        await service.apply(host_id, review_id, actor, now=2_000_000_000)

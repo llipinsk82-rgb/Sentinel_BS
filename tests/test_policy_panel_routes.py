@@ -186,7 +186,15 @@ def _security(tmp_path, *, enabled: bool = True) -> PolicyManagerSecuritySetting
     )
 
 
-def _client(tmp_path, *, subject="owner-sub", enabled=True, editable=True, reason=None):
+def _client(
+    tmp_path,
+    *,
+    subject="owner-sub",
+    enabled=True,
+    editable=True,
+    reason=None,
+    raise_server_exceptions=True,
+):
     backend = _Backend(editable=editable, reason=reason)
     app = build_panel_app(
         registry=_Registry(),
@@ -196,7 +204,10 @@ def _client(tmp_path, *, subject="owner-sub", enabled=True, editable=True, reaso
         policy_security=_security(tmp_path, enabled=enabled),
         policy_backend=backend,
     )
-    return TestClient(_SubjectMiddleware(app, subject)), backend
+    return TestClient(
+        _SubjectMiddleware(app, subject),
+        raise_server_exceptions=raise_server_exceptions,
+    ), backend
 
 
 def _csrf(response_text: str) -> str:
@@ -510,3 +521,26 @@ def test_owner_ack_requires_owner_origin_and_csrf_then_unlocks_incident(tmp_path
     assert backend.ack_calls == [
         (HOST_ID, "apply-awaiting-ack", "cf-access:owner-sub")
     ]
+
+
+def test_review_returns_422_for_rollback_incompatible_policy(tmp_path):
+    from sentinel_bs_hub.policy_control import PolicyRollbackCompatibilityError
+
+    client, backend = _client(tmp_path, raise_server_exceptions=False)
+
+    async def reject_review(host_id: str, desired: PolicyDocumentV1, actor: str):
+        raise PolicyRollbackCompatibilityError(
+            "policy is not compatible with supported rollback target"
+        )
+
+    backend.review = reject_review
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(page.text)
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={"csrf_token": token, "desired_policy_json": _desired_json(backend)},
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "policy not compatible with supported rollback target"

@@ -138,6 +138,10 @@ class PolicyControlUnavailable(RuntimeError):
     pass
 
 
+class PolicyRollbackCompatibilityError(PolicyControlUnavailable):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedPolicyState:
     host_id: str
@@ -171,6 +175,16 @@ class PolicyReviewResult:
 
 def _policy_from_config(config: AgentConfigV1) -> PolicyDocumentV1:
     return PolicyDocumentV1.model_validate(config.model_dump(exclude={"agent"}, mode="json"))
+
+
+def _require_legacy_rollback_compatible_policy(policy: PolicyDocumentV1) -> None:
+    if any(
+        rule.privileged and rule.allowed_subcommands is None
+        for rule in policy.allowed_commands
+    ):
+        raise PolicyRollbackCompatibilityError(
+            "policy is not compatible with supported rollback target"
+        )
 
 
 def _render_value(value: object) -> str:
@@ -350,6 +364,7 @@ class PolicyControlService:
         *,
         now: int | None = None,
     ) -> PolicyReviewResult:
+        _require_legacy_rollback_compatible_policy(desired)
         current = int(time.time()) if now is None else int(now)
         state = await self.attest(host_id, now=current)
         desired_config = AgentConfigV1.model_validate(
@@ -481,6 +496,7 @@ class PolicyControlService:
             return PolicyApplyOutcome("conflict", state.config_digest)
 
         desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
+        _require_legacy_rollback_compatible_policy(desired)
         desired_config = AgentConfigV1.model_validate(
             {
                 **desired.model_dump(mode="json"),

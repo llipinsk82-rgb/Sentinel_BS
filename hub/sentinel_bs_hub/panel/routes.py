@@ -15,6 +15,7 @@ from sentinel_bs_shared.policy_control import PolicyDocumentV1
 
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
+from ..policy_control import PolicyRollbackCompatibilityError
 from .policy_security import (
     PolicyManagerSecuritySettings,
     PolicySecurityError,
@@ -465,7 +466,13 @@ def build_panel_app(
                 desired = PolicyDocumentV1.model_validate_json(raw_policy)
             except (ValidationError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail="invalid policy") from exc
-            review = await backend.review(host_id, desired, actor)
+            try:
+                review = await backend.review(host_id, desired, actor)
+            except PolicyRollbackCompatibilityError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="policy not compatible with supported rollback target",
+                ) from exc
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
             return _TEMPLATES.TemplateResponse(
                 request,
