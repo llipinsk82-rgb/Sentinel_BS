@@ -295,6 +295,11 @@ def test_hub_staging_layout_persists_public_auth_configuration(tmp_path) -> None
         "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=\n"
         "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN=\n"
         "SENTINEL_BS_PANEL_CF_ACCESS_AUD=\n"
+        "SENTINEL_BS_POLICY_MANAGER_MODE=off\n"
+        "SENTINEL_BS_PANEL_PUBLIC_ORIGIN=\n"
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n"
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n"
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n"
     )
 
 
@@ -541,3 +546,65 @@ def test_policy_trust_bootstrap_rejects_plain_http_before_runner(tmp_path) -> No
             venv_builder=_fake_venv_builder,
             trusted_enrollment_runner=must_not_run,
         )
+
+
+def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> None:
+    source1 = _release(tmp_path, "b" * 40)
+    root = tmp_path / "root"
+    owner = tmp_path / "owners.json"
+    owner.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+
+    install_release(
+        source1,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owner,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    etc = root / "etc/sentinel-bs"
+    env = (etc / "hub.env").read_text(encoding="utf-8")
+    assert "SENTINEL_BS_POLICY_MANAGER_MODE=enabled\n" in env
+    assert "SENTINEL_BS_PANEL_PUBLIC_ORIGIN=https://hub.blackserv.eu\n" in env
+    assert "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n" in env
+    assert "SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n" in env
+    assert "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n" in env
+    paths = [etc / "panel-owner-subjects.json", etc / "panel-csrf.secret", etc / "policy-signing.seed"]
+    before = [p.read_bytes() for p in paths]
+    assert before[0] == owner.read_bytes()
+    assert len(before[1]) == len(before[2]) == 32
+    assert all((p.stat().st_mode & 0o777) == 0o640 for p in paths)
+
+    source2 = _release(tmp_path, "c" * 40)
+    install_release(
+        source2,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    assert [p.read_bytes() for p in paths] == before
+
+
+def test_hub_policy_manager_defaults_off_without_security_material(tmp_path) -> None:
+    source = _release(tmp_path, "d" * 40)
+    root = tmp_path / "root"
+    install_release(source, target_root=root, role="hub", no_systemctl=True, venv_builder=_fake_venv_builder)
+    etc = root / "etc/sentinel-bs"
+    assert "SENTINEL_BS_POLICY_MANAGER_MODE=off\n" in (etc / "hub.env").read_text(encoding="utf-8")
+    assert not (etc / "panel-owner-subjects.json").exists()
+    assert not (etc / "panel-csrf.secret").exists()
+    assert not (etc / "policy-signing.seed").exists()

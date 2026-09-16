@@ -92,6 +92,23 @@ def _write_atomic(path: Path, content: str, mode: int) -> None:
             temp.unlink()
 
 
+def _write_bytes_atomic(path: Path, content: bytes, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+        os.chmod(path, mode)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
 def _copy_atomic(source: Path, destination: Path, mode: int) -> None:
     _write_atomic(destination, source.read_text(encoding="utf-8"), mode)
 
@@ -207,6 +224,9 @@ def _prepare_persistent_layout(
     panel_trusted_proxy_cidrs: str,
     panel_cf_team_domain: str,
     panel_cf_access_aud: str,
+    policy_manager_mode: str,
+    panel_public_origin: str,
+    panel_owner_subjects_source: Path | None,
     enrollment_value: str | None,
     defer_enrollment: bool,
     policy_trust_bootstrap: bool,
@@ -233,6 +253,22 @@ def _prepare_persistent_layout(
             raise InstallError("hub bind port must be 1..65535")
         if not mcp_allowed_hosts.strip():
             raise InstallError("MCP allowed hosts must not be blank")
+        if policy_manager_mode not in {"off", "enabled"}:
+            raise InstallError("policy manager mode must be off or enabled")
+        if policy_manager_mode == "enabled":
+            if panel_auth_mode != "cloudflare-access" or not panel_public_origin.strip():
+                raise InstallError("enabled policy manager requires Cloudflare panel auth and public origin")
+            owner_path = etc_dir / "panel-owner-subjects.json"
+            csrf_path = etc_dir / "panel-csrf.secret"
+            signing_path = etc_dir / "policy-signing.seed"
+            if not owner_path.exists():
+                if panel_owner_subjects_source is None or not panel_owner_subjects_source.is_file():
+                    raise InstallError("first policy manager enable requires owner subjects source")
+                _write_atomic(owner_path, panel_owner_subjects_source.read_text(encoding="utf-8"), 0o640)
+            if not csrf_path.exists():
+                _write_bytes_atomic(csrf_path, os.urandom(32), 0o640)
+            if not signing_path.exists():
+                _write_bytes_atomic(signing_path, os.urandom(32), 0o640)
         if panel_auth_mode not in {"off", "cloudflare-access"}:
             raise InstallError("panel auth mode must be off or cloudflare-access")
         if panel_auth_mode == "cloudflare-access":
@@ -256,6 +292,11 @@ def _prepare_persistent_layout(
                 f"SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS={panel_trusted_proxy_cidrs}\n"
                 f"SENTINEL_BS_PANEL_CF_TEAM_DOMAIN={panel_cf_team_domain}\n"
                 f"SENTINEL_BS_PANEL_CF_ACCESS_AUD={panel_cf_access_aud}\n"
+                f"SENTINEL_BS_POLICY_MANAGER_MODE={policy_manager_mode}\n"
+                f"SENTINEL_BS_PANEL_PUBLIC_ORIGIN={panel_public_origin}\n"
+                f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n"
+                f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n"
+                f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n"
             ),
             0o640,
         )
@@ -358,6 +399,9 @@ def install_release(
     panel_trusted_proxy_cidrs: str = "",
     panel_cf_team_domain: str = "",
     panel_cf_access_aud: str = "",
+    policy_manager_mode: str = "off",
+    panel_public_origin: str = "",
+    panel_owner_subjects_source: str | Path | None = None,
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
     policy_trust_bootstrap: bool = False,
@@ -420,6 +464,9 @@ def install_release(
             panel_trusted_proxy_cidrs=panel_trusted_proxy_cidrs,
             panel_cf_team_domain=panel_cf_team_domain,
             panel_cf_access_aud=panel_cf_access_aud,
+            policy_manager_mode=policy_manager_mode,
+            panel_public_origin=panel_public_origin,
+            panel_owner_subjects_source=Path(panel_owner_subjects_source) if panel_owner_subjects_source is not None else None,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
             policy_trust_bootstrap=policy_trust_bootstrap,
@@ -492,6 +539,9 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--panel-trusted-proxy-cidrs", default="")
     install.add_argument("--panel-cf-team-domain", default="")
     install.add_argument("--panel-cf-access-aud", default="")
+    install.add_argument("--policy-manager-mode", choices=["off", "enabled"], default="off")
+    install.add_argument("--panel-public-origin", default="")
+    install.add_argument("--panel-owner-subjects-source", type=Path, default=None)
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
     install.add_argument("--policy-trust-bootstrap", action="store_true")
@@ -530,6 +580,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             panel_trusted_proxy_cidrs=args.panel_trusted_proxy_cidrs,
             panel_cf_team_domain=args.panel_cf_team_domain,
             panel_cf_access_aud=args.panel_cf_access_aud,
+            policy_manager_mode=args.policy_manager_mode,
+            panel_public_origin=args.panel_public_origin,
+            panel_owner_subjects_source=args.panel_owner_subjects_source,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             policy_trust_bootstrap=args.policy_trust_bootstrap,
