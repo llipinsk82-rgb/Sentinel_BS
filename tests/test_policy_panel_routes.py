@@ -133,6 +133,7 @@ class _Backend:
         self.apply_value = PolicyApplyView(status="conflict", observed_config_digest="c" * 64)
         self.review_calls = []
         self.apply_calls = []
+        self.ack_calls = []
 
     async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
         assert host_id == HOST_ID
@@ -155,6 +156,10 @@ class _Backend:
     ) -> PolicyApplyView:
         self.apply_calls.append((host_id, review_id, actor, confirmation_token))
         return self.apply_value
+
+    async def acknowledge(self, host_id: str, apply_id: str, actor: str) -> bool:
+        self.ack_calls.append((host_id, apply_id, actor))
+        return True
 
 
 def _security(tmp_path, *, enabled: bool = True) -> PolicyManagerSecuritySettings:
@@ -459,3 +464,49 @@ def test_active_policy_incident_blocks_forged_review_post(tmp_path):
     )
     assert apply_response.status_code == 409
     assert backend.apply_calls == []
+
+
+def test_owner_ack_requires_owner_origin_and_csrf_then_unlocks_incident(tmp_path):
+    client, backend = _client(tmp_path)
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        editable=False,
+        read_only_reason="Reconciled apply requires owner acknowledgement",
+        state="applied_after_unknown_awaiting_owner_ack",
+        active_apply_id="apply-awaiting-ack",
+    )
+
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    assert page.status_code == 200
+    assert "Acknowledge reconciled apply" in page.text
+    token = _csrf(page.text)
+
+    bad_origin = client.post(
+        f"/policy/{HOST_ID}/ack",
+        data={"csrf_token": token, "apply_id": "apply-awaiting-ack", "domain": "commands"},
+        headers={"Origin": "https://evil.example"},
+        follow_redirects=False,
+    )
+    assert bad_origin.status_code == 403
+    assert backend.ack_calls == []
+
+    bad_csrf = client.post(
+        f"/policy/{HOST_ID}/ack",
+        data={"csrf_token": "invalid", "apply_id": "apply-awaiting-ack", "domain": "commands"},
+        headers={"Origin": "https://hub.example"},
+        follow_redirects=False,
+    )
+    assert bad_csrf.status_code == 403
+    assert backend.ack_calls == []
+
+    accepted = client.post(
+        f"/policy/{HOST_ID}/ack",
+        data={"csrf_token": token, "apply_id": "apply-awaiting-ack", "domain": "commands"},
+        headers={"Origin": "https://hub.example"},
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    assert accepted.headers["location"].endswith(f"/policy/{HOST_ID}/commands")
+    assert backend.ack_calls == [
+        (HOST_ID, "apply-awaiting-ack", "cf-access:owner-sub")
+    ]

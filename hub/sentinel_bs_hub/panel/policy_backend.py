@@ -53,6 +53,7 @@ class HubPolicyPanelBackend:
                 editable=False,
                 read_only_reason=active_reason or "Root-attested policy state is unavailable",
                 state=active_apply.status if active_apply is not None else "read_only",
+                active_apply_id=getattr(active_apply, "apply_id", None),
             )
         return PolicyPanelSnapshot(
             host_id=host_id,
@@ -63,6 +64,7 @@ class HubPolicyPanelBackend:
             editable=active_apply is None,
             read_only_reason=active_reason,
             state=active_apply.status if active_apply is not None else "ready",
+            active_apply_id=getattr(active_apply, "apply_id", None),
         )
 
     @staticmethod
@@ -120,3 +122,8 @@ class HubPolicyPanelBackend:
             status=outcome.status,
             observed_config_digest=outcome.observed_config_digest,
         )
+
+
+    async def acknowledge(self, host_id: str, apply_id: str, actor: str) -> bool:
+        del actor  # owner/Origin/CSRF gate is enforced by the panel route.
+        return self.service.storage.acknowledge_policy_apply(apply_id, host_id)

@@ -99,6 +99,8 @@ class PolicyPanelBackend(Protocol):
         confirmation_token: str | None = None,
     ) -> PolicyApplyView: ...
 
+    async def acknowledge(self, host_id: str, apply_id: str, actor: str) -> bool: ...
+
 
 def _request_subject(request: Request) -> str:
     value = request.scope.get("sentinel_bs.panel_subject")
@@ -384,7 +386,14 @@ def build_panel_app(
                 )
 
         csrf_token = None
-        if security.mode == "enabled" and snapshot.editable and owner:
+        if (
+            security.mode == "enabled"
+            and owner
+            and (
+                snapshot.editable
+                or snapshot.state == "applied_after_unknown_awaiting_owner_ack"
+            )
+        ):
             csrf_token = issue_csrf_token(security, _request_subject(request))
         desired_policy_json = (
             snapshot.policy.model_dump_json(exclude_none=False)
@@ -406,6 +415,34 @@ def build_panel_app(
         )
 
     if app.state.policy_security.mode == "enabled":
+
+        @app.post("/policy/{host_id}/ack")
+        async def policy_ack(request: Request, host_id: str):
+            hosts = registry.public_hosts()
+            if _find_host(hosts, host_id) is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            backend = app.state.policy_backend
+            if backend is None:
+                raise HTTPException(status_code=503, detail="policy backend unavailable")
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            apply_id = _one_field(fields, "apply_id")
+            domain = _one_field(fields, "domain")
+            if domain not in POLICY_DOMAINS:
+                raise HTTPException(status_code=400, detail="invalid policy domain")
+            snapshot = await backend.snapshot(host_id)
+            if (
+                snapshot.state != "applied_after_unknown_awaiting_owner_ack"
+                or snapshot.active_apply_id != apply_id
+            ):
+                raise HTTPException(status_code=409, detail="policy acknowledgement unavailable")
+            if not await backend.acknowledge(host_id, apply_id, actor):
+                raise HTTPException(status_code=409, detail="policy acknowledgement unavailable")
+            panel_base = request.scope.get("root_path", "").rstrip("/")
+            return RedirectResponse(
+                url=f"{panel_base}/policy/{host_id}/{domain}",
+                status_code=303,
+            )
 
         @app.post("/policy/{host_id}/review", response_class=HTMLResponse)
         async def policy_review(request: Request, host_id: str):

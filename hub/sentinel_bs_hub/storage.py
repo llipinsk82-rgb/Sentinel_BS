@@ -137,9 +137,14 @@ class SQLiteStorage:
                     expected_config_digest TEXT NOT NULL, desired_config_digest TEXT NOT NULL,
                     actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
                 );
-                CREATE UNIQUE INDEX IF NOT EXISTS policy_applies_one_active_host
+                DROP INDEX IF EXISTS policy_applies_one_active_host;
+                CREATE UNIQUE INDEX policy_applies_one_active_host
                 ON policy_applies(host_id)
-                WHERE status IN ('applying', 'unknown');
+                WHERE status IN (
+                    'applying',
+                    'unknown',
+                    'applied_after_unknown_awaiting_owner_ack'
+                );
                 CREATE TABLE IF NOT EXISTS policy_apply_transitions (
                     transition_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     apply_id TEXT NOT NULL,
@@ -367,6 +372,50 @@ class SQLiteStorage:
                     (status, apply_id, expected_status),
                 )
             return cursor.rowcount == 1
+
+    def acknowledge_policy_apply(
+        self,
+        apply_id: str,
+        host_id: str,
+        *,
+        acknowledged_at: datetime | None = None,
+    ) -> bool:
+        transitioned_at = acknowledged_at or datetime.now(UTC)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT desired_config_digest, status FROM policy_applies WHERE apply_id=? AND host_id=?",
+                (apply_id, host_id),
+            ).fetchone()
+            if row is None or row["status"] != "applied_after_unknown_awaiting_owner_ack":
+                connection.rollback()
+                return False
+            cursor = connection.execute(
+                """
+                UPDATE policy_applies SET status='applied'
+                WHERE apply_id=? AND host_id=? AND status='applied_after_unknown_awaiting_owner_ack'
+                """,
+                (apply_id, host_id),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
+            connection.execute(
+                """
+                INSERT INTO policy_apply_transitions
+                    (apply_id, from_status, to_status, observed_config_digest, created_at)
+                VALUES (?, 'applied_after_unknown_awaiting_owner_ack', 'applied', ?, ?)
+                """,
+                (apply_id, row["desired_config_digest"], transitioned_at.isoformat()),
+            )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def list_policy_apply_transitions(self, apply_id: str) -> list[PolicyApplyTransitionRecord]:
         with self._connect() as connection:

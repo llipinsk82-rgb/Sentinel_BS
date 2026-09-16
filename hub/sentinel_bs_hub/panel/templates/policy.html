@@ -22,6 +22,14 @@
   <span>{{ snapshot.read_only_reason }}</span>
 </div>
 {% endif %}
+{% if snapshot.state == 'applied_after_unknown_awaiting_owner_ack' and snapshot.active_apply_id and csrf_token %}
+<form method="post" action="{{ panel_base }}/policy/{{ snapshot.host_id }}/ack" class="policy-ack-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="apply_id" value="{{ snapshot.active_apply_id }}">
+  <input type="hidden" name="domain" value="{{ domain }}">
+  <button type="submit" class="button-primary">Acknowledge reconciled apply</button>
+</form>
+{% endif %}
 
 <nav class="policy-tabs" aria-label="Policy domains">
   <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/commands" {% if domain == 'commands' %}aria-current="page"{% endif %}>Commands</a>

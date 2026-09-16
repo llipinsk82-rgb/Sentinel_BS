@@ -1,3 +1,15 @@
+# M5B-1 Task 14 R2 — owner ACK gate GREEN — 2026-09-16
+
+- Codex R2 finding `Owner ACK gates reconciled success` addressed.
+- `applied_after_unknown_awaiting_owner_ack` is now part of the durable one-active-apply-per-host uniqueness guard, so no second mutation can start before acknowledgement.
+- Storage exposes explicit `acknowledge_policy_apply()` which atomically transitions awaiting-ACK -> applied and appends immutable transition evidence with desired digest + timestamp.
+- Policy panel exposes the active apply id and renders an explicit owner acknowledgement action only for the reconciled-success incident state.
+- ACK POST is owner-gated and requires exact Origin + valid CSRF; stale/wrong apply ids are rejected with 409. Successful ACK performs a 303 full page reload so normal editing is re-evaluated from authoritative state.
+- TDD RED reproduced missing active unique guard / missing ACK method and missing panel ACK surface. Fresh focused regression: `tests/test_storage.py tests/test_policy_panel_routes.py tests/test_policy_control_service.py` => `26 passed, 2 known upstream warnings`; `git diff --check` PASS.
+- Main/live untouched. NEXT must be selected by re-reading Asana per CTO Loop Commandment.
+
+---
+
 # M5B-1 Task 14 R2 — Policy Manager security file ownership GREEN — 2026-09-16
 
 - Codex R2 finding `Fail closed on security-file group + parent ownership` addressed.

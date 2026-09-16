@@ -25,6 +25,7 @@ class PolicyPanelSnapshot:
     editable: bool
     read_only_reason: str | None
     state: str = "ready"
+    active_apply_id: str | None = None
 
     @property
     def version_label(self) -> str:

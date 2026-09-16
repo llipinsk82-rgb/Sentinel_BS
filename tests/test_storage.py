@@ -118,6 +118,7 @@ def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_p
     assert storage.recover_inflight_policy_applies() == 1
     assert storage.get_policy_apply("apply-1").status == "unknown"
     assert storage.reconcile_unknown_policy_apply("apply-1", "b" * 64) == "applied_after_unknown_awaiting_owner_ack"
+    assert storage.acknowledge_policy_apply("apply-1", "host-1", acknowledged_at=now)
     add("apply-2", "unknown")
     assert storage.reconcile_unknown_policy_apply("apply-2", "a" * 64) == "not_applied"
     add("apply-3", "unknown")
@@ -259,3 +260,66 @@ def test_unknown_reconciliation_preserves_append_only_transition_evidence(tmp_pa
             pass
         else:
             raise AssertionError("policy apply transition evidence must be immutable")
+
+
+def test_owner_ack_incident_remains_unique_active_until_acknowledged(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 4, 0, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-awaiting-ack",
+        review_id="review-awaiting-ack",
+        host_id="host-ack",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-a",
+        status="applied_after_unknown_awaiting_owner_ack",
+        created_at=now,
+    )
+
+    try:
+        storage.create_policy_apply(
+            apply_id="apply-second",
+            review_id="review-second",
+            host_id="host-ack",
+            expected_config_digest="b" * 64,
+            desired_config_digest="c" * 64,
+            actor_subject="owner-a",
+            status="applying",
+            created_at=now,
+        )
+    except Exception:
+        pass
+    else:
+        raise AssertionError("awaiting owner ACK must block a second active policy apply")
+
+    assert storage.acknowledge_policy_apply(
+        "apply-awaiting-ack",
+        "host-ack",
+        acknowledged_at=now,
+    ) is True
+    assert storage.get_active_policy_apply_for_host("host-ack") is None
+    assert storage.get_policy_apply("apply-awaiting-ack").status == "applied"
+    events = storage.list_policy_apply_transitions("apply-awaiting-ack")
+    assert events[-1].from_status == "applied_after_unknown_awaiting_owner_ack"
+    assert events[-1].to_status == "applied"
+    assert events[-1].observed_config_digest == "b" * 64
+    assert events[-1].created_at == now
+
+
+def test_owner_ack_rejects_wrong_host_or_non_ack_state(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 4, 5, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-terminal",
+        review_id="review-terminal",
+        host_id="host-ack",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-a",
+        status="applied",
+        created_at=now,
+    )
+    assert storage.acknowledge_policy_apply("apply-terminal", "other-host", acknowledged_at=now) is False
+    assert storage.acknowledge_policy_apply("apply-terminal", "host-ack", acknowledged_at=now) is False
