@@ -65,7 +65,8 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
         prior=base.services.get(name)
         if prior is None: expand(rule.privileged)
         else:
-            if rule.privileged and not prior.privileged: expand(True)
+            if rule.unit != prior.unit: expand(rule.privileged)
+            elif rule.privileged and not prior.privileged: expand(True)
             elif not set(rule.actions) <= set(prior.actions): expand(rule.privileged)
 
     for field in type(desired.features).model_fields:

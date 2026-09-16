@@ -258,3 +258,26 @@ async def test_apply_rejects_stored_privileged_unrestricted_policy_for_legacy_ro
 
     with pytest.raises(PolicyControlUnavailable, match="rollback"):
         await service.apply(host_id, review_id, actor, now=2_000_000_000)
+
+
+def test_risk_high_when_privileged_service_unit_changes() -> None:
+    base = p(
+        services={
+            "app": {
+                "unit": "app.service",
+                "actions": ["restart", "status"],
+                "privileged": True,
+            }
+        }
+    )
+    desired = p(
+        services={
+            "app": {
+                "unit": "other.service",
+                "actions": ["restart", "status"],
+                "privileged": True,
+            }
+        }
+    )
+
+    assert classify_policy_risk(base, desired) == "high_risk"
