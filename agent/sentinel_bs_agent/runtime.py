@@ -357,7 +357,8 @@ class AgentRuntime:
                                 request_id=apply_payload.request_id,
                                 status=(
                                     "unknown"
-                                    if exc.error_code == "invalid_helper_response"
+                                    if exc.error_code
+                                    in {"invalid_helper_response", "policy_apply_state_unknown"}
                                     else "failed"
                                 ),
                                 observed_config_digest=None,

@@ -6,7 +6,11 @@ import pytest
 import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from sentinel_bs_agent.policy_trust import PolicyTrustError, apply_signed_policy
+from sentinel_bs_agent.policy_trust import (
+    PolicyApplyStateUnknownError,
+    PolicyTrustError,
+    apply_signed_policy,
+)
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
 from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV1, key_id_for_public_key, sign_model
 
@@ -122,3 +126,25 @@ def test_signed_apply_renders_unrestricted_nonprivileged_commands_in_legacy_stri
     rendered = yaml.safe_load(config.read_text(encoding="utf-8"))
     assert rendered["allowed_commands"] == ["hostname", "uptime"]
     assert AgentConfigV1.model_validate(rendered) == desired
+
+
+def test_replay_ledger_write_failure_after_config_commit_is_unknown(tmp_path, monkeypatch):
+    import sentinel_bs_agent.policy_trust as pt
+
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(key, current, policy, desired)
+    real = pt._atomic_write_at
+
+    def fail_ledger(dir_fd, name, content, **kwargs):
+        if name == ".policy-apply-replay.json":
+            raise PolicyTrustError("atomic policy write failed")
+        return real(dir_fd, name, content, **kwargs)
+
+    monkeypatch.setattr(pt, "_atomic_write_at", fail_ledger)
+
+    with pytest.raises(PolicyApplyStateUnknownError):
+        call(env, root, config)
+
+    rendered = AgentConfigV1.model_validate(yaml.safe_load(config.read_text()))
+    assert rendered == desired
+    assert not (root / ".policy-apply-replay.json").exists()

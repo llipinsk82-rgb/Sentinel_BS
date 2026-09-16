@@ -40,6 +40,10 @@ class PolicyTrustError(RuntimeError):
     pass
 
 
+class PolicyApplyStateUnknownError(PolicyTrustError):
+    """The config write committed, but policy transaction finalization is uncertain."""
+
+
 @dataclass(frozen=True, slots=True)
 class RootTrustMaterial:
     host_id: str
@@ -622,8 +626,19 @@ def apply_signed_policy(
 
             ledger.add(authorization.request_id)
             ledger_raw = json.dumps(sorted(ledger), separators=(",", ":")).encode("ascii") + b"\n"
-            _atomic_write_at(dir_fd, _REPLAY_LEDGER_NAME, ledger_raw,
-                             uid=expected_uid, gid=expected_gid, mode=0o600)
+            try:
+                _atomic_write_at(
+                    dir_fd,
+                    _REPLAY_LEDGER_NAME,
+                    ledger_raw,
+                    uid=expected_uid,
+                    gid=expected_gid,
+                    mode=0o600,
+                )
+            except PolicyTrustError as exc:
+                raise PolicyApplyStateUnknownError(
+                    "policy config committed but replay ledger finalization failed"
+                ) from exc
             return "helper_success", desired_digest
         finally:
             os.close(dir_fd)

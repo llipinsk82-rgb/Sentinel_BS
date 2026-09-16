@@ -14,7 +14,14 @@ from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
-from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, apply_signed_policy, attest_policy_state, load_root_trust
+from .policy_trust import (
+    DEFAULT_TRUST_DIR,
+    PolicyApplyStateUnknownError,
+    PolicyTrustError,
+    apply_signed_policy,
+    attest_policy_state,
+    load_root_trust,
+)
 
 DEFAULT_SOCKET_PATH = Path("/run/sentinel-bs/privileged.sock")
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
@@ -133,8 +140,13 @@ class UnixPrivilegedClient:
             writer.write(encoded); await writer.drain()
             response = await asyncio.wait_for(reader.readline(), timeout=10)
             payload = json.loads(response)
-            if not isinstance(payload, dict) or payload.get("ok") is not True:
-                raise PolicyControlError("policy_apply_failed")
+            if not isinstance(payload, dict):
+                raise PolicyControlError("invalid_helper_response")
+            if payload.get("ok") is not True:
+                error_code = payload.get("error_code")
+                raise PolicyControlError(
+                    str(error_code) if isinstance(error_code, str) else "policy_apply_failed"
+                )
             if payload.get("status") not in {"helper_success", "conflict"}:
                 raise PolicyControlError("invalid_helper_response")
             if not isinstance(payload.get("request_id"), str) or not isinstance(payload.get("observed_config_digest"), str):
@@ -257,14 +269,24 @@ def _execute_policy_apply_request(
         if set(payload) != {"kind", "authorization"} or payload.get("kind") != "policy_apply":
             raise ValueError("invalid policy apply request")
         envelope = SignatureEnvelopeV1.model_validate(payload.get("authorization"))
+        trust = load_root_trust(
+            trust_dir, expected_uid=expected_uid, expected_gid=expected_gid
+        )
+        authorization = verify_signed_model(
+            trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
+        )
         status, observed = apply_signed_policy(
             envelope, config_path=config_path, trust_dir=trust_dir,
             expected_uid=expected_uid, expected_gid=expected_gid,
         )
-        trust = load_root_trust(trust_dir, expected_uid=expected_uid, expected_gid=expected_gid)
-        authorization = verify_signed_model(trust.authority_public_key, envelope, PolicyApplyAuthorizationV1)
         return {"ok": True, "status": status, "request_id": authorization.request_id,
                 "observed_config_digest": observed}
+    except PolicyApplyStateUnknownError:
+        return {
+            "ok": False,
+            "status": "unknown",
+            "error_code": "policy_apply_state_unknown",
+        }
     except (PolicyTrustError, ValueError, TypeError):
         return {"ok": False, "status": "failed", "error_code": "policy_apply_failed"}
 

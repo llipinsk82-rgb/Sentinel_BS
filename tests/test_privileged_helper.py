@@ -203,3 +203,143 @@ async def test_legacy_execution_request_with_kind_field_is_not_diverted(tmp_path
 
     assert response["status"] == "success"
     assert response["stdout"] == "root\n"
+
+
+def test_policy_apply_post_write_unknown_is_exposed_as_safe_helper_code(monkeypatch, tmp_path) -> None:
+    import base64
+    import sentinel_bs_agent.privileged as privileged
+    from sentinel_bs_agent.policy_trust import PolicyApplyStateUnknownError
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    envelope = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+
+    from types import SimpleNamespace
+
+    def fail_after_config(*args, **kwargs):
+        raise PolicyApplyStateUnknownError("post-write finalization failed")
+
+    monkeypatch.setattr(
+        privileged,
+        "load_root_trust",
+        lambda *args, **kwargs: SimpleNamespace(authority_public_key=object()),
+    )
+    monkeypatch.setattr(
+        privileged,
+        "verify_signed_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            request_id="00000000-0000-0000-0000-000000000322"
+        ),
+    )
+    monkeypatch.setattr(privileged, "apply_signed_policy", fail_after_config)
+
+    response = privileged._execute_policy_apply_request(
+        {"kind": "policy_apply", "authorization": envelope.model_dump(mode="json")},
+        config_path=tmp_path / "config.yaml",
+        trust_dir=tmp_path / "trust",
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    assert response == {
+        "ok": False,
+        "status": "unknown",
+        "error_code": "policy_apply_state_unknown",
+    }
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_client_preserves_safe_helper_error_code(tmp_path) -> None:
+    import base64
+    from sentinel_bs_agent.privileged import PolicyControlError
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+
+    socket_path = tmp_path / "helper.sock"
+
+    async def handle(reader, writer):
+        await reader.readline()
+        writer.write(
+            b'{"ok":false,"status":"unknown","error_code":"policy_apply_state_unknown"}\n'
+        )
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_unix_server(handle, path=str(socket_path))
+    client = UnixPrivilegedClient(socket_path)
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    envelope = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+
+    try:
+        with pytest.raises(PolicyControlError) as exc_info:
+            await client.apply_policy(envelope)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert exc_info.value.error_code == "policy_apply_state_unknown"
+
+
+def test_policy_apply_helper_has_no_fallible_trust_step_after_config_write(monkeypatch, tmp_path) -> None:
+    import base64
+    from types import SimpleNamespace
+    import sentinel_bs_agent.privileged as privileged
+    from sentinel_bs_agent.policy_trust import PolicyTrustError
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+
+    applied = False
+    request_id = "00000000-0000-0000-0000-000000000321"
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    envelope = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+
+    def fake_load_root_trust(*args, **kwargs):
+        if applied:
+            raise PolicyTrustError("post-write trust lookup must not occur")
+        return SimpleNamespace(authority_public_key=object())
+
+    def fake_verify(*args, **kwargs):
+        return SimpleNamespace(request_id=request_id)
+
+    def fake_apply(*args, **kwargs):
+        nonlocal applied
+        applied = True
+        return "helper_success", "a" * 64
+
+    monkeypatch.setattr(privileged, "load_root_trust", fake_load_root_trust)
+    monkeypatch.setattr(privileged, "verify_signed_model", fake_verify)
+    monkeypatch.setattr(privileged, "apply_signed_policy", fake_apply)
+
+    response = privileged._execute_policy_apply_request(
+        {"kind": "policy_apply", "authorization": envelope.model_dump(mode="json")},
+        config_path=tmp_path / "config.yaml",
+        trust_dir=tmp_path / "trust",
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    assert response == {
+        "ok": True,
+        "status": "helper_success",
+        "request_id": request_id,
+        "observed_config_digest": "a" * 64,
+    }

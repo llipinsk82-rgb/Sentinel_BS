@@ -619,8 +619,17 @@ async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tm
     assert job_messages[-1].payload["stdout"].strip() == "ok"
 
 
+@pytest.mark.parametrize(
+    ("helper_error_code", "expected_apply_status"),
+    [
+        ("privileged_helper_unavailable", "failed"),
+        ("policy_apply_state_unknown", "unknown"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path) -> None:
+async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
+    tmp_path, helper_error_code, expected_apply_status
+) -> None:
     import base64
 
     from sentinel_bs_agent.privileged import PolicyControlError
@@ -646,7 +655,7 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
 
     class FakePrivilegedClient:
         async def apply_policy(self, authorization):
-            raise PolicyControlError("privileged_helper_unavailable")
+            raise PolicyControlError(helper_error_code)
 
     def b64u(raw: bytes) -> str:
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
@@ -738,6 +747,6 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path
 
     assert len(apply_results) == 1
     assert apply_results[0].request_id == request_id
-    assert apply_results[0].status == "failed"
+    assert apply_results[0].status == expected_apply_status
     assert apply_results[0].observed_config_digest is None
-    assert apply_results[0].safe_error_code == "privileged_helper_unavailable"
+    assert apply_results[0].safe_error_code == helper_error_code
