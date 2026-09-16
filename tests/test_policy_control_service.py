@@ -292,3 +292,68 @@ def test_risk_high_for_any_read_to_write_expansion_and_boot_root() -> None:
         p(),
         p(file_ops={"paths": [{"path": "/boot", "access": "rw"}]}),
     ) == "high_risk"
+
+
+@pytest.mark.asyncio
+async def test_hub_attestation_accepts_agent_30_seconds_behind() -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import HostTrustBinding
+    from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyStateAttestationSignedV1,
+        key_id_for_public_key,
+        sign_model,
+    )
+    from sentinel_bs_shared.protocol import PolicyStateAttestationPayloadV1
+
+    host_id = "00000000-0000-0000-0000-000000000711"
+    now = 2_000_000_000
+    authority = Ed25519PrivateKey.generate()
+    attestation = Ed25519PrivateKey.generate()
+    current = AgentConfigV1()
+    policy = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    trust = HostTrustBinding(
+        host_id,
+        attestation.public_key().public_bytes(
+            serialization.Encoding.Raw,
+            serialization.PublicFormat.Raw,
+        ),
+        key_id_for_public_key(attestation.public_key()),
+        key_id_for_public_key(authority.public_key()),
+    )
+
+    class Storage:
+        def get_host_trust(self, candidate_host_id):
+            return trust if candidate_host_id == host_id else None
+
+    class Sessions:
+        def supports(self, candidate_host_id, feature):
+            return candidate_host_id == host_id and feature == "policy_manager_v1"
+
+        async def request_policy_state(self, candidate_host_id, challenge, timeout=10.0):
+            signed = PolicyStateAttestationSignedV1(
+                host_id=host_id,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=trust.attestation_key_id,
+                config_digest=sha256_digest(current),
+                policy_digest=sha256_digest(policy),
+                config_document=current,
+                issued_at=now - 30,
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=sign_model(
+                    attestation,
+                    signed,
+                    key_id=trust.attestation_key_id,
+                ),
+            )
+
+    service = PolicyControlService(Storage(), Sessions(), authority)
+    state = await service.attest(host_id, now=now)
+    assert state.attested_at == now - 30

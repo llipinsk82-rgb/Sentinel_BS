@@ -73,3 +73,34 @@ async def test_unknown_helper_reason_is_preserved_by_coordinator():
 
     assert out.status == "unknown"
     assert out.uncertainty_reason == "policy_apply_state_unknown"
+
+
+@pytest.mark.asyncio
+async def test_post_apply_attestation_accepts_agent_30_seconds_behind():
+    attest, signed, env, trust, _ = fixture()
+
+    class SkewedSessions(Sessions):
+        async def request_policy_state(self, host, challenge, timeout=15):
+            state = PolicyStateAttestationSignedV1(
+                host_id=HOST,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=key_id_for_public_key(self.attest.public_key()),
+                config_digest=self.signed.desired_config_digest,
+                policy_digest="c" * 64,
+                config_document=AgentConfigV1(),
+                issued_at=NOW - 30,
+            )
+            env = sign_model(
+                self.attest,
+                state,
+                key_id=key_id_for_public_key(self.attest.public_key()),
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=env,
+            )
+
+    coord = PolicyApplyCoordinator(Storage(trust), SkewedSessions(attest, signed))
+    out = await coord.apply(HOST, env, signed, now=NOW)
+    assert out.status == "applied"

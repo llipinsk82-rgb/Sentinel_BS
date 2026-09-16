@@ -37,6 +37,7 @@ from .storage import SQLiteStorage
 
 
 _HIGH_RISK_RW_ROOTS = frozenset({"/", "/boot", "/etc", "/usr", "/var", "/root", "/home"})
+_POLICY_CLOCK_SKEW_SECONDS = 30
 
 def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> str:
     """Return the highest deterministic risk introduced by desired vs base."""
@@ -134,7 +135,8 @@ class PolicyApplyCoordinator:
             or attested.nonce_b64u != challenge.nonce_b64u
             or attested.attestation_key_id != trust.attestation_key_id
             or attested.config_digest != signed.desired_config_digest
-            or attested.issued_at < current-5 or attested.issued_at > current+30
+            or attested.issued_at < current - _POLICY_CLOCK_SKEW_SECONDS
+            or attested.issued_at > current + _POLICY_CLOCK_SKEW_SECONDS
         ):
             return PolicyApplyOutcome("unknown", attested.config_digest)
         return PolicyApplyOutcome("applied", attested.config_digest)
@@ -329,8 +331,8 @@ class PolicyControlService:
             or attested.attestation_key_id != trust.attestation_key_id
             or attested.config_digest != sha256_digest(attested.config_document)
             or attested.policy_digest != sha256_digest(policy)
-            or attested.issued_at < current - 5
-            or attested.issued_at > current + 30
+            or attested.issued_at < current - _POLICY_CLOCK_SKEW_SECONDS
+            or attested.issued_at > current + _POLICY_CLOCK_SKEW_SECONDS
         ):
             raise PolicyControlUnavailable("policy attestation invalid")
 

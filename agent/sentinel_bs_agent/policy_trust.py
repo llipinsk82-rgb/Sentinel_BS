@@ -34,6 +34,8 @@ from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 DEFAULT_TRUST_DIR = Path("/etc/sentinel-bs")
 _LOCK_NAME = ".policy-control.lock"
+_POLICY_CLOCK_SKEW_SECONDS = 30
+_POLICY_CHALLENGE_TTL_SECONDS = 30
 
 
 class PolicyTrustError(RuntimeError):
@@ -459,7 +461,7 @@ def attest_policy_state(
         raise PolicyTrustError("invalid current time")
     if challenge.expires_at <= current_time:
         raise PolicyTrustError("policy challenge expired")
-    if challenge.expires_at > current_time + 30:
+    if challenge.expires_at > current_time + _POLICY_CHALLENGE_TTL_SECONDS + _POLICY_CLOCK_SKEW_SECONDS:
         raise PolicyTrustError("policy challenge expiry invalid")
 
     with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
@@ -588,7 +590,10 @@ def apply_signed_policy(
             raise PolicyTrustError("policy authorization key mismatch")
         if authorization.host_id != trust.host_id:
             raise PolicyTrustError("policy authorization host mismatch")
-        if authorization.issued_at > current_time or authorization.expires_at <= current_time:
+        if (
+            authorization.issued_at > current_time + _POLICY_CLOCK_SKEW_SECONDS
+            or authorization.expires_at <= current_time
+        ):
             raise PolicyTrustError("policy authorization expired")
 
         dir_fd = _trusted_dir_fd(config.parent, expected_uid=expected_uid)

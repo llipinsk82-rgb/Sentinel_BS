@@ -179,3 +179,34 @@ def test_directory_fsync_failure_after_config_rename_is_unknown(tmp_path, monkey
     rendered = AgentConfigV1.model_validate(yaml.safe_load(config.read_text()))
     assert rendered == desired
     assert not (root / ".policy-apply-replay.json").exists()
+
+
+def test_apply_accepts_authorization_issued_30_seconds_in_future(tmp_path) -> None:
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(
+        key,
+        current,
+        policy,
+        desired,
+        issued_at=NOW + 30,
+        expires_at=NOW + 60,
+    )
+
+    status, digest = call(env, root, config, now=NOW)
+    assert status == "helper_success"
+    assert digest == sha256_digest(desired)
+
+
+def test_apply_rejects_authorization_beyond_30_second_future_skew(tmp_path) -> None:
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(
+        key,
+        current,
+        policy,
+        desired,
+        issued_at=NOW + 31,
+        expires_at=NOW + 61,
+    )
+
+    with pytest.raises(PolicyTrustError, match="expired"):
+        call(env, root, config, now=NOW)

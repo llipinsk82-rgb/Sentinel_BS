@@ -309,3 +309,59 @@ def test_root_bootstrap_and_finalize_require_shared_policy_lock(tmp_path) -> Non
             expected_uid=uid,
             expected_gid=gid,
         )
+
+
+def test_root_attestation_accepts_hub_ahead_within_30_second_skew(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    config = tmp_path / "config.yaml"
+    _write_config(config)
+    agent_now = 2_000_000_000
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        # Hub may be 30s ahead and the challenge itself has a 30s lifetime.
+        expires_at=agent_now + 60,
+    )
+
+    envelope = attest_policy_state(
+        challenge,
+        expected_host_id=HOST_ID,
+        config_path=config,
+        trust_dir=trust,
+        now=agent_now,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    signed = verify_signed_model(
+        attestation_key.public_key(),
+        envelope,
+        PolicyStateAttestationSignedV1,
+    )
+    assert signed.issued_at == agent_now
+
+
+def test_root_attestation_rejects_challenge_beyond_30_second_skew_window(tmp_path) -> None:
+    trust = tmp_path / "etc-sentinel"
+    attestation_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, attestation_key)
+    config = tmp_path / "config.yaml"
+    _write_config(config)
+    agent_now = 2_000_000_000
+    challenge = PolicyStateChallengePayloadV1(
+        challenge_id=CHALLENGE_ID,
+        nonce_b64u=NONCE,
+        expires_at=agent_now + 61,
+    )
+
+    with pytest.raises(PolicyTrustError, match="expiry"):
+        attest_policy_state(
+            challenge,
+            expected_host_id=HOST_ID,
+            config_path=config,
+            trust_dir=trust,
+            now=agent_now,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
