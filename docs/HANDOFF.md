@@ -1,3 +1,12 @@
+# M5B-1 Task 11 GREEN — installer bootstrap/preservation — 2026-09-16 night shift
+
+- Continued from `b32b3e4`; branch `feature/m5b-policy-manager`, no reset/clean, main/live untouched.
+- Task 11 installer RED proved missing explicit Policy Manager bootstrap and env wiring: `2 failed`.
+- Minimal GREEN adds explicit `policy_manager_mode`, public Origin, owner-subject source, preserved root security material paths, atomic 32-byte CSRF/signing seed creation, and upgrade preservation. Mode `off` creates no security material.
+- Task 11 + M5A auth/integration regression: `51 passed`; `git diff --check` PASS before commit.
+- NEXT: Task 12 RED route/security/template matrix and compact Jinja/HTMX Policy Manager UX. Production remains forbidden before Task 14 release gates.
+
+---
 # M5B-1 Task 11 IN PROGRESS — owner + Origin/CSRF GREEN — 2026-09-16 night shift
 
 - Continued from `91b3422`; branch `feature/m5b-policy-manager`, no reset/clean, main/live untouched.
