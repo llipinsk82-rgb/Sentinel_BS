@@ -1,3 +1,14 @@
+# M5B-1 Task 14 R2 — installer runtime ConfigManager validation GREEN — 2026-09-16
+
+- Codex R2 finding `Installer validates runtime ConfigManager semantics` addressed.
+- Agent installer validation now runs both strict `AgentConfigV1` validation and the release's real `sentinel_bs_agent.config.ConfigManager.load()` before first-install activation or upgrade switch.
+- This catches configs that are schema-valid but fail real runtime semantics; TDD fixture uses an absolute path traversing a symlink loop, which the strict lexical model accepts but runtime `Path.resolve(strict=False)` rejects.
+- First install and upgrade paths both fail closed before `current` switch on runtime-invalid config.
+- TDD RED: 2 failing tests before implementation. Fresh focused regression: runtime mismatch tests `2 passed`; `tests/test_installer_layout.py tests/test_agent_config.py` => `31 passed`; `git diff --check` PASS.
+- Main/live untouched. NEXT selected only after re-reading Asana per CTO Loop Commandment.
+
+---
+
 # M5B-1 Task 14 R2 — owner ACK gate GREEN — 2026-09-16
 
 - Codex R2 finding `Owner ACK gates reconciled success` addressed.

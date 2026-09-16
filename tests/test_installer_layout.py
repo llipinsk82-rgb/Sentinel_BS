@@ -723,3 +723,76 @@ def test_live_hub_policy_manager_security_files_are_owned_by_hub_group(tmp_path,
         (etc / "policy-signing.seed", "root", "sentinel-bs-hub"),
     }
     assert expected <= set(chowns)
+
+
+def test_agent_first_install_rejects_config_invalid_under_runtime_config_manager(tmp_path) -> None:
+    source = _release(tmp_path, "b" * 40)
+    root = tmp_path / "root-runtime-invalid-first"
+    loop = tmp_path / "runtime-loop"
+    loop.symlink_to(loop.name)
+    config = tmp_path / "runtime-invalid-first.yaml"
+    config.write_text(
+        "agent:\n  label: os1\n"
+        "file_ops:\n  paths:\n    - path: " + str(loop) + "\n      access: r\n"
+        "features:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="invalid agent config"):
+        install_release(
+            source,
+            target_root=root,
+            role="agent",
+            config_source=config,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert not (root / "opt/sentinel-bs/current").exists()
+
+
+def test_agent_upgrade_rejects_runtime_invalid_existing_config_before_switch(tmp_path) -> None:
+    root = tmp_path / "root-runtime-invalid-upgrade"
+    first = _release(tmp_path, "c" * 40)
+    second = _release(tmp_path, "d" * 40)
+    config = tmp_path / "runtime-valid-first.yaml"
+    config.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    loop = tmp_path / "runtime-loop-upgrade"
+    loop.symlink_to(loop.name)
+    installed = root / "etc/sentinel-bs/config.yaml"
+    installed.write_text(
+        "agent:\n  label: os1\n"
+        "file_ops:\n  paths:\n    - path: " + str(loop) + "\n      access: r\n"
+        "features:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="invalid existing agent config"):
+        install_release(
+            second,
+            target_root=root,
+            role="agent",
+            config_source=None,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "c" * 40
