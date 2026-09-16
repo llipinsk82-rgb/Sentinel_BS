@@ -221,7 +221,7 @@ def test_enroll_http_can_atomically_bootstrap_root_attestation_binding(tmp_path)
     assert binding.attestation_public_key == host_public
 
 
-def test_trust_migration_http_rejects_agent_credential_and_binds_single_use_token(tmp_path) -> None:
+def test_trust_migration_http_rejects_agent_credential_and_allows_exact_idempotent_retry(tmp_path) -> None:
     import base64
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sentinel_bs_shared.policy_crypto import key_id_for_public_key
@@ -272,7 +272,8 @@ def test_trust_migration_http_rejects_agent_credential_and_binds_single_use_toke
     assert accepted.status_code == 200
     assert accepted.json()["authority_public_key_b64u"] == b64u(_raw_public_key(authority))
     assert accepted.json()["authority_key_id"] == key_id_for_public_key(authority.public_key())
-    assert replay.status_code == 401
+    assert replay.status_code == 200
+    assert replay.json() == accepted.json()
     binding = storage.get_host_trust(enrolled["host_id"])
     assert binding is not None
     assert binding.attestation_public_key == _raw_public_key(host_key)
@@ -295,3 +296,64 @@ def test_trust_migration_token_ttl_is_short_and_bounded(tmp_path) -> None:
         enrolled.host_id,
         ttl_seconds=600,
     )
+
+
+def test_trust_migration_retry_recovers_same_committed_binding(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    enrollment_token = service.create_token(ttl_seconds=600)
+    enrolled = service.enroll(enrollment_token, "legacy.example", "0.1.0")
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    migration_token = service.create_trust_migration_token(enrolled.host_id, ttl_seconds=600)
+
+    service.bind_existing_host_trust(
+        migration_token,
+        enrolled.host_id,
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+    service.bind_existing_host_trust(
+        migration_token,
+        enrolled.host_id,
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+
+    binding = storage.get_host_trust(enrolled.host_id)
+    assert binding is not None
+    assert binding.attestation_public_key == host_public
+    assert binding.attestation_key_id == host_key_id
+
+
+def test_trust_migration_retry_rejects_different_key_after_commit(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    enrollment_token = service.create_token(ttl_seconds=600)
+    enrolled = service.enroll(enrollment_token, "legacy.example", "0.1.0")
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    migration_token = service.create_trust_migration_token(enrolled.host_id, ttl_seconds=600)
+    service.bind_existing_host_trust(
+        migration_token,
+        enrolled.host_id,
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+
+    different_key = Ed25519PrivateKey.generate()
+    with pytest.raises(EnrollmentError, match="invalid trust migration token"):
+        service.bind_existing_host_trust(
+            migration_token,
+            enrolled.host_id,
+            attestation_public_key=_raw_public_key(different_key),
+            attestation_key_id=key_id_for_public_key(different_key.public_key()),
+        )

@@ -629,12 +629,7 @@ class SQLiteStorage:
                 """,
                 (token_hash,),
             ).fetchone()
-            if (
-                token is None
-                or token["consumed_at"] is not None
-                or token["host_id"] != host_id
-                or datetime.fromisoformat(token["expires_at"]) < now
-            ):
+            if token is None or token["host_id"] != host_id:
                 connection.rollback()
                 return False
             host = connection.execute(
@@ -645,6 +640,17 @@ class SQLiteStorage:
                 (host_id,),
             ).fetchone()
             if host is None:
+                connection.rollback()
+                return False
+            if token["consumed_at"] is not None:
+                identical_binding = (
+                    host["attestation_public_key"] == attestation_public_key
+                    and host["attestation_key_id"] == attestation_key_id
+                    and host["authority_key_id"] == authority_key_id
+                )
+                connection.rollback()
+                return identical_binding
+            if datetime.fromisoformat(token["expires_at"]) < now:
                 connection.rollback()
                 return False
             if any(
