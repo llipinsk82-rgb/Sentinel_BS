@@ -678,3 +678,48 @@ def test_agent_upgrade_rejects_invalid_existing_config_before_switch(tmp_path) -
         )
 
     assert (root / "opt/sentinel-bs/current").resolve().name == "9" * 40
+
+
+def test_live_hub_policy_manager_security_files_are_owned_by_hub_group(tmp_path, monkeypatch) -> None:
+    import types
+    import tools.install as install_module
+
+    source = _release(tmp_path, "e" * 40)
+    root = tmp_path / "root-live-contract"
+    owner = tmp_path / "owners-live.json"
+    owner.write_text("{\"version\":1,\"subjects\":[\"owner-sub\"]}\n", encoding="utf-8")
+    chowns: list[tuple[Path, str, str]] = []
+
+    monkeypatch.setattr(install_module, "_live_root", lambda _root: True)
+    monkeypatch.setattr(install_module, "_ensure_system_user", lambda _name: None)
+    monkeypatch.setattr(
+        install_module,
+        "_chown",
+        lambda path, user, group: chowns.append((Path(path), user, group)),
+    )
+    monkeypatch.setattr(install_module.pwd, "getpwnam", lambda _name: types.SimpleNamespace(pw_uid=0))
+    monkeypatch.setattr(install_module.grp, "getgrnam", lambda _name: types.SimpleNamespace(gr_gid=777))
+    monkeypatch.setattr(install_module.os, "chown", lambda *_args, **_kwargs: None)
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owner,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    etc = root / "etc/sentinel-bs"
+    expected = {
+        (etc / "panel-owner-subjects.json", "root", "sentinel-bs-hub"),
+        (etc / "panel-csrf.secret", "root", "sentinel-bs-hub"),
+        (etc / "policy-signing.seed", "root", "sentinel-bs-hub"),
+    }
+    assert expected <= set(chowns)

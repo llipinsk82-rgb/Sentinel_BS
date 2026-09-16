@@ -330,6 +330,13 @@ def _prepare_persistent_layout(
             gid_hub = grp.getgrnam("sentinel-bs-hub").gr_gid
             os.chown(etc_dir, uid_root, gid_hub)
             _chown(etc_dir / "hub.env", "root", "sentinel-bs-hub")
+            if policy_manager_mode == "enabled":
+                for security_path in (
+                    etc_dir / "panel-owner-subjects.json",
+                    etc_dir / "panel-csrf.secret",
+                    etc_dir / "policy-signing.seed",
+                ):
+                    _chown(security_path, "root", "sentinel-bs-hub")
 
     if role == "agent":
         config_path = etc_dir / "config.yaml"
