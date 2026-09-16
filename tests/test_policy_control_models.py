@@ -248,3 +248,14 @@ def test_agent_config_v1_enforces_spec_upper_bounds() -> None:
         AgentConfigV1.model_validate(
             {"file_ops": {"paths": [{"path": "/" + "x" * 4096, "access": "r"}]}}
         )
+
+
+def test_agent_config_v1_rejects_runtime_unloadable_paths() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    for path in ("/tmp/\x00bad", "/tmp/" + "x" * 256):
+        with pytest.raises(ValidationError):
+            AgentConfigV1.model_validate(
+                {"file_ops": {"paths": [{"path": path, "access": "r"}]}}
+            )

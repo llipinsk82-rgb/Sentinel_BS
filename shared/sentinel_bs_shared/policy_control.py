@@ -52,6 +52,10 @@ def normalize_posix_path(value: str) -> str:
                 raise ValueError("path escapes root")
             parts.pop()
             continue
+        if "\x00" in part:
+            raise ValueError("path contains NUL")
+        if len(part.encode("utf-8")) > 255:
+            raise ValueError("path component is too long")
         parts.append(part)
 
     result = "/" if not parts else "/" + "/".join(parts)
