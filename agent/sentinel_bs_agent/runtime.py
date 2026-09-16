@@ -32,7 +32,7 @@ from .config import AgentConfigSnapshot, ConfigError, ConfigManager
 from .executor import OperationExecutor
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
-from .privileged import UnixPrivilegedClient
+from .privileged import PolicyControlError, UnixPrivilegedClient
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
 
@@ -348,7 +348,12 @@ class AgentRuntime:
                         if not self.policy_manager_negotiated:
                             raise RuntimeError("unnegotiated policy control frame")
                         apply_payload = PolicyApplyPayloadV1.model_validate(message.payload)
-                        helper = await self.privileged_client.apply_policy(apply_payload.authorization)
+                        try:
+                            helper = await self.privileged_client.apply_policy(
+                                apply_payload.authorization
+                            )
+                        except PolicyControlError:
+                            continue
                         status = str(helper["status"])
                         request_id = str(helper["request_id"])
                         observed = str(helper["observed_config_digest"])
@@ -375,9 +380,12 @@ class AgentRuntime:
                         if not self.policy_manager_negotiated:
                             raise RuntimeError("unnegotiated policy control frame")
                         challenge = PolicyStateChallengePayloadV1.model_validate(message.payload)
-                        attestation = await self.privileged_client.attest_policy_state(
-                            challenge, expected_host_id=self.identity.host_id
-                        )
+                        try:
+                            attestation = await self.privileged_client.attest_policy_state(
+                                challenge, expected_host_id=self.identity.host_id
+                            )
+                        except PolicyControlError:
+                            continue
                         payload = PolicyStateAttestationPayloadV1(
                             challenge_id=challenge.challenge_id,
                             attestation=attestation,

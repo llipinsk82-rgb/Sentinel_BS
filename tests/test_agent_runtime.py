@@ -513,3 +513,210 @@ async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path) -> None:
     assert results[0].observed_config_digest == "f" * 64
     assert results[0].runtime_config_revision is None
     assert results[0].safe_error_code == "reload_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tmp_path) -> None:
+    import base64
+
+    from sentinel_bs_agent.privileged import PolicyControlError
+    from sentinel_bs_shared.protocol import HelloAckPayloadV1, PolicyStateChallengePayloadV1
+
+    config_path = tmp_path / "config.yaml"
+    python_name = Path(sys.executable).name
+    config_path.write_text(
+        f"allowed_commands:\n  - {python_name}\n"
+        "features:\n  exec: true\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    identity = AgentIdentityFile("host-policy-helper-failure", "credential")
+    stop = asyncio.Event()
+    job_messages: list[Envelope] = []
+
+    class FakePrivilegedClient:
+        async def attest_policy_state(self, challenge, *, expected_host_id):
+            raise PolicyControlError("privileged_helper_unavailable")
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        ack = HelloAckPayloadV1(control_features=["policy_manager_v1"])
+        await websocket.send(
+            Envelope.new(
+                MessageType.PONG,
+                host_id=hello.host_id,
+                payload=ack.model_dump(mode="json"),
+            ).model_dump_json()
+        )
+        await websocket.recv()  # initial capabilities update
+        await websocket.send(
+            Envelope.new(
+                MessageType.JOB_DISPATCH,
+                host_id=hello.host_id,
+                job_id="survive-helper-failure",
+                payload={
+                    "operation": "exec",
+                    "args": {
+                        "argv": [
+                            sys.executable,
+                            "-c",
+                            "import time; time.sleep(0.15); print('ok')",
+                        ]
+                    },
+                    "timeout_seconds": 1.0,
+                },
+            ).model_dump_json()
+        )
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id == "survive-helper-failure":
+                job_messages.append(message)
+                if message.message_type is MessageType.JOB_ACK:
+                    break
+
+        challenge = PolicyStateChallengePayloadV1(
+            challenge_id="00000000-0000-0000-0000-000000000123",
+            nonce_b64u=base64.urlsafe_b64encode(b"n" * 32).rstrip(b"=").decode("ascii"),
+            expires_at=2_000_000_000,
+        )
+        await websocket.send(
+            Envelope.new(
+                MessageType.POLICY_STATE_CHALLENGE,
+                host_id=hello.host_id,
+                payload=challenge.model_dump(mode="json"),
+            ).model_dump_json()
+        )
+
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id != "survive-helper-failure":
+                continue
+            job_messages.append(message)
+            if message.message_type is MessageType.JOB_RESULT:
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=ConfigManager(config_path),
+            privileged_client=FakePrivilegedClient(),
+            heartbeat_interval=10,
+            config_poll_interval=0.01,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert [message.message_type for message in job_messages] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_RESULT,
+    ]
+    assert job_messages[-1].payload["status"] == "success"
+    assert job_messages[-1].payload["stdout"].strip() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(tmp_path) -> None:
+    import base64
+
+    from sentinel_bs_agent.privileged import PolicyControlError
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+    from sentinel_bs_shared.protocol import HelloAckPayloadV1, PolicyApplyPayloadV1
+
+    config_path = tmp_path / "config.yaml"
+    python_name = Path(sys.executable).name
+    config_path.write_text(
+        f"allowed_commands:\n  - {python_name}\n"
+        "features:\n  exec: true\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    identity = AgentIdentityFile("host-policy-apply-helper-failure", "credential")
+    stop = asyncio.Event()
+    job_messages: list[Envelope] = []
+
+    class FakePrivilegedClient:
+        async def apply_policy(self, authorization):
+            raise PolicyControlError("privileged_helper_unavailable")
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    authorization = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        ack = HelloAckPayloadV1(control_features=["policy_manager_v1"])
+        await websocket.send(
+            Envelope.new(
+                MessageType.PONG,
+                host_id=hello.host_id,
+                payload=ack.model_dump(mode="json"),
+            ).model_dump_json()
+        )
+        await websocket.recv()  # initial capabilities update
+        await websocket.send(
+            Envelope.new(
+                MessageType.JOB_DISPATCH,
+                host_id=hello.host_id,
+                job_id="survive-apply-helper-failure",
+                payload={
+                    "operation": "exec",
+                    "args": {
+                        "argv": [
+                            sys.executable,
+                            "-c",
+                            "import time; time.sleep(0.15); print('ok')",
+                        ]
+                    },
+                    "timeout_seconds": 1.0,
+                },
+            ).model_dump_json()
+        )
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id == "survive-apply-helper-failure":
+                job_messages.append(message)
+                if message.message_type is MessageType.JOB_ACK:
+                    break
+
+        await websocket.send(
+            Envelope.new(
+                MessageType.POLICY_APPLY,
+                host_id=hello.host_id,
+                payload=PolicyApplyPayloadV1(authorization=authorization).model_dump(mode="json"),
+            ).model_dump_json()
+        )
+
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.job_id != "survive-apply-helper-failure":
+                continue
+            job_messages.append(message)
+            if message.message_type is MessageType.JOB_RESULT:
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=ConfigManager(config_path),
+            privileged_client=FakePrivilegedClient(),
+            heartbeat_interval=10,
+            config_poll_interval=0.01,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert [message.message_type for message in job_messages] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_RESULT,
+    ]
+    assert job_messages[-1].payload["status"] == "success"
+    assert job_messages[-1].payload["stdout"].strip() == "ok"
