@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import html
 import json
 import re
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
+
+from sentinel_bs_hub.panel.policy_backend import HubPolicyPanelBackend
 
 from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.policy_views import (
@@ -388,3 +393,67 @@ def test_applied_state_updates_trusted_policy_version_oob(tmp_path):
     assert 'id="policy-version"' in response.text
     assert 'hx-swap-oob="outerHTML"' in response.text
     assert "Policy version dddddddd" in response.text
+
+
+@pytest.mark.asyncio
+async def test_hub_backend_snapshot_is_read_only_while_durable_apply_incident_is_active():
+    policy = _Backend().snapshot_value.policy
+
+    class _Storage:
+        def get_active_policy_apply_for_host(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(status="unknown")
+
+    class _Service:
+        storage = _Storage()
+
+        async def attest(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(policy_document=policy, config_digest=DIGEST)
+
+    backend = HubPolicyPanelBackend(_Service(), _Registry())
+    snapshot = await backend.snapshot(HOST_ID)
+
+    assert snapshot.editable is False
+    assert snapshot.state == "unknown"
+    assert snapshot.read_only_reason is not None
+    assert "active policy apply" in snapshot.read_only_reason.lower()
+
+
+def test_active_policy_incident_blocks_forged_review_post(tmp_path):
+    client, backend = _client(tmp_path)
+    initial = client.get(f"/policy/{HOST_ID}/commands")
+    token = _csrf(initial.text)
+
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        editable=False,
+        read_only_reason="Active policy apply is unresolved (unknown)",
+        state="unknown",
+    )
+
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    assert page.status_code == 200
+    assert "Active policy apply is unresolved" in page.text
+    assert "Review changes" not in page.text
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={"csrf_token": token, "desired_policy_json": _desired_json(backend)},
+        headers={"Origin": "https://hub.example"},
+    )
+    assert response.status_code == 409
+    assert backend.review_calls == []
+
+    apply_response = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": token,
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert apply_response.status_code == 409
+    assert backend.apply_calls == []

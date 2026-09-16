@@ -415,6 +415,12 @@ def build_panel_app(
             backend = app.state.policy_backend
             if backend is None:
                 raise HTTPException(status_code=503, detail="policy backend unavailable")
+            snapshot = await backend.snapshot(host_id)
+            if not snapshot.editable:
+                raise HTTPException(
+                    status_code=409,
+                    detail=snapshot.read_only_reason or "policy mutation unavailable",
+                )
             fields = await _urlencoded_fields(request)
             actor = _mutation_actor(request, fields, app.state.policy_security)
             raw_policy = _one_field(fields, "desired_policy_json")
@@ -442,6 +448,12 @@ def build_panel_app(
             backend = app.state.policy_backend
             if backend is None:
                 raise HTTPException(status_code=503, detail="policy backend unavailable")
+            snapshot = await backend.snapshot(host_id)
+            if not snapshot.editable:
+                raise HTTPException(
+                    status_code=409,
+                    detail=snapshot.read_only_reason or "policy mutation unavailable",
+                )
             fields = await _urlencoded_fields(request)
             actor = _mutation_actor(request, fields, app.state.policy_security)
             review_id = _one_field(fields, "review_id")

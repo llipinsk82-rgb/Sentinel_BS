@@ -278,6 +278,26 @@ class SQLiteStorage:
         return PolicyApplyRecord(row['apply_id'],row['review_id'],row['host_id'],row['expected_config_digest'],
             row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']))
 
+    def get_active_policy_apply_for_host(self, host_id: str) -> PolicyApplyRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM policy_applies
+                WHERE host_id=?
+                  AND status IN ('applying', 'unknown', 'applied_after_unknown_awaiting_owner_ack')
+                ORDER BY created_at DESC, apply_id DESC
+                LIMIT 1
+                """,
+                (host_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return PolicyApplyRecord(
+            row['apply_id'], row['review_id'], row['host_id'],
+            row['expected_config_digest'], row['desired_config_digest'],
+            row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at'])
+        )
+
     def list_unknown_policy_applies(self, host_id: str) -> list[PolicyApplyRecord]:
         with self._connect() as connection:
             rows = connection.execute(

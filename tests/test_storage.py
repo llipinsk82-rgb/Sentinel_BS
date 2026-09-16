@@ -167,3 +167,49 @@ def test_policy_apply_allows_only_one_active_mutation_per_host(tmp_path) -> None
         status="applying",
         created_at=now,
     )
+
+
+def test_active_policy_apply_lookup_includes_unknown_and_owner_ack_incidents(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 2, 0, tzinfo=UTC)
+
+    storage.create_policy_apply(
+        apply_id="apply-unknown",
+        review_id="review-unknown",
+        host_id="host-unknown",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="unknown",
+        created_at=now,
+    )
+    unknown = storage.get_active_policy_apply_for_host("host-unknown")
+    assert unknown is not None
+    assert unknown.status == "unknown"
+
+    storage.create_policy_apply(
+        apply_id="apply-awaiting-ack",
+        review_id="review-awaiting-ack",
+        host_id="host-awaiting-ack",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applied_after_unknown_awaiting_owner_ack",
+        created_at=now,
+    )
+    awaiting = storage.get_active_policy_apply_for_host("host-awaiting-ack")
+    assert awaiting is not None
+    assert awaiting.status == "applied_after_unknown_awaiting_owner_ack"
+
+    storage.create_policy_apply(
+        apply_id="apply-terminal",
+        review_id="review-terminal",
+        host_id="host-terminal",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applied",
+        created_at=now,
+    )
+    assert storage.get_active_policy_apply_for_host("host-terminal") is None

@@ -35,6 +35,12 @@ class HubPolicyPanelBackend:
         config_revision = (
             int(host.get("config_revision") or 0) or None if host is not None else None
         )
+        active_apply = self.service.storage.get_active_policy_apply_for_host(host_id)
+        active_reason = (
+            f"Active policy apply is unresolved ({active_apply.status})"
+            if active_apply is not None
+            else None
+        )
         try:
             state = await self.service.attest(host_id)
         except PolicyControlUnavailable:
@@ -45,8 +51,8 @@ class HubPolicyPanelBackend:
                 config_digest=None,
                 config_revision=config_revision,
                 editable=False,
-                read_only_reason="Root-attested policy state is unavailable",
-                state="read_only",
+                read_only_reason=active_reason or "Root-attested policy state is unavailable",
+                state=active_apply.status if active_apply is not None else "read_only",
             )
         return PolicyPanelSnapshot(
             host_id=host_id,
@@ -54,9 +60,9 @@ class HubPolicyPanelBackend:
             policy=state.policy_document,
             config_digest=state.config_digest,
             config_revision=config_revision,
-            editable=True,
-            read_only_reason=None,
-            state="ready",
+            editable=active_apply is None,
+            read_only_reason=active_reason,
+            state=active_apply.status if active_apply is not None else "ready",
         )
 
     @staticmethod

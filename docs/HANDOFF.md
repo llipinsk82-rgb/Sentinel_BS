@@ -736,3 +736,12 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Task 5 live runner limit publication completed in `deb51f2` (`feat: publish policy and limits atomically`). Added resizable admission gate: decrease does not cancel admitted jobs, new admissions wait until active count is below the new limit; increase releases waiters immediately; cache shrink retains newest terminal results. Runtime now publishes policy + limits + AgentClient snapshot + telemetry snapshot under one config publication lock. Real WebSocket hot-reload `max_parallel_jobs 1 -> 3` proves three ACKs before first RESULT without Agent restart. Focused job/runtime/executor regression: `22 passed`; `git diff --check` PASS.
 - Stable `origin/main` / live M5B-0 remain untouched by M5B-1 implementation.
 - NEXT: Task 6 root trust bootstrap + root-attested state. Start with RED tests: enrollment token atomically binds attestation public key; Agent credential alone cannot bind/replace it; consumed token cannot be reused with another key; root helper validates strict trust-file ownership/type/mode and signs exact `PolicyStateAttestationSignedV1` challenge under the shared root lock. Then minimal implementation, auth/privileged regression, independent Codex security review, small commit, and immediately Task 7.
+
+
+### M5B-1 Task 14 R2 review fixes checkpoint — active incident gating
+- Codex R2 BLOCKER `Runtime-compatible unrestricted command round-trip` fixed in `eff50b9`; fresh focused verification `17 passed` across policy/config tests.
+- Codex R2 BLOCKER `Chown Policy Manager security files to Hub group` fixed in `f428cd8`; fresh installer/security verification `26 passed`.
+- Current R2 IMPORTANT `Panel blocks editing while active unknown/ACK incident exists`: TDD RED reproduced as 2 failures; minimal implementation now exposes durable active apply state through storage/backend and rejects forged review/apply POSTs while unresolved.
+- Fresh focused regression for this slice: `22 passed` across `tests/test_policy_panel_routes.py`, `tests/test_storage.py`, `tests/test_policy_control_service.py`; `git diff --check` PASS.
+- No production mutation; public MCP surface remains unchanged at exactly 10 tools.
+- NEXT: commit this active-incident gating slice, update Asana, re-read Asana, then continue to the next incomplete R2 finding without waiting for owner GO.
