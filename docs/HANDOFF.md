@@ -1,3 +1,16 @@
+# M5B-1 Task 8 GREEN — 2026-09-16 night shift
+
+- Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`; pre-change HEAD `694adcf`.
+- Task 8 implements root-only signed policy apply under the existing policy transaction lock: exact Ed25519 authority envelope verification, host/key/time binding, current-config digest CAS, desired digest reconstruction preserving the agent section, strict no-symlink/root-owned inputs, descriptor-based atomic config write + fsync, and durable root-owned replay ledger.
+- Root helper accepts only exact `{kind: policy_apply, authorization: ...}` control requests and returns bounded status/digest or fixed `policy_apply_failed`; raw config/signature reasons are not returned.
+- Security matrix covers bad signature, wrong host, expiry, desired-digest mismatch, CAS conflict preserving bytes, replay across calls, symlink config/ledger rejection, injected atomic-write failure preserving prior config, and concurrent same-base applies serializing to one success + one conflict.
+- Focused Task 8 + privileged regression: `24 passed`; `git diff --check` PASS. Python bytecode writes disabled during tests.
+- Independent Codex VM101 review channel remains unavailable: direct bootstrap SSH reached VM101 path but failed host-key verification before Codex execution. No SSH trust guard or credential store was bypassed. Local diff/security review found no blocker; full independent review remains required before release gate.
+- Main/live untouched; public MCP surface unchanged.
+- NEXT: Task 9 RED compromised-Agent and real apply integration; Agent helper result remains non-authoritative and Hub may mark Applied only after a fresh matching root-signed state attestation.
+
+---
+
 # M5B-1 Task 7 GREEN — 2026-09-16 night shift
 
 - Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
