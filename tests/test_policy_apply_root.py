@@ -109,3 +109,16 @@ def test_concurrent_same_base_serializes_to_one_success(tmp_path):
         results=list(pool.map(run,[env1,env2]))
     assert results.count('helper_success')==1
     assert results.count('conflict')==1
+
+
+def test_signed_apply_renders_unrestricted_nonprivileged_commands_in_legacy_string_form(tmp_path):
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(key, current, policy, desired)
+
+    status, digest = call(env, root, config)
+
+    assert status == "helper_success"
+    assert digest == sha256_digest(desired)
+    rendered = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert rendered["allowed_commands"] == ["hostname", "uptime"]
+    assert AgentConfigV1.model_validate(rendered) == desired

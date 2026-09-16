@@ -606,7 +606,18 @@ def apply_signed_policy(
             mode = stat.S_IMODE(info.st_mode)
             if mode & 0o022:
                 raise PolicyTrustError("config file is writable by group or other")
-            rendered = yaml.safe_dump(desired.model_dump(mode="json"), sort_keys=True, allow_unicode=True).encode("utf-8")
+            rendered_document = desired.model_dump(mode="json")
+            rendered_document["allowed_commands"] = [
+                rule.command
+                if rule.allowed_subcommands is None and not rule.privileged
+                else rule.model_dump(mode="json")
+                for rule in desired.allowed_commands
+            ]
+            rendered = yaml.safe_dump(
+                rendered_document,
+                sort_keys=True,
+                allow_unicode=True,
+            ).encode("utf-8")
             _atomic_write_at(dir_fd, config.name, rendered, uid=expected_uid, gid=info.st_gid, mode=mode)
 
             ledger.add(authorization.request_id)
