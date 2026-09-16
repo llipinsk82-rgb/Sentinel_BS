@@ -803,3 +803,12 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Fresh focused regression for this slice: `22 passed` across `tests/test_policy_panel_routes.py`, `tests/test_storage.py`, `tests/test_policy_control_service.py`; `git diff --check` PASS.
 - No production mutation; public MCP surface remains unchanged at exactly 10 tools.
 - NEXT: commit this active-incident gating slice, update Asana, re-read Asana, then continue to the next incomplete R2 finding without waiting for owner GO.
+
+
+### M5B-1 FINAL source-gate checkpoint — 2026-09-16 new-chat continuation
+- Handoff continuity resumed from `sxc_DH6PYTRD` revision 46; Asana CURRENT remains task `1218542197852509` (`FINAL: Full source gates + Codex re-review`). Stable `origin/main` / M5B-0 production remain untouched.
+- Portability root cause was reproduced before mutation: the second symlink-loop runtime-invalid installer fixture passed on Python 3.12 but failed on Python 3.13 with `DID NOT RAISE`. Both fixtures now use the deterministic YAML path `"/tmp/\\0bad"`, which remains strict-model-valid while the real runtime `ConfigManager` rejects it on both interpreters.
+- Focused GREEN after the fixture-only change: Python 3.12 `2 passed`; Python 3.13 `2 passed`; `git diff --check` PASS. Portability commit: `46a3184eda95391aa1cbaca40a125a94bf3b4f48` (`test: make runtime-invalid fixtures portable`).
+- Fresh full source gate on that code state: Python 3.12.14 `393 passed` + `pip check` PASS + `compileall` PASS; Python 3.13.5 `393 passed` + `pip check` PASS + `compileall` PASS; only the two known upstream Starlette/httpx + anyio deprecation warnings remain. Worktree clean after the gate.
+- Live public MCP regression revalidated through the existing OAuth-enabled Codex client on VM101: `sentinel-bs https://mcp.blackserv.eu/mcp enabled OAuth`; read-only discovery returned exactly 10 tools: `audit_recent`, `host_capabilities`, `host_edit`, `host_exec`, `host_git`, `host_read`, `host_script_run`, `host_service`, `hosts_list`, `job_get`. An unrelated configured Cloudflare MCP connector reported `AuthRequired` during Codex startup; Sentinel_BS discovery itself completed successfully.
+- NEXT: commit this HANDOFF checkpoint, push exact `feature/m5b-policy-manager` HEAD, update Draft PR #1 to that exact head/body, request a fresh independent whole-branch `@codex review`, and keep Release Gate CLOSED until `BLOCKER=0`, `IMPORTANT=0`, `RELEASE_READY=yes`.
