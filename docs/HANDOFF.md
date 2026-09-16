@@ -1,3 +1,15 @@
+# M5B-1 Task 9 GREEN — 2026-09-16 night shift
+
+- Task 9 implements generation-bound apply transport without adding MCP tools: Hub registers result waiter before send; Agent relays exact signed authorization to root helper; helper response is transport-only; Agent reloads/publishes only when observed digest matches the root-written config.
+- Hub `PolicyApplyCoordinator` never treats `helper_success` as authoritative. It issues a fresh one-time state challenge and returns `applied` only after a valid attestation-key signature bound to current host/challenge/nonce and exact `desired_config_digest`; mismatch/timeout/disconnect/signature failure becomes `unknown`, never replay.
+- Incoming `POLICY_APPLY_RESULT` is accepted only on the negotiated current session generation. Stale sessions cannot satisfy apply waiters.
+- Compromised-Agent regression proves forged/immediate helper-success with mismatched root state cannot become Applied. Matching fresh root state is required.
+- Focused Task 8/9 + runtime/session/reconnect regression: `44 passed`; `git diff --check` PASS. Public MCP surface code remains untouched.
+- Independent Codex review still pending because bootstrap SSH host-key verification fails before execution; no trust bypass performed.
+- Main/live untouched. NEXT: Task 10 RED durable Hub policy state + deterministic diff/risk + review/apply ledger + unknown reconciliation; then Task 11 browser security.
+
+---
+
 # M5B-1 Task 8 GREEN — 2026-09-16 night shift
 
 - Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`; pre-change HEAD `694adcf`.
