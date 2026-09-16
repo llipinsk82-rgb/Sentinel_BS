@@ -15,7 +15,14 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from sentinel_bs_shared.policy_crypto import key_id_for_public_key
-from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, MessageType
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    HeartbeatPayload,
+    HelloAckPayloadV1,
+    MessageType,
+    PolicyStateAttestationPayloadV1,
+    PolicyStateChallengePayloadV1,
+)
 
 from . import __version__
 from .client import AgentClient, AgentIdentity
@@ -221,6 +228,7 @@ class AgentRuntime:
         self._job_runner: AgentJobRunner | None = None
         self._config_publish_lock = asyncio.Lock()
         self._published_snapshot: AgentConfigSnapshot | None = None
+        self.policy_manager_negotiated = False
 
     async def run(self, stop_event: asyncio.Event) -> None:
         attempt = 0
@@ -295,6 +303,11 @@ class AgentRuntime:
             reply = Envelope.model_validate_json(raw_reply)
             if reply.message_type is not MessageType.PONG or reply.host_id != self.identity.host_id:
                 raise RuntimeError("Hub rejected agent hello")
+            if reply.payload:
+                ack = HelloAckPayloadV1.model_validate(reply.payload)
+                self.policy_manager_negotiated = ack.control_features == ["policy_manager_v1"]
+            else:
+                self.policy_manager_negotiated = False
 
             self._session_ready = True
             runner = self._configure_job_runner(snapshot)
@@ -327,6 +340,25 @@ class AgentRuntime:
                     if message.message_type is MessageType.PING:
                         await send_envelope(
                             Envelope.new(MessageType.PONG, host_id=self.identity.host_id)
+                        )
+                        continue
+                    if message.message_type is MessageType.POLICY_STATE_CHALLENGE:
+                        if not self.policy_manager_negotiated:
+                            raise RuntimeError("unnegotiated policy control frame")
+                        challenge = PolicyStateChallengePayloadV1.model_validate(message.payload)
+                        attestation = await self.privileged_client.attest_policy_state(
+                            challenge, expected_host_id=self.identity.host_id
+                        )
+                        payload = PolicyStateAttestationPayloadV1(
+                            challenge_id=challenge.challenge_id,
+                            attestation=attestation,
+                        )
+                        await send_envelope(
+                            Envelope.new(
+                                MessageType.POLICY_STATE_ATTESTATION,
+                                host_id=self.identity.host_id,
+                                payload=payload.model_dump(mode="json"),
+                            )
                         )
                         continue
                     raise RuntimeError(f"unexpected Hub message: {message.message_type}")

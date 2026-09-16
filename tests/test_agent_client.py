@@ -19,3 +19,9 @@ def test_build_hello_contains_stable_identity() -> None:
     assert payload.capabilities == ["ping"]
     assert payload.config_revision == 1
     assert payload.capabilities_hash
+
+
+def test_new_agent_advertises_policy_manager_v1():
+    client = AgentClient(AgentIdentity("host-test", "os1.blackserv.eu"), "ws://127.0.0.1:8780/agent/ws")
+    payload = HelloPayload.model_validate(client.build_hello().payload)
+    assert payload.control_features == ["policy_manager_v1"]

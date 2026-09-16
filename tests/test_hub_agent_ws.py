@@ -67,3 +67,25 @@ def test_invalid_protocol_message_closes_with_policy_violation(tmp_path) -> None
                 ws.receive_text()
 
     assert exc_info.value.code == 1008
+
+
+def test_new_hub_negotiates_policy_manager_v1_and_binds_it_to_session(tmp_path) -> None:
+    app, identity = _enrolled_app(tmp_path)
+    hello = _hello(identity.host_id)
+    hello.payload["control_features"] = ["policy_manager_v1"]
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=_headers(identity.credential)) as ws:
+            ws.send_text(hello.model_dump_json())
+            reply = Envelope.model_validate_json(ws.receive_text())
+            assert reply.payload == {"version": "policy-manager-hello-v1", "control_features": ["policy_manager_v1"]}
+            assert app.state.sessions.supports(identity.host_id, "policy_manager_v1") is True
+
+
+def test_old_agent_gets_legacy_empty_pong_and_no_policy_feature(tmp_path) -> None:
+    app, identity = _enrolled_app(tmp_path)
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=_headers(identity.credential)) as ws:
+            ws.send_text(_hello(identity.host_id).model_dump_json())
+            reply = Envelope.model_validate_json(ws.receive_text())
+            assert reply.payload == {}
+            assert app.state.sessions.supports(identity.host_id, "policy_manager_v1") is False

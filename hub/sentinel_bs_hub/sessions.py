@@ -5,7 +5,12 @@ from dataclasses import dataclass
 
 from fastapi import WebSocket
 
-from sentinel_bs_shared.protocol import Envelope
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    MessageType,
+    PolicyStateAttestationPayloadV1,
+    PolicyStateChallengePayloadV1,
+)
 
 
 class SessionUnavailable(RuntimeError):
@@ -29,19 +34,31 @@ class _AgentSession:
     websocket: WebSocket
     send_lock: asyncio.Lock
     handle: SessionHandle
+    control_features: frozenset[str]
 
 
 class AgentSessionRegistry:
     def __init__(self) -> None:
         self._sessions: dict[str, _AgentSession] = {}
         self._next_generation = 1
+        self._policy_state_waiters: dict[
+            tuple[str, int, str], asyncio.Future[PolicyStateAttestationPayloadV1]
+        ] = {}
 
-    def connect(self, host_id: str, websocket: WebSocket) -> SessionHandle:
+    def connect(
+        self,
+        host_id: str,
+        websocket: WebSocket,
+        *,
+        control_features: frozenset[str] = frozenset(),
+    ) -> SessionHandle:
         if host_id in self._sessions:
             raise SessionAlreadyConnected(host_id)
         handle = SessionHandle(self._next_generation)
         self._next_generation += 1
-        self._sessions[host_id] = _AgentSession(websocket, asyncio.Lock(), handle)
+        self._sessions[host_id] = _AgentSession(
+            websocket, asyncio.Lock(), handle, control_features
+        )
         return handle
 
     def disconnect(self, host_id: str, handle: SessionHandle) -> bool:
@@ -53,6 +70,55 @@ class AgentSessionRegistry:
 
     def is_connected(self, host_id: str) -> bool:
         return host_id in self._sessions
+
+    def supports(self, host_id: str, feature: str) -> bool:
+        session = self._sessions.get(host_id)
+        return session is not None and feature in session.control_features
+
+    async def request_policy_state(
+        self,
+        host_id: str,
+        challenge: PolicyStateChallengePayloadV1,
+        *,
+        timeout: float = 10.0,
+    ) -> PolicyStateAttestationPayloadV1:
+        session = self._sessions.get(host_id)
+        if session is None or "policy_manager_v1" not in session.control_features:
+            raise SessionUnavailable(host_id)
+        key = (host_id, session.handle.generation, challenge.challenge_id)
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[PolicyStateAttestationPayloadV1] = loop.create_future()
+        self._policy_state_waiters[key] = waiter
+        try:
+            await self.send(
+                host_id,
+                Envelope.new(
+                    MessageType.POLICY_STATE_CHALLENGE,
+                    host_id=host_id,
+                    payload=challenge.model_dump(mode="json"),
+                ),
+            )
+            if self._sessions.get(host_id) is not session:
+                raise SessionUnavailable(host_id)
+            return await asyncio.wait_for(waiter, timeout=timeout)
+        finally:
+            self._policy_state_waiters.pop(key, None)
+
+    def resolve_policy_state(
+        self,
+        host_id: str,
+        handle: SessionHandle,
+        payload: PolicyStateAttestationPayloadV1,
+    ) -> bool:
+        session = self._sessions.get(host_id)
+        if session is None or session.handle != handle:
+            return False
+        key = (host_id, handle.generation, payload.challenge_id)
+        waiter = self._policy_state_waiters.get(key)
+        if waiter is None or waiter.done():
+            return False
+        waiter.set_result(payload)
+        return True
 
     def invalidate(self, host_id: str) -> bool:
         return self._sessions.pop(host_id, None) is not None

@@ -14,8 +14,10 @@ from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
     Envelope,
     HeartbeatPayload,
+    HelloAckPayloadV1,
     HelloPayload,
     MessageType,
+    PolicyStateAttestationPayloadV1,
     PROTOCOL_VERSION,
 )
 
@@ -277,17 +279,33 @@ def create_app(
                         return
 
                     connected_host_id = message.host_id
+                    negotiated_features = (
+                        frozenset({"policy_manager_v1"})
+                        if hello.control_features == ["policy_manager_v1"]
+                        else frozenset()
+                    )
                     try:
                         session_handle = app.state.sessions.connect(
-                            connected_host_id, websocket
+                            connected_host_id,
+                            websocket,
+                            control_features=negotiated_features,
                         )
                     except SessionAlreadyConnected:
                         await websocket.close(code=1013)
                         return
                     app.state.registry.mark_online(connected_host_id, hello)
+                    pong_payload = (
+                        HelloAckPayloadV1(
+                            control_features=["policy_manager_v1"]
+                        ).model_dump(mode="json")
+                        if negotiated_features
+                        else {}
+                    )
                     await websocket.send_text(
                         Envelope.new(
-                            MessageType.PONG, host_id=connected_host_id
+                            MessageType.PONG,
+                            host_id=connected_host_id,
+                            payload=pong_payload,
                         ).model_dump_json()
                     )
                     continue
@@ -335,6 +353,26 @@ def create_app(
                         connected_host_id,
                         Envelope.new(MessageType.PONG, host_id=connected_host_id),
                     )
+                    continue
+
+                if message.message_type is MessageType.POLICY_STATE_ATTESTATION:
+                    if session_handle is None or not app.state.sessions.supports(
+                        connected_host_id, "policy_manager_v1"
+                    ):
+                        await websocket.close(code=1008)
+                        return
+                    try:
+                        attestation = PolicyStateAttestationPayloadV1.model_validate(
+                            message.payload
+                        )
+                    except ValidationError:
+                        await websocket.close(code=1008)
+                        return
+                    if not app.state.sessions.resolve_policy_state(
+                        connected_host_id, session_handle, attestation
+                    ):
+                        await websocket.close(code=1008)
+                        return
                     continue
 
                 await websocket.close(code=1008)

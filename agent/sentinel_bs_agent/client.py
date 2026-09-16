@@ -53,6 +53,7 @@ class AgentClient:
             capabilities=capabilities,
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
+            control_features=["policy_manager_v1"],
         )
         return Envelope.new(
             MessageType.HELLO,

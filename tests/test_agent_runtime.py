@@ -371,3 +371,64 @@ async def test_runtime_hot_reload_resizes_parallel_admission_without_restart(tmp
         MessageType.JOB_ACK,
         MessageType.JOB_ACK,
     ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_disables_policy_control_on_legacy_empty_pong(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("agent:\n  label: os1\nfeatures:\n  ping: true\n")
+    identity = AgentIdentityFile("host-policy-legacy", "credential")
+    stop = asyncio.Event()
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        assert hello.payload["control_features"] == ["policy_manager_v1"]
+        await websocket.send(Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json())
+        await websocket.recv()
+        stop.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(identity=identity, hostname="os1", hub_ws_url=f"ws://127.0.0.1:{port}", config_manager=ConfigManager(config_path), config_poll_interval=0.01)
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+    assert runtime.policy_manager_negotiated is False
+
+@pytest.mark.asyncio
+async def test_runtime_accepts_exact_policy_manager_ack(tmp_path) -> None:
+    from sentinel_bs_shared.protocol import HelloAckPayloadV1
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("agent:\n  label: os1\nfeatures:\n  ping: true\n")
+    identity = AgentIdentityFile("host-policy-new", "credential")
+    stop = asyncio.Event()
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        ack = HelloAckPayloadV1(control_features=["policy_manager_v1"])
+        await websocket.send(Envelope.new(MessageType.PONG, host_id=hello.host_id, payload=ack.model_dump()).model_dump_json())
+        await websocket.recv()
+        stop.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(identity=identity, hostname="os1", hub_ws_url=f"ws://127.0.0.1:{port}", config_manager=ConfigManager(config_path), config_poll_interval=0.01)
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+    assert runtime.policy_manager_negotiated is True
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_malformed_nonempty_pong(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("agent:\n  label: os1\nfeatures:\n  ping: true\n")
+    identity = AgentIdentityFile("host-policy-bad", "credential")
+    stop = asyncio.Event()
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(Envelope.new(MessageType.PONG, host_id=hello.host_id, payload={"control_features": ["policy_manager_v1"], "unexpected": True}).model_dump_json())
+        await asyncio.sleep(0.05)
+        stop.set()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(identity=identity, hostname="os1", hub_ws_url=f"ws://127.0.0.1:{port}", config_manager=ConfigManager(config_path), max_backoff=0.01, jitter_fn=lambda: 0.0, backoff_sleep_fn=lambda delay: asyncio.sleep(0))
+        with pytest.raises(Exception):
+            await asyncio.wait_for(runtime._run_session(stop), timeout=1)
