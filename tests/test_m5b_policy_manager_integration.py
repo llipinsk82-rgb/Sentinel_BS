@@ -476,3 +476,70 @@ async def test_compromised_agent_cannot_turn_forged_helper_success_into_applied(
         ).fetchone()
     assert row is not None
     assert row["status"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_post_write_unknown_reason_is_persisted_and_blocks_auto_reconcile(tmp_path: Path) -> None:
+    authority = Ed25519PrivateKey.generate()
+    attestation = Ed25519PrivateKey.generate()
+    storage = SQLiteStorage(tmp_path / "post-write-unknown.db")
+    storage.initialize()
+    enrollment = EnrollmentService(
+        storage,
+        authority_public_key=_raw_public_key(authority),
+    )
+    token = enrollment.create_token()
+    result = enrollment.enroll(
+        token,
+        "post-write-unknown.blackserv.local",
+        "0.2.0",
+        attestation_public_key=_raw_public_key(attestation),
+        attestation_key_id=key_id_for_public_key(attestation.public_key()),
+    )
+    current = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "post-write-unknown"},
+            "allowed_commands": ["hostname"],
+            "features": {"exec": True, "heartbeat": True},
+        }
+    )
+    sessions = _CompromisedAgentSessions(
+        host_id=result.host_id,
+        attestation_key=attestation,
+        current=current,
+    )
+    service = PolicyControlService(storage, sessions, authority)
+    desired = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    review = await service.review(result.host_id, desired, "cf-access:owner-sub")
+
+    async def unknown_apply(host_id, request_id, payload, *, timeout=15.0):
+        return PolicyApplyResultPayloadV1(
+            request_id=request_id,
+            status="unknown",
+            observed_config_digest=None,
+            runtime_config_revision=None,
+            safe_error_code="policy_apply_state_unknown",
+        )
+
+    sessions.request_policy_apply = unknown_apply
+    outcome = await service.apply(
+        result.host_id,
+        review.review_id,
+        "cf-access:owner-sub",
+    )
+
+    assert outcome.status == "unknown"
+    assert outcome.uncertainty_reason == "policy_apply_state_unknown"
+    active = storage.get_active_policy_apply_for_host(result.host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_state_unknown"
+
+    reconciled = await service.reconcile_unknown_for_host(result.host_id)
+    assert reconciled == [(active.apply_id, "unknown")]
+    still_active = storage.get_active_policy_apply_for_host(result.host_id)
+    assert still_active is not None
+    assert still_active.status == "unknown"
+    assert still_active.uncertainty_reason == "policy_apply_state_unknown"

@@ -323,3 +323,43 @@ def test_owner_ack_rejects_wrong_host_or_non_ack_state(tmp_path) -> None:
     )
     assert storage.acknowledge_policy_apply("apply-terminal", "other-host", acknowledged_at=now) is False
     assert storage.acknowledge_policy_apply("apply-terminal", "host-ack", acknowledged_at=now) is False
+
+
+def test_policy_apply_state_unknown_reason_is_durable_and_not_auto_reconciled(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 5, 0, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-ledger-unknown",
+        review_id="review-ledger-unknown",
+        host_id="host-ledger-unknown",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )
+
+    assert storage.set_policy_apply_status(
+        "apply-ledger-unknown",
+        "unknown",
+        expected_status="applying",
+        uncertainty_reason="policy_apply_state_unknown",
+    )
+    persisted = storage.get_policy_apply("apply-ledger-unknown")
+    assert persisted is not None
+    assert persisted.status == "unknown"
+    assert persisted.uncertainty_reason == "policy_apply_state_unknown"
+
+    assert (
+        storage.reconcile_unknown_policy_apply(
+            "apply-ledger-unknown",
+            "b" * 64,
+            reconciled_at=now,
+        )
+        == "unknown"
+    )
+    still_unknown = storage.get_policy_apply("apply-ledger-unknown")
+    assert still_unknown is not None
+    assert still_unknown.status == "unknown"
+    assert still_unknown.uncertainty_reason == "policy_apply_state_unknown"

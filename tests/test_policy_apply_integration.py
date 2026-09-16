@@ -52,3 +52,24 @@ async def test_compromised_agent_helper_success_with_mismatched_root_state_is_un
     attest,signed,env,trust,_=fixture(); coord=PolicyApplyCoordinator(Storage(trust),Sessions(attest,signed,forge=True))
     out=await coord.apply(HOST,env,signed,now=NOW)
     assert out.status=='unknown'
+
+
+@pytest.mark.asyncio
+async def test_unknown_helper_reason_is_preserved_by_coordinator():
+    attest, signed, env, trust, _ = fixture()
+
+    class UnknownSessions(Sessions):
+        async def request_policy_apply(self, host, rid, payload, timeout=15):
+            return PolicyApplyResultPayloadV1(
+                request_id=rid,
+                status="unknown",
+                observed_config_digest=None,
+                runtime_config_revision=None,
+                safe_error_code="policy_apply_state_unknown",
+            )
+
+    coord = PolicyApplyCoordinator(Storage(trust), UnknownSessions(attest, signed))
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "unknown"
+    assert out.uncertainty_reason == "policy_apply_state_unknown"

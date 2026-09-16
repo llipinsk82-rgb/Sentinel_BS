@@ -36,6 +36,7 @@ class PolicyApplyRecord:
     actor_subject: str
     status: str
     created_at: datetime
+    uncertainty_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +136,8 @@ class SQLiteStorage:
                 CREATE TABLE IF NOT EXISTS policy_applies (
                     apply_id TEXT PRIMARY KEY, review_id TEXT NOT NULL, host_id TEXT NOT NULL,
                     expected_config_digest TEXT NOT NULL, desired_config_digest TEXT NOT NULL,
-                    actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+                    actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                    uncertainty_reason TEXT
                 );
                 DROP INDEX IF EXISTS policy_applies_one_active_host;
                 CREATE UNIQUE INDEX policy_applies_one_active_host
@@ -161,6 +163,14 @@ class SQLiteStorage:
                 BEGIN SELECT RAISE(ABORT, 'immutable policy apply transition'); END;
                 """
             )
+            apply_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(policy_applies)").fetchall()
+            }
+            if "uncertainty_reason" not in apply_columns:
+                connection.execute(
+                    "ALTER TABLE policy_applies ADD COLUMN uncertainty_reason TEXT"
+                )
             review_columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(policy_reviews)").fetchall()
@@ -284,13 +294,21 @@ class SQLiteStorage:
         return review is not None and review.base_config_digest == verified_digest
 
     def create_policy_apply(self, *, apply_id: str, review_id: str, host_id: str, expected_config_digest: str,
-                            desired_config_digest: str, actor_subject: str, status: str, created_at: datetime) -> PolicyApplyRecord:
-        record=PolicyApplyRecord(apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at)
+                            desired_config_digest: str, actor_subject: str, status: str, created_at: datetime,
+                            uncertainty_reason: str | None = None) -> PolicyApplyRecord:
+        record=PolicyApplyRecord(apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at,uncertainty_reason)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute("INSERT INTO policy_applies VALUES (?,?,?,?,?,?,?,?)",
-                (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat()))
+            connection.execute(
+                """
+                INSERT INTO policy_applies
+                    (apply_id, review_id, host_id, expected_config_digest, desired_config_digest,
+                     actor_subject, status, created_at, uncertainty_reason)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat(),uncertainty_reason),
+            )
             connection.commit()
         except Exception:
             connection.rollback()
@@ -304,7 +322,8 @@ class SQLiteStorage:
             row=connection.execute("SELECT * FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
         if row is None: return None
         return PolicyApplyRecord(row['apply_id'],row['review_id'],row['host_id'],row['expected_config_digest'],
-            row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']))
+            row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']),
+            row['uncertainty_reason'])
 
     def get_active_policy_apply_for_host(self, host_id: str) -> PolicyApplyRecord | None:
         with self._connect() as connection:
@@ -323,7 +342,8 @@ class SQLiteStorage:
         return PolicyApplyRecord(
             row['apply_id'], row['review_id'], row['host_id'],
             row['expected_config_digest'], row['desired_config_digest'],
-            row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at'])
+            row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at']),
+            row['uncertainty_reason']
         )
 
     def list_unknown_policy_applies(self, host_id: str) -> list[PolicyApplyRecord]:
@@ -336,7 +356,8 @@ class SQLiteStorage:
             PolicyApplyRecord(
                 row['apply_id'], row['review_id'], row['host_id'],
                 row['expected_config_digest'], row['desired_config_digest'],
-                row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at'])
+                row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at']),
+                row['uncertainty_reason']
             )
             for row in rows
         ]
@@ -347,6 +368,7 @@ class SQLiteStorage:
         status: str,
         *,
         expected_status: str | None = None,
+        uncertainty_reason: str | None = None,
     ) -> bool:
         allowed = {
             "reviewed",
@@ -360,16 +382,20 @@ class SQLiteStorage:
         }
         if status not in allowed:
             raise ValueError("invalid policy apply status")
+        if uncertainty_reason not in {None, "policy_apply_state_unknown"}:
+            raise ValueError("invalid policy apply uncertainty reason")
+        if uncertainty_reason is not None and status != "unknown":
+            raise ValueError("uncertainty reason requires unknown status")
         with self._connect() as connection:
             if expected_status is None:
                 cursor = connection.execute(
-                    "UPDATE policy_applies SET status = ? WHERE apply_id = ?",
-                    (status, apply_id),
+                    "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ?",
+                    (status, uncertainty_reason, apply_id),
                 )
             else:
                 cursor = connection.execute(
-                    "UPDATE policy_applies SET status = ? WHERE apply_id = ? AND status = ?",
-                    (status, apply_id, expected_status),
+                    "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ? AND status = ?",
+                    (status, uncertainty_reason, apply_id, expected_status),
                 )
             return cursor.rowcount == 1
 
@@ -480,8 +506,11 @@ class SQLiteStorage:
         connection=self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            row=connection.execute("SELECT expected_config_digest,desired_config_digest,status FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
+            row=connection.execute("SELECT expected_config_digest,desired_config_digest,status,uncertainty_reason FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
             if row is None or row['status'] != 'unknown': raise ValueError('policy apply is not unknown')
+            if row['uncertainty_reason'] == 'policy_apply_state_unknown':
+                connection.rollback()
+                return 'unknown'
             if observed_digest == row['desired_config_digest']: status='applied_after_unknown_awaiting_owner_ack'
             elif observed_digest == row['expected_config_digest']: status='not_applied'
             else: status='conflict'

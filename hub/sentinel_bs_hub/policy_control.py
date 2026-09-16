@@ -79,6 +79,7 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
 class PolicyApplyOutcome:
     status: str
     observed_config_digest: str | None
+    uncertainty_reason: str | None = None
 
 class PolicyApplyCoordinator:
     """Transport orchestration only; durable review/audit state belongs to Task 10."""
@@ -103,7 +104,11 @@ class PolicyApplyCoordinator:
         except (SessionUnavailable, TimeoutError):
             return PolicyApplyOutcome("unknown", None)
         if result.status != "helper_success":
-            return PolicyApplyOutcome(result.status, result.observed_config_digest)
+            return PolicyApplyOutcome(
+                result.status,
+                result.observed_config_digest,
+                result.safe_error_code if result.status == "unknown" else None,
+            )
 
         trust=self.storage.get_host_trust(host_id)
         if trust is None:
@@ -570,5 +575,12 @@ class PolicyControlService:
             request_id,
             final_status,
             expected_status="applying",
+            uncertainty_reason=(
+                outcome.uncertainty_reason if final_status == "unknown" else None
+            ),
         )
-        return PolicyApplyOutcome(final_status, outcome.observed_config_digest)
+        return PolicyApplyOutcome(
+            final_status,
+            outcome.observed_config_digest,
+            outcome.uncertainty_reason if final_status == "unknown" else None,
+        )
