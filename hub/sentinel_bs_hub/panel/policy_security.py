@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import grp
 import hashlib
 import hmac
 import json
@@ -36,12 +37,32 @@ def _origin(value: str) -> str:
         raise ValueError("invalid panel public origin")
     return raw[:-1] if parsed.path == "/" else raw
 
-def _strict_file(path: Path, *, size: int|None, enforce_root_owner: bool) -> bytes:
+def _strict_parent(path: Path, *, enforce_root_owner: bool) -> None:
+    parent = path.parent
+    st = parent.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError("invalid policy security parent")
+    if enforce_root_owner and st.st_uid != 0:
+        raise ValueError("invalid policy security parent owner")
+    if stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError("invalid policy security parent permissions")
+
+
+def _strict_file(
+    path: Path,
+    *,
+    size: int | None,
+    enforce_root_owner: bool,
+    expected_group_gid: int,
+) -> bytes:
+    _strict_parent(path, enforce_root_owner=enforce_root_owner)
     st=path.lstat()
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o640:
         raise ValueError("invalid policy security file")
     if enforce_root_owner and st.st_uid != 0:
         raise ValueError("invalid policy security file owner")
+    if st.st_gid != expected_group_gid:
+        raise ValueError("invalid policy security file group")
     data=path.read_bytes()
     if size is not None and len(data) != size: raise ValueError("invalid policy security file size")
     return data
@@ -55,13 +76,23 @@ class PolicyManagerSecuritySettings:
     signing_key_file: Path|None
 
     @classmethod
-    def from_values(cls, *, mode: str="off", panel_auth_mode: str="off", public_origin: str|None=None, owner_subjects_file: Path|str|None=None, csrf_secret_file: Path|str|None=None, signing_key_file: Path|str|None=None, enforce_root_owner: bool=True):
+    def from_values(cls, *, mode: str="off", panel_auth_mode: str="off", public_origin: str|None=None, owner_subjects_file: Path|str|None=None, csrf_secret_file: Path|str|None=None, signing_key_file: Path|str|None=None, enforce_root_owner: bool=True, expected_group_gid: int|None=None):
         if mode not in {"off","enabled"}: raise ValueError("unsupported policy manager mode")
         if mode == "off": return cls(mode,None,frozenset(),b"",None)
         if panel_auth_mode != "cloudflare-access": raise ValueError("policy manager requires Cloudflare Access")
         if not public_origin or not owner_subjects_file or not csrf_secret_file or not signing_key_file: raise ValueError("incomplete policy manager security settings")
         origin=_origin(public_origin)
-        raw=_strict_file(Path(owner_subjects_file),size=None,enforce_root_owner=enforce_root_owner)
+        if expected_group_gid is None:
+            try:
+                expected_group_gid = grp.getgrnam("sentinel-bs-hub").gr_gid
+            except KeyError as exc:
+                raise ValueError("policy security group unavailable") from exc
+        raw=_strict_file(
+            Path(owner_subjects_file),
+            size=None,
+            enforce_root_owner=enforce_root_owner,
+            expected_group_gid=expected_group_gid,
+        )
         try: doc=json.loads(raw)
         except Exception as exc: raise ValueError("invalid owner subjects file") from exc
         if set(doc) != {"version","subjects"} or doc["version"] != 1 or not isinstance(doc["subjects"],list): raise ValueError("invalid owner subjects file")
@@ -72,8 +103,18 @@ class PolicyManagerSecuritySettings:
             if normalized != value or not value or len(value)>256: raise ValueError("invalid owner subject")
             subjects.append(value)
         if not 1 <= len(subjects) <= 32 or len(set(subjects)) != len(subjects): raise ValueError("invalid owner subjects file")
-        secret=_strict_file(Path(csrf_secret_file),size=32,enforce_root_owner=enforce_root_owner)
-        _strict_file(Path(signing_key_file),size=32,enforce_root_owner=enforce_root_owner)
+        secret=_strict_file(
+            Path(csrf_secret_file),
+            size=32,
+            enforce_root_owner=enforce_root_owner,
+            expected_group_gid=expected_group_gid,
+        )
+        _strict_file(
+            Path(signing_key_file),
+            size=32,
+            enforce_root_owner=enforce_root_owner,
+            expected_group_gid=expected_group_gid,
+        )
         return cls(mode,origin,frozenset(subjects),secret,Path(signing_key_file))
 
     def require_owner(self, subject: str) -> str:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import time
 from pathlib import Path
 import pytest
@@ -12,10 +13,10 @@ def _files(tmp_path: Path):
 
 def _settings(tmp_path):
     owners,csrf,signing=_files(tmp_path)
-    return PolicyManagerSecuritySettings.from_values(mode='enabled',panel_auth_mode='cloudflare-access',public_origin='https://hub.example',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False)
+    return PolicyManagerSecuritySettings.from_values(mode='enabled',panel_auth_mode='cloudflare-access',public_origin='https://hub.example',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False,expected_group_gid=os.getgid())
 
 def test_enabled_requires_access_and_exact_origin(tmp_path):
-    owners,csrf,signing=_files(tmp_path); common=dict(mode='enabled',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False)
+    owners,csrf,signing=_files(tmp_path); common=dict(mode='enabled',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False,expected_group_gid=os.getgid())
     with pytest.raises(ValueError): PolicyManagerSecuritySettings.from_values(panel_auth_mode='off',public_origin='https://hub.example',**common)
     for origin in ('http://hub.example','https://hub.example/path','https://hub.example:443','https://u@hub.example'):
         with pytest.raises(ValueError): PolicyManagerSecuritySettings.from_values(panel_auth_mode='cloudflare-access',public_origin=origin,**common)
@@ -30,3 +31,38 @@ def test_csrf_exact_origin_and_subject_binding(tmp_path):
     cases=(([],[token],'owner-sub',now+1),([b'https://hub.example',b'https://hub.example'],[token],'owner-sub',now+1),([b'https://evil.example'],[token],'owner-sub',now+1),([b'https://hub.example'],[token,token],'owner-sub',now+1),([b'https://hub.example'],[token],'other-sub',now+1),([b'https://hub.example'],[token],'owner-sub',now+901))
     for origins,tokens,subject,when in cases:
         with pytest.raises(PolicySecurityError): verify_csrf_request(s,subject=subject,origins=origins,tokens=tokens,now=when)
+
+
+def test_security_files_fail_closed_on_wrong_group(tmp_path):
+    import os
+
+    owners, csrf, signing = _files(tmp_path)
+    with pytest.raises(ValueError, match="group"):
+        PolicyManagerSecuritySettings.from_values(
+            mode="enabled",
+            panel_auth_mode="cloudflare-access",
+            public_origin="https://hub.example",
+            owner_subjects_file=owners,
+            csrf_secret_file=csrf,
+            signing_key_file=signing,
+            enforce_root_owner=False,
+            expected_group_gid=os.getgid() + 10000,
+        )
+
+
+def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
+    import os
+
+    owners, csrf, signing = _files(tmp_path)
+    tmp_path.chmod(0o770)
+    with pytest.raises(ValueError, match="parent"):
+        PolicyManagerSecuritySettings.from_values(
+            mode="enabled",
+            panel_auth_mode="cloudflare-access",
+            public_origin="https://hub.example",
+            owner_subjects_file=owners,
+            csrf_secret_file=csrf,
+            signing_key_file=signing,
+            enforce_root_owner=False,
+            expected_group_gid=os.getgid(),
+        )

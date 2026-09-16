@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import httpx
 import pytest
 
@@ -155,7 +157,11 @@ def test_main_wires_policy_manager_security_from_installer_env(monkeypatch, tmp_
     real_from_values = PolicyManagerSecuritySettings.from_values
     monkeypatch.setattr(
         "sentinel_bs_hub.main.PolicyManagerSecuritySettings.from_values",
-        lambda **kwargs: real_from_values(**kwargs, enforce_root_owner=False),
+        lambda **kwargs: real_from_values(
+            **kwargs,
+            enforce_root_owner=False,
+            expected_group_gid=os.getgid(),
+        ),
     )
     monkeypatch.setattr("sentinel_bs_hub.main.CloudflareAccessVerifier", FakeVerifier)
     monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)

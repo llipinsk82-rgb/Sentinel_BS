@@ -104,6 +104,7 @@ def _policy_security(tmp_path: Path, authority: Ed25519PrivateKey) -> PolicyMana
         csrf_secret_file=csrf,
         signing_key_file=signing,
         enforce_root_owner=False,
+        expected_group_gid=os.getgid(),
     )
 
 

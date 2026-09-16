@@ -1,3 +1,14 @@
+# M5B-1 Task 14 R2 — Policy Manager security file ownership GREEN — 2026-09-16
+
+- Codex R2 finding `Fail closed on security-file group + parent ownership` addressed.
+- Enabled Policy Manager startup now resolves the expected `sentinel-bs-hub` group and rejects any owner/CSRF/signing security file whose GID differs, while retaining exact regular-file/no-symlink/`0640` checks.
+- The immediate security parent directory is now required to be a real directory, root-owned in production, and not group/other writable.
+- Tests inject the current test GID only when `enforce_root_owner=False`; production defaults remain strict and fail closed if `sentinel-bs-hub` is unavailable.
+- TDD RED: 2 failed / 3 passed before implementation. Fresh security/integration regression: `46 passed, 2 known upstream warnings`; `git diff --check` PASS.
+- Main/live untouched. NEXT selected only after re-reading Asana per CTO Loop Commandment.
+
+---
+
 # M5B-1 Task 14 R2 — durable unknown transition history GREEN — 2026-09-16
 
 - Codex R2 finding `Preserve unknown transition durable history` addressed in storage with append-only `policy_apply_transitions` evidence.

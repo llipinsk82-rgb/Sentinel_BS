@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import html
+import os
 import json
 import re
 from types import SimpleNamespace
@@ -176,6 +177,7 @@ def _security(tmp_path, *, enabled: bool = True) -> PolicyManagerSecuritySetting
         csrf_secret_file=csrf,
         signing_key_file=signing,
         enforce_root_owner=False,
+        expected_group_gid=os.getgid(),
     )
 
 
