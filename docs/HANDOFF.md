@@ -1,3 +1,13 @@
+# M5B-1 Task 10 GREEN — durable review/recovery state — 2026-09-16 night shift
+
+- Completed Task 10 durable-state slice after deterministic risk GREEN: immutable SQLite policy review ledger, persisted apply ledger, optimistic review-base digest check, startup `applying→unknown`, and explicit unknown reconciliation.
+- Reconciliation is fail-closed and never replays: observed desired digest → `applied_after_unknown_awaiting_owner_ack`; observed expected digest → `not_applied`; any third digest → `conflict`.
+- Focused Task 10 + apply/root/state regression: `30 passed`; `git diff --check` PASS before commit.
+- Main/live untouched; public MCP surface unchanged.
+- NEXT: finish Task 10 service orchestration/CAS if required by plan contract, then Task 11 RED owner authorization + exact Origin + subject-bound CSRF. Do not touch production before release gates.
+
+---
+
 # M5B-1 Task 10 IN PROGRESS — deterministic risk GREEN — 2026-09-16 night shift
 
 - Task 10 RED established missing deterministic risk classifier; minimal implementation is GREEN.
