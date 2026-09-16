@@ -1,3 +1,13 @@
+# M5B-1 Task 11 IN PROGRESS — owner + Origin/CSRF GREEN — 2026-09-16 night shift
+
+- Continued from `91b3422`; branch `feature/m5b-policy-manager`, no reset/clean, main/live untouched.
+- Added RED `tests/test_policy_panel_security.py`; initial collection failed because `panel.policy_security` did not exist, establishing the missing boundary.
+- Minimal GREEN commit `1f4cb8f feat: enforce policy panel csrf boundary`: strict enabled-mode Cloudflare auth requirement, bare HTTPS public Origin, strict owner allowlist, exact 32-byte CSRF/signing files, owner membership, subject-bound 15-minute HMAC CSRF and exact-single-Origin/token checks.
+- Focused security/auth regression: `27 passed`; `git diff --check` PASS before commit. Public MCP unchanged.
+- NEXT: finish Task 11 startup/env wiring + installer bootstrap/preservation tests, then full Task 11 + M5A auth regression and independent security review. Production remains forbidden before Task 14 release gates.
+
+---
+
 # M5B-1 Task 11 IN PROGRESS — verified owner identity slice — 2026-09-16 night shift
 
 - Task 10 durable review/recovery checkpoint remains GREEN (`d32b501` + `e81c2d8`); moved forward rather than reopening closed slices.
