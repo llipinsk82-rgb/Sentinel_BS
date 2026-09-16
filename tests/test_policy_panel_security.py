@@ -1,0 +1,32 @@
+from __future__ import annotations
+import time
+from pathlib import Path
+import pytest
+from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings, PolicySecurityError, issue_csrf_token, verify_csrf_request
+
+def _files(tmp_path: Path):
+    owners=tmp_path/'owners.json'; owners.write_text('{"version":1,"subjects":["owner-sub"]}'); owners.chmod(0o640)
+    csrf=tmp_path/'csrf.key'; csrf.write_bytes(b'c'*32); csrf.chmod(0o640)
+    signing=tmp_path/'signing.key'; signing.write_bytes(b's'*32); signing.chmod(0o640)
+    return owners,csrf,signing
+
+def _settings(tmp_path):
+    owners,csrf,signing=_files(tmp_path)
+    return PolicyManagerSecuritySettings.from_values(mode='enabled',panel_auth_mode='cloudflare-access',public_origin='https://hub.example',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False)
+
+def test_enabled_requires_access_and_exact_origin(tmp_path):
+    owners,csrf,signing=_files(tmp_path); common=dict(mode='enabled',owner_subjects_file=owners,csrf_secret_file=csrf,signing_key_file=signing,enforce_root_owner=False)
+    with pytest.raises(ValueError): PolicyManagerSecuritySettings.from_values(panel_auth_mode='off',public_origin='https://hub.example',**common)
+    for origin in ('http://hub.example','https://hub.example/path','https://hub.example:443','https://u@hub.example'):
+        with pytest.raises(ValueError): PolicyManagerSecuritySettings.from_values(panel_auth_mode='cloudflare-access',public_origin=origin,**common)
+
+def test_owner_membership_fail_closed(tmp_path):
+    s=_settings(tmp_path); assert s.require_owner('owner-sub')=='cf-access:owner-sub'
+    with pytest.raises(PolicySecurityError): s.require_owner('other-sub')
+
+def test_csrf_exact_origin_and_subject_binding(tmp_path):
+    s=_settings(tmp_path); now=int(time.time()); token=issue_csrf_token(s,'owner-sub',now=now)
+    verify_csrf_request(s,subject='owner-sub',origins=[b'https://hub.example'],tokens=[token],now=now+1)
+    cases=(([],[token],'owner-sub',now+1),([b'https://hub.example',b'https://hub.example'],[token],'owner-sub',now+1),([b'https://evil.example'],[token],'owner-sub',now+1),([b'https://hub.example'],[token,token],'owner-sub',now+1),([b'https://hub.example'],[token],'other-sub',now+1),([b'https://hub.example'],[token],'owner-sub',now+901))
+    for origins,tokens,subject,when in cases:
+        with pytest.raises(PolicySecurityError): verify_csrf_request(s,subject=subject,origins=origins,tokens=tokens,now=when)

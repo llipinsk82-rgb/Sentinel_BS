@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import stat
+import time
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+_FORBIDDEN = "forbidden"
+
+class PolicySecurityError(ValueError):
+    pass
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+def _unb64u(value: str) -> bytes:
+    if not value or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for c in value):
+        raise PolicySecurityError(_FORBIDDEN)
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except Exception as exc:
+        raise PolicySecurityError(_FORBIDDEN) from exc
+
+def _origin(value: str) -> str:
+    raw=value.strip(); parsed=urlsplit(raw)
+    try: port=parsed.port
+    except ValueError as exc: raise ValueError("invalid panel public origin") from exc
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.path not in {"","/"} or parsed.query or parsed.fragment:
+        raise ValueError("invalid panel public origin")
+    return raw[:-1] if parsed.path == "/" else raw
+
+def _strict_file(path: Path, *, size: int|None, enforce_root_owner: bool) -> bytes:
+    st=path.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o640:
+        raise ValueError("invalid policy security file")
+    if enforce_root_owner and st.st_uid != 0:
+        raise ValueError("invalid policy security file owner")
+    data=path.read_bytes()
+    if size is not None and len(data) != size: raise ValueError("invalid policy security file size")
+    return data
+
+@dataclass(frozen=True, slots=True)
+class PolicyManagerSecuritySettings:
+    mode: str
+    public_origin: str|None
+    owner_subjects: frozenset[str]
+    csrf_secret: bytes
+    signing_key_file: Path|None
+
+    @classmethod
+    def from_values(cls, *, mode: str="off", panel_auth_mode: str="off", public_origin: str|None=None, owner_subjects_file: Path|str|None=None, csrf_secret_file: Path|str|None=None, signing_key_file: Path|str|None=None, enforce_root_owner: bool=True):
+        if mode not in {"off","enabled"}: raise ValueError("unsupported policy manager mode")
+        if mode == "off": return cls(mode,None,frozenset(),b"",None)
+        if panel_auth_mode != "cloudflare-access": raise ValueError("policy manager requires Cloudflare Access")
+        if not public_origin or not owner_subjects_file or not csrf_secret_file or not signing_key_file: raise ValueError("incomplete policy manager security settings")
+        origin=_origin(public_origin)
+        raw=_strict_file(Path(owner_subjects_file),size=None,enforce_root_owner=enforce_root_owner)
+        try: doc=json.loads(raw)
+        except Exception as exc: raise ValueError("invalid owner subjects file") from exc
+        if set(doc) != {"version","subjects"} or doc["version"] != 1 or not isinstance(doc["subjects"],list): raise ValueError("invalid owner subjects file")
+        subjects=[]
+        for value in doc["subjects"]:
+            if not isinstance(value,str): raise ValueError("invalid owner subject")
+            normalized=unicodedata.normalize("NFC",value)
+            if normalized != value or not value or len(value)>256: raise ValueError("invalid owner subject")
+            subjects.append(value)
+        if not 1 <= len(subjects) <= 32 or len(set(subjects)) != len(subjects): raise ValueError("invalid owner subjects file")
+        secret=_strict_file(Path(csrf_secret_file),size=32,enforce_root_owner=enforce_root_owner)
+        _strict_file(Path(signing_key_file),size=32,enforce_root_owner=enforce_root_owner)
+        return cls(mode,origin,frozenset(subjects),secret,Path(signing_key_file))
+
+    def require_owner(self, subject: str) -> str:
+        if self.mode != "enabled" or subject not in self.owner_subjects: raise PolicySecurityError(_FORBIDDEN)
+        return f"cf-access:{subject}"
+
+def issue_csrf_token(settings: PolicyManagerSecuritySettings, subject: str, *, now: int|None=None) -> str:
+    settings.require_owner(subject); issued=int(time.time()) if now is None else int(now)
+    payload={"expires_at":issued+900,"issued_at":issued,"nonce_b64u":_b64u(os.urandom(16)),"sub":subject,"version":"panel-csrf-v1"}
+    raw=json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    return _b64u(raw)+"."+_b64u(hmac.new(settings.csrf_secret,raw,hashlib.sha256).digest())
+
+def verify_csrf_request(settings: PolicyManagerSecuritySettings, *, subject: str, origins: list[bytes], tokens: list[str], now: int|None=None) -> None:
+    settings.require_owner(subject)
+    if len(origins)!=1 or len(tokens)!=1: raise PolicySecurityError(_FORBIDDEN)
+    try: origin=origins[0].decode("ascii")
+    except UnicodeDecodeError as exc: raise PolicySecurityError(_FORBIDDEN) from exc
+    if not hmac.compare_digest(origin, settings.public_origin or ""): raise PolicySecurityError(_FORBIDDEN)
+    parts=tokens[0].split(".")
+    if len(parts)!=2: raise PolicySecurityError(_FORBIDDEN)
+    raw=_unb64u(parts[0]); sig=_unb64u(parts[1]); expected=hmac.new(settings.csrf_secret,raw,hashlib.sha256).digest()
+    if len(sig)!=32 or not hmac.compare_digest(sig,expected): raise PolicySecurityError(_FORBIDDEN)
+    try: payload=json.loads(raw)
+    except Exception as exc: raise PolicySecurityError(_FORBIDDEN) from exc
+    if set(payload)!={"expires_at","issued_at","nonce_b64u","sub","version"} or payload.get("version")!="panel-csrf-v1" or payload.get("sub")!=subject: raise PolicySecurityError(_FORBIDDEN)
+    issued=payload.get("issued_at"); expires=payload.get("expires_at"); current=int(time.time()) if now is None else int(now)
+    if type(issued) is not int or type(expires) is not int or expires-issued>900 or expires<=issued or current<issued or current>expires: raise PolicySecurityError(_FORBIDDEN)
+    if len(_unb64u(payload.get("nonce_b64u", ""))) != 16: raise PolicySecurityError(_FORBIDDEN)
