@@ -14,7 +14,7 @@ from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
-from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, attest_policy_state
+from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, apply_signed_policy, attest_policy_state
 
 DEFAULT_SOCKET_PATH = Path("/run/sentinel-bs/privileged.sock")
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
@@ -222,6 +222,23 @@ def _execute_policy_state_request(
         return {"ok": False, "error_code": "policy_attestation_failed"}
 
 
+def _execute_policy_apply_request(
+    payload: dict[str, Any], *, config_path: Path, trust_dir: Path,
+    expected_uid: int, expected_gid: int,
+) -> dict[str, Any]:
+    try:
+        if set(payload) != {"kind", "authorization"} or payload.get("kind") != "policy_apply":
+            raise ValueError("invalid policy apply request")
+        envelope = SignatureEnvelopeV1.model_validate(payload.get("authorization"))
+        status, observed = apply_signed_policy(
+            envelope, config_path=config_path, trust_dir=trust_dir,
+            expected_uid=expected_uid, expected_gid=expected_gid,
+        )
+        return {"ok": True, "status": status, "observed_config_digest": observed}
+    except (PolicyTrustError, ValueError, TypeError):
+        return {"ok": False, "status": "failed", "error_code": "policy_apply_failed"}
+
+
 async def serve_privileged_socket(
     *,
     socket_path: str | Path,
@@ -255,11 +272,17 @@ async def serve_privileged_socket(
                     and decoded.get("kind") == "policy_state_challenge"
                 ):
                     response_payload = _execute_policy_state_request(
-                        decoded,
-                        config_path=config,
-                        trust_dir=trust,
-                        expected_uid=expected_uid,
-                        expected_gid=expected_gid,
+                        decoded, config_path=config, trust_dir=trust,
+                        expected_uid=expected_uid, expected_gid=expected_gid,
+                    )
+                elif (
+                    isinstance(decoded, dict)
+                    and set(decoded) == {"kind", "authorization"}
+                    and decoded.get("kind") == "policy_apply"
+                ):
+                    response_payload = _execute_policy_apply_request(
+                        decoded, config_path=config, trust_dir=trust,
+                        expected_uid=expected_uid, expected_gid=expected_gid,
                     )
                 else:
                     result = await _execute_root_request(body, config)

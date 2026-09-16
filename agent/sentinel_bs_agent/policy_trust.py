@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
+import secrets
 import stat
 import time
 from contextlib import contextmanager
@@ -23,6 +25,9 @@ from sentinel_bs_shared.policy_crypto import (
     SignatureEnvelopeV1,
     key_id_for_public_key,
     sign_model,
+    verify_signed_model,
+    SignatureValidationError,
+    PolicyApplyAuthorizationV1,
 )
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
@@ -71,6 +76,7 @@ def _read_exact_file(
     expected_gid: int,
     mode: int,
     exact_size: int | None = None,
+    max_size: int = 8192,
 ) -> bytes:
     try:
         info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
@@ -102,7 +108,7 @@ def _read_exact_file(
             if not chunk:
                 break
             data += chunk
-            if len(data) > 8192:
+            if len(data) > max_size:
                 raise PolicyTrustError(f"trust file too large: {name}")
     finally:
         os.close(fd)
@@ -483,3 +489,130 @@ def attest_policy_state(
             signed,
             key_id=trust.attestation_key_id,
         )
+
+
+_REPLAY_LEDGER_NAME = ".policy-apply-replay.json"
+
+
+def _read_replay_ledger(dir_fd: int, *, expected_uid: int, expected_gid: int) -> set[str]:
+    try:
+        raw = _read_exact_file(dir_fd, _REPLAY_LEDGER_NAME, expected_uid=expected_uid,
+                               expected_gid=expected_gid, mode=0o600, max_size=1024 * 1024)
+    except PolicyTrustError as exc:
+        try:
+            os.stat(_REPLAY_LEDGER_NAME, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return set()
+        raise exc
+    if len(raw) > 1024 * 1024:
+        raise PolicyTrustError("policy replay ledger too large")
+    try:
+        value = json.loads(raw.decode("ascii"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PolicyTrustError("policy replay ledger invalid") from exc
+    if not isinstance(value, list) or len(value) > 10000 or any(not isinstance(x, str) for x in value):
+        raise PolicyTrustError("policy replay ledger invalid")
+    if len(set(value)) != len(value):
+        raise PolicyTrustError("policy replay ledger invalid")
+    return set(value)
+
+
+def _atomic_write_at(dir_fd: int, name: str, content: bytes, *, uid: int, gid: int, mode: int) -> None:
+    temp_name = f".{name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(temp_name, flags, 0o600, dir_fd=dir_fd)
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, uid, gid)
+        view = memoryview(content)
+        while view:
+            n = os.write(fd, view)
+            if n <= 0:
+                raise OSError("short write")
+            view = view[n:]
+        os.fsync(fd)
+        os.close(fd); fd = -1
+        os.rename(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.fsync(dir_fd)
+    except OSError as exc:
+        raise PolicyTrustError("atomic policy write failed") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(temp_name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
+def apply_signed_policy(
+    envelope: SignatureEnvelopeV1,
+    *,
+    config_path: str | Path,
+    trust_dir: str | Path = DEFAULT_TRUST_DIR,
+    now: int | None = None,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> tuple[str, str]:
+    """Apply one Hub-authorized policy transaction. Returns (status, observed_digest)."""
+    current_time = int(time.time()) if now is None else now
+    if isinstance(current_time, bool) or not isinstance(current_time, int):
+        raise PolicyTrustError("invalid current time")
+    config = Path(config_path)
+    if config.parent != Path(trust_dir):
+        raise PolicyTrustError("managed config must reside in trust directory")
+
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        trust = load_root_trust(trust_dir, expected_uid=expected_uid, expected_gid=expected_gid)
+        try:
+            authorization = verify_signed_model(
+                trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
+            )
+        except SignatureValidationError as exc:
+            raise PolicyTrustError("policy authorization invalid") from exc
+        if authorization.authority_key_id != trust.authority_key_id:
+            raise PolicyTrustError("policy authorization key mismatch")
+        if authorization.host_id != trust.host_id:
+            raise PolicyTrustError("policy authorization host mismatch")
+        if authorization.issued_at > current_time or authorization.expires_at <= current_time:
+            raise PolicyTrustError("policy authorization expired")
+
+        dir_fd = _trusted_dir_fd(config.parent, expected_uid=expected_uid)
+        try:
+            ledger = _read_replay_ledger(dir_fd, expected_uid=expected_uid, expected_gid=expected_gid)
+            if authorization.request_id in ledger:
+                raise PolicyTrustError("policy authorization replay")
+
+            current = _read_managed_config(config, expected_uid=expected_uid)
+            current_digest = sha256_digest(current)
+            if current_digest != authorization.expected_config_digest:
+                return "conflict", current_digest
+
+            desired = AgentConfigV1.model_validate({
+                **authorization.desired_policy_document.model_dump(mode="json"),
+                "agent": current.agent.model_dump(mode="json"),
+            })
+            desired_digest = sha256_digest(desired)
+            if desired_digest != authorization.desired_config_digest:
+                raise PolicyTrustError("desired config digest mismatch")
+
+            info = os.stat(config.name, dir_fd=dir_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid:
+                raise PolicyTrustError("config file invalid")
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & 0o022:
+                raise PolicyTrustError("config file is writable by group or other")
+            rendered = yaml.safe_dump(desired.model_dump(mode="json"), sort_keys=True, allow_unicode=True).encode("utf-8")
+            _atomic_write_at(dir_fd, config.name, rendered, uid=expected_uid, gid=info.st_gid, mode=mode)
+
+            ledger.add(authorization.request_id)
+            ledger_raw = json.dumps(sorted(ledger), separators=(",", ":")).encode("ascii") + b"\n"
+            _atomic_write_at(dir_fd, _REPLAY_LEDGER_NAME, ledger_raw,
+                             uid=expected_uid, gid=expected_gid, mode=0o600)
+            return "helper_success", desired_digest
+        finally:
+            os.close(dir_fd)
