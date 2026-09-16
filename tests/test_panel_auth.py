@@ -206,3 +206,34 @@ async def test_lifespan_passes_through():
     app = PanelAuthMiddleware(downstream, settings(), verifier=RejectingVerifier())
     await app({"type": "lifespan", "headers": []}, receive, send)
     assert messages == [{"type": "lifespan.startup.complete"}]
+
+
+@pytest.mark.asyncio
+async def test_verified_subject_is_bound_to_request_scope_only():
+    observed: dict[str, object] = {}
+
+    async def subject_downstream(scope, receive, send) -> None:
+        observed.update(scope)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    messages: list[dict[str, object]] = []
+    async def receive(): return {"type": "http.request", "body": b"", "more_body": False}
+    async def send(message): messages.append(message)
+    app = PanelAuthMiddleware(subject_downstream, settings(), verifier=AcceptingVerifier())
+    scope = {"type":"http","method":"GET","path":"/","headers":[(b"cf-access-jwt-assertion",b"sensitive-panel-token")],"client":("192.168.1.100",41234)}
+    await app(scope, receive, send)
+    assert status(messages) == 200
+    assert observed["sentinel_bs.panel_subject"] == "fixture"
+
+
+class MissingSubjectVerifier:
+    async def verify(self, token: str) -> dict[str, object]:
+        return {"email": "owner@example.invalid"}
+
+
+@pytest.mark.asyncio
+async def test_verified_assertion_without_subject_fails_closed():
+    messages = await call("192.168.1.100", headers=[(b"cf-access-jwt-assertion", b"panel-token")], verifier=MissingSubjectVerifier())
+    assert status(messages) == 403
+    assert body(messages) == b'{"detail":"forbidden"}'

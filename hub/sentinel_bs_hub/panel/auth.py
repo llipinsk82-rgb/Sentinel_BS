@@ -147,10 +147,17 @@ class PanelAuthMiddleware:
             await self._deny(send, "auth_unavailable")
             return
         try:
-            await self.verifier.verify(token)
+            claims = await self.verifier.verify(token)
         except CloudflareAccessError as exc:
             await self._deny(send, exc.reason)
             return
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject.strip():
+            await self._deny(send, "missing_subject")
+            return
+        # Keep only the verified stable identity in request-local scope. Raw JWT
+        # and the complete claims object must never be propagated to templates/audit.
+        scope["sentinel_bs.panel_subject"] = subject
         await self.app(scope, receive, send)
 
     async def _deny(self, send: Send, reason: str) -> None:
