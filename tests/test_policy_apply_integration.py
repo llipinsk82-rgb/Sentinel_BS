@@ -104,3 +104,27 @@ async def test_post_apply_attestation_accepts_agent_30_seconds_behind():
     coord = PolicyApplyCoordinator(Storage(trust), SkewedSessions(attest, signed))
     out = await coord.apply(HOST, env, signed, now=NOW)
     assert out.status == "applied"
+
+
+@pytest.mark.asyncio
+async def test_generic_unknown_helper_result_reconciles_on_same_live_session():
+    attest, signed, env, trust, _ = fixture()
+
+    class UnknownThenAttestedSessions(Sessions):
+        async def request_policy_apply(self, host, rid, payload, timeout=15):
+            return PolicyApplyResultPayloadV1(
+                request_id=rid,
+                status="unknown",
+                observed_config_digest=None,
+                runtime_config_revision=None,
+                safe_error_code="invalid_helper_response",
+            )
+
+    coord = PolicyApplyCoordinator(
+        Storage(trust), UnknownThenAttestedSessions(attest, signed)
+    )
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "applied"
+    assert out.observed_config_digest == signed.desired_config_digest
+    assert out.uncertainty_reason is None

@@ -104,11 +104,16 @@ class PolicyApplyCoordinator:
             )
         except (SessionUnavailable, TimeoutError):
             return PolicyApplyOutcome("unknown", None)
-        if result.status != "helper_success":
+        if result.status in {"failed", "conflict"}:
+            return PolicyApplyOutcome(result.status, result.observed_config_digest)
+        if (
+            result.status == "unknown"
+            and result.safe_error_code == "policy_apply_state_unknown"
+        ):
             return PolicyApplyOutcome(
-                result.status,
+                "unknown",
                 result.observed_config_digest,
-                result.safe_error_code if result.status == "unknown" else None,
+                "policy_apply_state_unknown",
             )
 
         trust=self.storage.get_host_trust(host_id)
