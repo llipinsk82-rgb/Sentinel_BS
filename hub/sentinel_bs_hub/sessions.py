@@ -10,6 +10,8 @@ from sentinel_bs_shared.protocol import (
     MessageType,
     PolicyStateAttestationPayloadV1,
     PolicyStateChallengePayloadV1,
+    PolicyApplyPayloadV1,
+    PolicyApplyResultPayloadV1,
 )
 
 
@@ -43,6 +45,9 @@ class AgentSessionRegistry:
         self._next_generation = 1
         self._policy_state_waiters: dict[
             tuple[str, int, str], asyncio.Future[PolicyStateAttestationPayloadV1]
+        ] = {}
+        self._policy_apply_waiters: dict[
+            tuple[str, int, str], asyncio.Future[PolicyApplyResultPayloadV1]
         ] = {}
 
     def connect(
@@ -115,6 +120,39 @@ class AgentSessionRegistry:
             return False
         key = (host_id, handle.generation, payload.challenge_id)
         waiter = self._policy_state_waiters.get(key)
+        if waiter is None or waiter.done():
+            return False
+        waiter.set_result(payload)
+        return True
+
+    async def request_policy_apply(
+        self, host_id: str, request_id: str, payload: PolicyApplyPayloadV1, *, timeout: float = 15.0
+    ) -> PolicyApplyResultPayloadV1:
+        session = self._sessions.get(host_id)
+        if session is None or "policy_manager_v1" not in session.control_features:
+            raise SessionUnavailable(host_id)
+        key = (host_id, session.handle.generation, request_id)
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[PolicyApplyResultPayloadV1] = loop.create_future()
+        if key in self._policy_apply_waiters:
+            raise SessionUnavailable(host_id)
+        self._policy_apply_waiters[key] = waiter
+        try:
+            await self.send(host_id, Envelope.new(MessageType.POLICY_APPLY, host_id=host_id, payload=payload.model_dump(mode="json")))
+            if self._sessions.get(host_id) is not session:
+                raise SessionUnavailable(host_id)
+            return await asyncio.wait_for(waiter, timeout=timeout)
+        finally:
+            self._policy_apply_waiters.pop(key, None)
+
+    def resolve_policy_apply(
+        self, host_id: str, handle: SessionHandle, payload: PolicyApplyResultPayloadV1
+    ) -> bool:
+        session = self._sessions.get(host_id)
+        if session is None or session.handle != handle:
+            return False
+        key = (host_id, handle.generation, payload.request_id)
+        waiter = self._policy_apply_waiters.get(key)
         if waiter is None or waiter.done():
             return False
         waiter.set_result(payload)

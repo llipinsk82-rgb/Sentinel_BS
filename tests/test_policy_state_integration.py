@@ -8,6 +8,7 @@ from sentinel_bs_hub.sessions import AgentSessionRegistry, SessionUnavailable
 from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
 from sentinel_bs_shared.protocol import (
     Envelope, MessageType, PolicyStateAttestationPayloadV1, PolicyStateChallengePayloadV1,
+    PolicyApplyPayloadV1, PolicyApplyResultPayloadV1,
 )
 
 class WS:
@@ -36,4 +37,29 @@ async def test_stale_generation_cannot_satisfy_current_policy_challenge():
     ws2=WS(); current=sessions.connect("h", ws2, control_features=frozenset({"policy_manager_v1"})); c=challenge(); task=asyncio.create_task(sessions.request_policy_state("h", c, timeout=1)); await asyncio.sleep(0)
     assert sessions.resolve_policy_state("h", old, attestation(c.challenge_id)) is False
     assert sessions.resolve_policy_state("h", current, attestation(c.challenge_id)) is True
+    await task
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_waiter_is_generation_bound_and_result_is_transport_only():
+    sessions=AgentSessionRegistry(); ws=WS(); handle=sessions.connect("h",ws,control_features=frozenset({"policy_manager_v1"}))
+    rid=str(uuid4())
+    signed=SignatureEnvelopeV1(key_id="ed25519-sha256:"+"11"*32,payload_b64u="e30",signature_b64u=base64.urlsafe_b64encode(b"s"*64).rstrip(b"=").decode())
+    payload=PolicyApplyPayloadV1(authorization=signed)
+    task=asyncio.create_task(sessions.request_policy_apply("h",rid,payload,timeout=1)); await asyncio.sleep(0)
+    assert ws.sent[-1].message_type is MessageType.POLICY_APPLY
+    result=PolicyApplyResultPayloadV1(request_id=rid,status="helper_success",observed_config_digest="a"*64,runtime_config_revision=2)
+    assert sessions.resolve_policy_apply("h",handle,result) is True
+    assert (await task).status == "helper_success"
+    # No state transition to authoritative Applied exists here; this registry only transports the hint.
+
+@pytest.mark.asyncio
+async def test_stale_session_cannot_resolve_policy_apply():
+    sessions=AgentSessionRegistry(); ws=WS(); old=sessions.connect("h",ws,control_features=frozenset({"policy_manager_v1"})); sessions.disconnect("h",old)
+    ws2=WS(); current=sessions.connect("h",ws2,control_features=frozenset({"policy_manager_v1"})); rid=str(uuid4())
+    signed=SignatureEnvelopeV1(key_id="ed25519-sha256:"+"11"*32,payload_b64u="e30",signature_b64u=base64.urlsafe_b64encode(b"s"*64).rstrip(b"=").decode())
+    task=asyncio.create_task(sessions.request_policy_apply("h",rid,PolicyApplyPayloadV1(authorization=signed),timeout=1)); await asyncio.sleep(0)
+    result=PolicyApplyResultPayloadV1(request_id=rid,status="conflict",observed_config_digest="b"*64)
+    assert sessions.resolve_policy_apply("h",old,result) is False
+    assert sessions.resolve_policy_apply("h",current,result) is True
     await task

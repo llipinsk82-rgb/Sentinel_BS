@@ -9,12 +9,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+from sentinel_bs_shared.policy_crypto import (PolicyApplyAuthorizationV1, SignatureEnvelopeV1, verify_signed_model)
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
-from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, apply_signed_policy, attest_policy_state
+from .policy_trust import DEFAULT_TRUST_DIR, PolicyTrustError, apply_signed_policy, attest_policy_state, load_root_trust
 
 DEFAULT_SOCKET_PATH = Path("/run/sentinel-bs/privileged.sock")
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
@@ -120,6 +120,33 @@ class UnixPrivilegedClient:
                 await writer.wait_closed()
             except OSError:
                 pass
+
+    async def apply_policy(self, authorization: SignatureEnvelopeV1) -> dict[str, Any]:
+        encoded = json.dumps({"kind": "policy_apply", "authorization": authorization.model_dump(mode="json")}, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+        if len(encoded) > MAX_REQUEST_BYTES:
+            raise PolicyControlError("request_too_large")
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(self.socket_path), limit=MAX_RESPONSE_BYTES + 1024)
+        except OSError as exc:
+            raise PolicyControlError("privileged_helper_unavailable") from exc
+        try:
+            writer.write(encoded); await writer.drain()
+            response = await asyncio.wait_for(reader.readline(), timeout=10)
+            payload = json.loads(response)
+            if not isinstance(payload, dict) or payload.get("ok") is not True:
+                raise PolicyControlError("policy_apply_failed")
+            if payload.get("status") not in {"helper_success", "conflict"}:
+                raise PolicyControlError("invalid_helper_response")
+            if not isinstance(payload.get("request_id"), str) or not isinstance(payload.get("observed_config_digest"), str):
+                raise PolicyControlError("invalid_helper_response")
+            return payload
+        except (TimeoutError, json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+            if isinstance(exc, PolicyControlError): raise
+            raise PolicyControlError("invalid_helper_response") from exc
+        finally:
+            writer.close()
+            try: await writer.wait_closed()
+            except OSError: pass
 
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
@@ -234,7 +261,10 @@ def _execute_policy_apply_request(
             envelope, config_path=config_path, trust_dir=trust_dir,
             expected_uid=expected_uid, expected_gid=expected_gid,
         )
-        return {"ok": True, "status": status, "observed_config_digest": observed}
+        trust = load_root_trust(trust_dir, expected_uid=expected_uid, expected_gid=expected_gid)
+        authorization = verify_signed_model(trust.authority_public_key, envelope, PolicyApplyAuthorizationV1)
+        return {"ok": True, "status": status, "request_id": authorization.request_id,
+                "observed_config_digest": observed}
     except (PolicyTrustError, ValueError, TypeError):
         return {"ok": False, "status": "failed", "error_code": "policy_apply_failed"}
 

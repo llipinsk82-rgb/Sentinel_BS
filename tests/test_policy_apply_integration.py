@@ -1,0 +1,54 @@
+from __future__ import annotations
+import os
+from dataclasses import dataclass
+from uuid import uuid4
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sentinel_bs_hub.policy_control import PolicyApplyCoordinator
+from sentinel_bs_hub.storage import HostTrustBinding
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
+from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV1, PolicyStateAttestationSignedV1, key_id_for_public_key, sign_model
+from sentinel_bs_shared.protocol import PolicyApplyResultPayloadV1, PolicyStateAttestationPayloadV1
+
+HOST=str(uuid4()); NOW=2_000_000_000
+
+def raw_pub(k): return k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+
+def fixture():
+    authority=Ed25519PrivateKey.generate(); attest=Ed25519PrivateKey.generate()
+    current=AgentConfigV1(); policy=PolicyDocumentV1(allowed_commands=['hostname']); desired=AgentConfigV1.model_validate(policy.model_dump())
+    signed=PolicyApplyAuthorizationV1(request_id=str(uuid4()),review_id=str(uuid4()),host_id=HOST,
+      authority_key_id=key_id_for_public_key(authority.public_key()),expected_config_digest=sha256_digest(current),desired_config_digest=sha256_digest(desired),
+      desired_policy_document=policy,base_attestation_digest='a'*64,issued_at=NOW-1,expires_at=NOW+30,operator_subject='owner',risk_class='no_expansion')
+    env=sign_model(authority,signed,key_id=key_id_for_public_key(authority.public_key()))
+    trust=HostTrustBinding(HOST,raw_pub(attest),key_id_for_public_key(attest.public_key()),key_id_for_public_key(authority.public_key()))
+    return attest,signed,env,trust,desired
+
+class Storage:
+    def __init__(self,trust): self.trust=trust
+    def get_host_trust(self,host): return self.trust if host==HOST else None
+
+class Sessions:
+    def __init__(self,attest,signed,forge=False): self.attest=attest; self.signed=signed; self.forge=forge
+    async def request_policy_apply(self,host,rid,payload,timeout=15):
+        return PolicyApplyResultPayloadV1(request_id=rid,status='helper_success',observed_config_digest=self.signed.desired_config_digest,runtime_config_revision=2)
+    async def request_policy_state(self,host,challenge,timeout=15):
+        digest=('b'*64 if self.forge else self.signed.desired_config_digest)
+        state=PolicyStateAttestationSignedV1(host_id=HOST,challenge_id=challenge.challenge_id,nonce_b64u=challenge.nonce_b64u,
+          attestation_key_id=key_id_for_public_key(self.attest.public_key()),config_digest=digest,policy_digest='c'*64,
+          config_document=AgentConfigV1(),issued_at=NOW)
+        env=sign_model(self.attest,state,key_id=key_id_for_public_key(self.attest.public_key()))
+        return PolicyStateAttestationPayloadV1(challenge_id=challenge.challenge_id,attestation=env)
+
+@pytest.mark.asyncio
+async def test_helper_success_is_not_applied_until_fresh_root_attestation_matches():
+    attest,signed,env,trust,_=fixture(); coord=PolicyApplyCoordinator(Storage(trust),Sessions(attest,signed))
+    out=await coord.apply(HOST,env,signed,now=NOW)
+    assert out.status=='applied' and out.observed_config_digest==signed.desired_config_digest
+
+@pytest.mark.asyncio
+async def test_compromised_agent_helper_success_with_mismatched_root_state_is_unknown():
+    attest,signed,env,trust,_=fixture(); coord=PolicyApplyCoordinator(Storage(trust),Sessions(attest,signed,forge=True))
+    out=await coord.apply(HOST,env,signed,now=NOW)
+    assert out.status=='unknown'

@@ -18,6 +18,7 @@ from sentinel_bs_shared.protocol import (
     HelloPayload,
     MessageType,
     PolicyStateAttestationPayloadV1,
+    PolicyApplyResultPayloadV1,
     PROTOCOL_VERSION,
 )
 
@@ -353,6 +354,19 @@ def create_app(
                         connected_host_id,
                         Envelope.new(MessageType.PONG, host_id=connected_host_id),
                     )
+                    continue
+
+                if message.message_type is MessageType.POLICY_APPLY_RESULT:
+                    if session_handle is None or not app.state.sessions.supports(
+                        connected_host_id, "policy_manager_v1"
+                    ):
+                        await websocket.close(code=1008); return
+                    try:
+                        result = PolicyApplyResultPayloadV1.model_validate(message.payload)
+                    except ValidationError:
+                        await websocket.close(code=1008); return
+                    if not app.state.sessions.resolve_policy_apply(connected_host_id, session_handle, result):
+                        await websocket.close(code=1008); return
                     continue
 
                 if message.message_type is MessageType.POLICY_STATE_ATTESTATION:

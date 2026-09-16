@@ -22,6 +22,8 @@ from sentinel_bs_shared.protocol import (
     MessageType,
     PolicyStateAttestationPayloadV1,
     PolicyStateChallengePayloadV1,
+    PolicyApplyPayloadV1,
+    PolicyApplyResultPayloadV1,
 )
 
 from . import __version__
@@ -341,6 +343,33 @@ class AgentRuntime:
                         await send_envelope(
                             Envelope.new(MessageType.PONG, host_id=self.identity.host_id)
                         )
+                        continue
+                    if message.message_type is MessageType.POLICY_APPLY:
+                        if not self.policy_manager_negotiated:
+                            raise RuntimeError("unnegotiated policy control frame")
+                        apply_payload = PolicyApplyPayloadV1.model_validate(message.payload)
+                        helper = await self.privileged_client.apply_policy(apply_payload.authorization)
+                        status = str(helper["status"])
+                        request_id = str(helper["request_id"])
+                        observed = str(helper["observed_config_digest"])
+                        revision = None
+                        if status == "helper_success":
+                            loaded = self.config_manager.load()
+                            if loaded.config_digest != observed:
+                                status = "failed"
+                            else:
+                                await self._publish_loaded_config(loaded, client=client, runner=runner)
+                                snapshot = loaded
+                                revision = loaded.revision
+                        result = PolicyApplyResultPayloadV1(
+                            request_id=request_id, status=status,
+                            observed_config_digest=observed, runtime_config_revision=revision,
+                            safe_error_code=(None if status in {"helper_success", "conflict"} else "reload_mismatch"),
+                        )
+                        await send_envelope(Envelope.new(
+                            MessageType.POLICY_APPLY_RESULT, host_id=self.identity.host_id,
+                            payload=result.model_dump(mode="json"),
+                        ))
                         continue
                     if message.message_type is MessageType.POLICY_STATE_CHALLENGE:
                         if not self.policy_manager_negotiated:
