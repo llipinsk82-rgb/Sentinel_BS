@@ -1,3 +1,13 @@
+# M5B-1 Task 11 IN PROGRESS — verified owner identity slice — 2026-09-16 night shift
+
+- Task 10 durable review/recovery checkpoint remains GREEN (`d32b501` + `e81c2d8`); moved forward rather than reopening closed slices.
+- Task 11 first RED proved Cloudflare Access claims were verified but stable `sub` was not propagated and a verified token without `sub` still passed. RED: `2 failed, 22 passed`.
+- Minimal GREEN: Panel auth now requires a non-empty verified JWT `sub`, stores only that stable identity in request-local `scope["sentinel_bs.panel_subject"]`, and does not propagate raw JWT/full claims. Missing subject is fixed 403. Focused auth regression: `24 passed`; `git diff --check` PASS.
+- Commit: `8991cab feat: bind verified panel subject`.
+- Main/live untouched; public MCP surface unchanged. NEXT: continue Task 11 RED for fail-closed Policy Manager settings/owner file/public Origin/CSRF, then installer bootstrap and M5A auth regression.
+
+---
+
 # M5B-1 Task 10 GREEN — durable review/recovery state — 2026-09-16 night shift
 
 - Completed Task 10 durable-state slice after deterministic risk GREEN: immutable SQLite policy review ledger, persisted apply ledger, optimistic review-base digest check, startup `applying→unknown`, and explicit unknown reconciliation.
