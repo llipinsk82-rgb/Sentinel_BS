@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Sequence
 
 import uvicorn
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .app import create_app
 from .cloudflare_access import CloudflareAccessVerifier
@@ -48,6 +50,21 @@ def build_parser() -> argparse.ArgumentParser:
     token_create.add_argument("--db", default=_default_db_path())
     token_create.add_argument("--ttl", type=int, default=600)
 
+    trust_migrate = token_subparsers.add_parser(
+        "trust-migrate",
+        help="utwórz host-scoped token migracji zaufania",
+    )
+    trust_migrate.add_argument("--db", default=_default_db_path())
+    trust_migrate.add_argument("--host-id", required=True)
+    trust_migrate.add_argument("--ttl", type=int, default=600)
+    trust_migrate.add_argument(
+        "--signing-key-file",
+        default=os.environ.get(
+            "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
+            "/etc/sentinel-bs/policy-signing.seed",
+        ),
+    )
+
     return parser
 
 
@@ -60,6 +77,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         storage = SQLiteStorage(Path(args.db))
         storage.initialize()
         token = EnrollmentService(storage).create_token(ttl_seconds=args.ttl)
+        print(token)
+        return
+
+    if args.command == "token" and args.token_command == "trust-migrate":
+        storage = SQLiteStorage(Path(args.db))
+        storage.initialize()
+        seed = Path(args.signing_key_file).read_bytes()
+        authority_private_key = Ed25519PrivateKey.from_private_bytes(seed)
+        authority_public_key = authority_private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        token = EnrollmentService(
+            storage,
+            authority_public_key=authority_public_key,
+        ).create_trust_migration_token(args.host_id, ttl_seconds=args.ttl)
         print(token)
         return
 

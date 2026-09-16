@@ -1,6 +1,9 @@
+import hashlib
 import sqlite3
 
+from sentinel_bs_hub.enrollment import EnrollmentService
 from sentinel_bs_hub.main import main
+from sentinel_bs_hub.storage import SQLiteStorage
 
 
 def test_token_create_prints_token_once_and_db_keeps_only_hash(tmp_path, capsys) -> None:
@@ -78,3 +81,41 @@ def test_cloudflare_env_is_wired_into_app(monkeypatch, tmp_path) -> None:
     assert settings.audience == "fixture-aud"
     assert str(settings.trusted_internal_networks[-1]) == "192.168.1.254/32"
     assert str(settings.trusted_proxy_networks[0]) == "192.168.1.100/32"
+
+
+def test_trust_migration_token_cli_mints_host_scoped_token(tmp_path, capsys) -> None:
+    db = tmp_path / "hub.db"
+    storage = SQLiteStorage(db)
+    storage.initialize()
+    enrollment = EnrollmentService(storage)
+    enrollment_token = enrollment.create_token(ttl_seconds=600)
+    enrolled = enrollment.enroll(enrollment_token, "os1", "0.11.18")
+    signing_key = tmp_path / "policy-signing.seed"
+    signing_key.write_bytes(bytes(range(32)))
+
+    main(
+        [
+            "token",
+            "trust-migrate",
+            "--db",
+            str(db),
+            "--host-id",
+            enrolled.host_id,
+            "--signing-key-file",
+            str(signing_key),
+            "--ttl",
+            "600",
+        ]
+    )
+
+    migration_token = capsys.readouterr().out.strip()
+    assert migration_token
+    assert " " not in migration_token
+    with sqlite3.connect(db) as connection:
+        rows = connection.execute(
+            "SELECT token_hash, host_id, expires_at, consumed_at FROM trust_migration_tokens"
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == hashlib.sha256(migration_token.encode("utf-8")).hexdigest()
+    assert rows[0][1] == enrolled.host_id
+    assert rows[0][3] is None

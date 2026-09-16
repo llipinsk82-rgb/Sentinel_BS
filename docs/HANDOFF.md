@@ -812,3 +812,15 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Fresh full source gate on that code state: Python 3.12.14 `393 passed` + `pip check` PASS + `compileall` PASS; Python 3.13.5 `393 passed` + `pip check` PASS + `compileall` PASS; only the two known upstream Starlette/httpx + anyio deprecation warnings remain. Worktree clean after the gate.
 - Live public MCP regression revalidated through the existing OAuth-enabled Codex client on VM101: `sentinel-bs https://mcp.blackserv.eu/mcp enabled OAuth`; read-only discovery returned exactly 10 tools: `audit_recent`, `host_capabilities`, `host_edit`, `host_exec`, `host_git`, `host_read`, `host_script_run`, `host_service`, `hosts_list`, `job_get`. An unrelated configured Cloudflare MCP connector reported `AuthRequired` during Codex startup; Sentinel_BS discovery itself completed successfully.
 - NEXT: commit this HANDOFF checkpoint, push exact `feature/m5b-policy-manager` HEAD, update Draft PR #1 to that exact head/body, request a fresh independent whole-branch `@codex review`, and keep Release Gate CLOSED until `BLOCKER=0`, `IMPORTANT=0`, `RELEASE_READY=yes`.
+
+### M5B-1 existing-agent trust migration operator flow
+
+- Existing enrolled hosts MUST NOT use installer `--policy-trust-bootstrap`; that path remains new-host-only.
+- Root/operator on Hub mints a short-lived host-scoped single-use token with:
+  `sentinel-bs-hub token trust-migrate --host-id <HOST_ID> --ttl 600`
+  (`--db` and `--signing-key-file` may override their normal Hub defaults when operating an offline/staged root).
+- Deliver the returned token only through the root administration channel; never place it in Agent identity/config, logs, Git or shell history where avoidable.
+- Root on the target existing Agent consumes it with:
+  `sentinel-bs-agent trust-migrate --hub-http-url <VERIFIED_HTTPS_HUB_URL> --host-id <HOST_ID> --token-stdin`
+- The Hub command derives the authority public key from the existing Policy Manager signing seed and delegates TTL/host validation to `EnrollmentService.create_trust_migration_token`; the Agent command generates/binds root trust and the token is single-use.
+- After migration, verify fresh root-signed attestation before enabling any Policy Manager mutation for that host.
