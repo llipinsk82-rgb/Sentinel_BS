@@ -113,6 +113,31 @@ def _copy_atomic(source: Path, destination: Path, mode: int) -> None:
     _write_atomic(destination, source.read_text(encoding="utf-8"), mode)
 
 
+def _validate_agent_config(release_dir: Path, config_path: Path, *, existing: bool) -> None:
+    python = release_dir / "venv/bin/python"
+    if not python.is_file():
+        raise InstallError("installed release Python missing for agent config validation")
+    validator = (
+        "import sys,yaml; "
+        "from sentinel_bs_shared.policy_control import AgentConfigV1; "
+        "data=yaml.safe_load(open(sys.argv[1], encoding='utf-8')); "
+        "AgentConfigV1.model_validate({} if data is None else data)"
+    )
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        subprocess.run(
+            [str(python), "-c", validator, str(config_path)],
+            check=True,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        message = "invalid existing agent config" if existing else "invalid agent config"
+        raise InstallError(message) from exc
+
+
 def _default_venv_builder(release_dir: Path) -> None:
     runtime_python = release_dir / "runtime/bin/python3.12"
     if not runtime_python.is_file():
@@ -311,11 +336,13 @@ def _prepare_persistent_layout(
         if config_path.exists():
             if not config_path.is_file():
                 raise InstallError("existing agent config path is not a file")
+            _validate_agent_config(release_dir, config_path, existing=True)
             if config_source is not None:
                 raise InstallError("agent upgrade rejects replacement config")
         else:
             if config_source is None or not config_source.is_file():
                 raise InstallError("first agent install requires config_source")
+            _validate_agent_config(release_dir, config_source, existing=False)
 
         if not hub_ws_url or not hub_ws_url.startswith(("ws://", "wss://")):
             raise InstallError("agent install requires ws/wss hub_ws_url")

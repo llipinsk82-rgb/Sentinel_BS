@@ -103,3 +103,42 @@ def test_duplicate_authenticated_session_is_rejected_without_evicting_first(tmp_
             )
             pong = Envelope.model_validate_json(first.receive_text())
             assert pong.message_type is MessageType.PONG
+
+
+
+def test_policy_recovery_is_scheduled_after_eligible_reconnect(tmp_path) -> None:
+    app, _, host_a, _ = _app_and_two_hosts(tmp_path)
+    calls: list[str] = []
+
+    class RecoveryService:
+        async def reconcile_unknown_for_host(self, host_id: str) -> list[tuple[str, str]]:
+            calls.append(host_id)
+            return []
+
+    app.state.policy_service = RecoveryService()
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+    hello = Envelope.new(
+        MessageType.HELLO,
+        host_id=host_a.host_id,
+        payload=HelloPayload(
+            hostname="os1-live.blackserv.eu",
+            agent_version="0.2.0",
+            capabilities=["ping", "heartbeat"],
+            capabilities_hash="caps-policy",
+            config_revision=3,
+            control_features=["policy_manager_v1"],
+        ).model_dump(),
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(hello.model_dump_json())
+            reply = Envelope.model_validate_json(ws.receive_text())
+            assert reply.message_type is MessageType.PONG
+            assert reply.payload["control_features"] == ["policy_manager_v1"]
+            ws.send_text(
+                Envelope.new(MessageType.PING, host_id=host_a.host_id).model_dump_json()
+            )
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+
+    assert calls == [host_a.host_id]

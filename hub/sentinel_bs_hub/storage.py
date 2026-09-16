@@ -128,6 +128,9 @@ class SQLiteStorage:
                     expected_config_digest TEXT NOT NULL, desired_config_digest TEXT NOT NULL,
                     actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
                 );
+                CREATE UNIQUE INDEX IF NOT EXISTS policy_applies_one_active_host
+                ON policy_applies(host_id)
+                WHERE status IN ('applying', 'unknown');
                 """
             )
             review_columns = {
@@ -255,9 +258,17 @@ class SQLiteStorage:
     def create_policy_apply(self, *, apply_id: str, review_id: str, host_id: str, expected_config_digest: str,
                             desired_config_digest: str, actor_subject: str, status: str, created_at: datetime) -> PolicyApplyRecord:
         record=PolicyApplyRecord(apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at)
-        with self._connect() as connection:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute("INSERT INTO policy_applies VALUES (?,?,?,?,?,?,?,?)",
                 (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat()))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
         return record
 
     def get_policy_apply(self, apply_id: str) -> PolicyApplyRecord | None:
@@ -266,6 +277,21 @@ class SQLiteStorage:
         if row is None: return None
         return PolicyApplyRecord(row['apply_id'],row['review_id'],row['host_id'],row['expected_config_digest'],
             row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']))
+
+    def list_unknown_policy_applies(self, host_id: str) -> list[PolicyApplyRecord]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM policy_applies WHERE host_id=? AND status='unknown' ORDER BY created_at, apply_id",
+                (host_id,),
+            ).fetchall()
+        return [
+            PolicyApplyRecord(
+                row['apply_id'], row['review_id'], row['host_id'],
+                row['expected_config_digest'], row['desired_config_digest'],
+                row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at'])
+            )
+            for row in rows
+        ]
 
     def set_policy_apply_status(
         self,

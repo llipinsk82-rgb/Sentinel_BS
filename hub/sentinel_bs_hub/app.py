@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import contextlib
@@ -158,6 +159,13 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+    policy_recovery_tasks: set[asyncio.Task[object]] = set()
+
+    def _consume_policy_recovery(task: asyncio.Task[object]) -> None:
+        policy_recovery_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
+
     policy_service = (
         PolicyControlService(storage, sessions, authority_private_key)
         if authority_private_key is not None
@@ -358,6 +366,14 @@ def create_app(
                             payload=pong_payload,
                         ).model_dump_json()
                     )
+                    if negotiated_features and app.state.policy_service is not None:
+                        recovery = asyncio.create_task(
+                            app.state.policy_service.reconcile_unknown_for_host(
+                                connected_host_id
+                            )
+                        )
+                        policy_recovery_tasks.add(recovery)
+                        recovery.add_done_callback(_consume_policy_recovery)
                     continue
 
                 if message.host_id != connected_host_id:

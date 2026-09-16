@@ -122,3 +122,48 @@ def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_p
     assert storage.reconcile_unknown_policy_apply("apply-2", "a" * 64) == "not_applied"
     add("apply-3", "unknown")
     assert storage.reconcile_unknown_policy_apply("apply-3", "c" * 64) == "conflict"
+
+
+def test_policy_apply_allows_only_one_active_mutation_per_host(tmp_path) -> None:
+    import sqlite3
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 1, 0, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-a",
+        review_id="review-a",
+        host_id="host-1",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )
+
+    try:
+        storage.create_policy_apply(
+            apply_id="apply-b",
+            review_id="review-b",
+            host_id="host-1",
+            expected_config_digest="a" * 64,
+            desired_config_digest="c" * 64,
+            actor_subject="owner-sub",
+            status="applying",
+            created_at=now,
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("second active policy mutation for one host must be rejected")
+
+    storage.create_policy_apply(
+        apply_id="apply-c",
+        review_id="review-c",
+        host_id="host-2",
+        expected_config_digest="a" * 64,
+        desired_config_digest="d" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )

@@ -356,7 +356,7 @@ class AgentRuntime:
                         if status == "helper_success":
                             loaded = self.config_manager.load()
                             if loaded.config_digest != observed:
-                                status = "failed"
+                                status = "unknown"
                             else:
                                 await self._publish_loaded_config(loaded, client=client, runner=runner)
                                 snapshot = loaded

@@ -432,3 +432,84 @@ async def test_runtime_rejects_malformed_nonempty_pong(tmp_path) -> None:
         runtime = AgentRuntime(identity=identity, hostname="os1", hub_ws_url=f"ws://127.0.0.1:{port}", config_manager=ConfigManager(config_path), max_backoff=0.01, jitter_fn=lambda: 0.0, backoff_sleep_fn=lambda delay: asyncio.sleep(0))
         with pytest.raises(Exception):
             await asyncio.wait_for(runtime._run_session(stop), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path) -> None:
+    import base64
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+    from sentinel_bs_shared.protocol import (
+        HelloAckPayloadV1,
+        PolicyApplyPayloadV1,
+        PolicyApplyResultPayloadV1,
+    )
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    identity = AgentIdentityFile("host-policy-mismatch", "credential")
+    stop = asyncio.Event()
+    request_id = "00000000-0000-0000-0000-000000000123"
+
+    class FakePrivilegedClient:
+        async def apply_policy(self, authorization):
+            return {
+                "status": "helper_success",
+                "request_id": request_id,
+                "observed_config_digest": "f" * 64,
+            }
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    authorization = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+    results: list[PolicyApplyResultPayloadV1] = []
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        ack = HelloAckPayloadV1(control_features=["policy_manager_v1"])
+        await websocket.send(
+            Envelope.new(
+                MessageType.PONG,
+                host_id=hello.host_id,
+                payload=ack.model_dump(mode="json"),
+            ).model_dump_json()
+        )
+        await websocket.recv()  # initial capabilities update
+        await websocket.send(
+            Envelope.new(
+                MessageType.POLICY_APPLY,
+                host_id=hello.host_id,
+                payload=PolicyApplyPayloadV1(authorization=authorization).model_dump(mode="json"),
+            ).model_dump_json()
+        )
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.message_type is MessageType.POLICY_APPLY_RESULT:
+                results.append(PolicyApplyResultPayloadV1.model_validate(message.payload))
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=ConfigManager(config_path),
+            privileged_client=FakePrivilegedClient(),
+            config_poll_interval=0.01,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert len(results) == 1
+    assert results[0].status == "unknown"
+    assert results[0].observed_config_digest == "f" * 64
+    assert results[0].runtime_config_revision is None
+    assert results[0].safe_error_code == "reload_mismatch"

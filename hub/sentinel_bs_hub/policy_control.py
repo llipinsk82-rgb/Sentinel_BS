@@ -318,6 +318,24 @@ class PolicyControlService:
             attested_at=attested.issued_at,
         )
 
+    async def reconcile_unknown_for_host(
+        self, host_id: str, *, now: int | None = None
+    ) -> list[tuple[str, str]]:
+        pending = self.storage.list_unknown_policy_applies(host_id)
+        if not pending:
+            return []
+        state = await self.attest(host_id, now=now)
+        reconciled: list[tuple[str, str]] = []
+        for record in pending:
+            try:
+                status = self.storage.reconcile_unknown_policy_apply(
+                    record.apply_id, state.config_digest
+                )
+            except ValueError:
+                continue
+            reconciled.append((record.apply_id, status))
+        return reconciled
+
     async def review(
         self,
         host_id: str,

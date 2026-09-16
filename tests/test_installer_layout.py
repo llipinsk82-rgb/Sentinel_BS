@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,9 @@ def _release(tmp_path: Path, release_id: str) -> Path:
 def _fake_venv_builder(release_dir: Path) -> None:
     bindir = release_dir / "venv/bin"
     bindir.mkdir(parents=True)
+    python = bindir / "python"
+    python.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    python.chmod(0o755)
     for name in ("sentinel-bs-hub", "sentinel-bs-agent", "sentinel-bs-privileged"):
         path = bindir / name
         path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -217,7 +221,7 @@ def test_agent_install_can_defer_enrollment_without_identity(tmp_path) -> None:
     source = _release(tmp_path, "8" * 40)
     root = tmp_path / "root"
     config = tmp_path / "agent.yaml"
-    config.write_text("label: os1\ncapabilities: [exec]\npolicy: {}\n", encoding="utf-8")
+    config.write_text("agent:\n  label: os1\nfeatures:\n  exec: true\n  heartbeat: true\n", encoding="utf-8")
 
     installed = install_release(
         source,
@@ -608,3 +612,69 @@ def test_hub_policy_manager_defaults_off_without_security_material(tmp_path) -> 
     assert not (etc / "panel-owner-subjects.json").exists()
     assert not (etc / "panel-csrf.secret").exists()
     assert not (etc / "policy-signing.seed").exists()
+
+
+
+def test_agent_first_install_rejects_config_outside_managed_schema(tmp_path) -> None:
+    source = _release(tmp_path, "8" * 40)
+    root = tmp_path / "root-invalid-first"
+    config = tmp_path / "invalid-first.yaml"
+    config.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n  mystery_feature: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="invalid agent config"):
+        install_release(
+            source,
+            target_root=root,
+            role="agent",
+            config_source=config,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert not (root / "opt/sentinel-bs/current").exists()
+
+
+def test_agent_upgrade_rejects_invalid_existing_config_before_switch(tmp_path) -> None:
+    root = tmp_path / "root-invalid-upgrade"
+    first = _release(tmp_path, "9" * 40)
+    second = _release(tmp_path, "a" * 40)
+    config = tmp_path / "valid-first.yaml"
+    config.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    installed = root / "etc/sentinel-bs/config.yaml"
+    installed.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n  mystery_feature: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="invalid existing agent config"):
+        install_release(
+            second,
+            target_root=root,
+            role="agent",
+            config_source=None,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "9" * 40
