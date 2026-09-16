@@ -36,6 +36,9 @@ DEFAULT_TRUST_DIR = Path("/etc/sentinel-bs")
 _LOCK_NAME = ".policy-control.lock"
 _POLICY_CLOCK_SKEW_SECONDS = 30
 _POLICY_CHALLENGE_TTL_SECONDS = 30
+_POLICY_AUTHORIZATION_MAX_TTL_SECONDS = 60
+_REPLAY_LEDGER_MAX_ENTRIES = 10_000
+_REPLAY_LEDGER_VERSION = 1
 
 
 class PolicyTrustError(RuntimeError):
@@ -500,15 +503,27 @@ def attest_policy_state(
 _REPLAY_LEDGER_NAME = ".policy-apply-replay.json"
 
 
-def _read_replay_ledger(dir_fd: int, *, expected_uid: int, expected_gid: int) -> set[str]:
+def _read_replay_ledger(
+    dir_fd: int,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    now: int,
+) -> dict[str, int]:
     try:
-        raw = _read_exact_file(dir_fd, _REPLAY_LEDGER_NAME, expected_uid=expected_uid,
-                               expected_gid=expected_gid, mode=0o600, max_size=1024 * 1024)
+        raw = _read_exact_file(
+            dir_fd,
+            _REPLAY_LEDGER_NAME,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o600,
+            max_size=1024 * 1024,
+        )
     except PolicyTrustError as exc:
         try:
             os.stat(_REPLAY_LEDGER_NAME, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return set()
+            return {}
         raise exc
     if len(raw) > 1024 * 1024:
         raise PolicyTrustError("policy replay ledger too large")
@@ -516,11 +531,47 @@ def _read_replay_ledger(dir_fd: int, *, expected_uid: int, expected_gid: int) ->
         value = json.loads(raw.decode("ascii"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PolicyTrustError("policy replay ledger invalid") from exc
-    if not isinstance(value, list) or len(value) > 10000 or any(not isinstance(x, str) for x in value):
+
+    if isinstance(value, list):
+        if (
+            len(value) > _REPLAY_LEDGER_MAX_ENTRIES
+            or any(not isinstance(item, str) for item in value)
+            or len(set(value)) != len(value)
+        ):
+            raise PolicyTrustError("policy replay ledger invalid")
+        try:
+            info = os.stat(_REPLAY_LEDGER_NAME, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise PolicyTrustError("policy replay ledger invalid") from exc
+        replay_until = (
+            int(info.st_mtime)
+            + _POLICY_AUTHORIZATION_MAX_TTL_SECONDS
+            + _POLICY_CLOCK_SKEW_SECONDS
+        )
+        if replay_until <= now:
+            return {}
+        return {request_id: replay_until for request_id in value}
+
+    if not isinstance(value, dict) or set(value) != {"version", "entries"}:
         raise PolicyTrustError("policy replay ledger invalid")
-    if len(set(value)) != len(value):
+    if value.get("version") != _REPLAY_LEDGER_VERSION:
         raise PolicyTrustError("policy replay ledger invalid")
-    return set(value)
+    entries = value.get("entries")
+    if not isinstance(entries, dict) or len(entries) > _REPLAY_LEDGER_MAX_ENTRIES:
+        raise PolicyTrustError("policy replay ledger invalid")
+
+    ledger: dict[str, int] = {}
+    for request_id, replay_until in entries.items():
+        if (
+            not isinstance(request_id, str)
+            or isinstance(replay_until, bool)
+            or not isinstance(replay_until, int)
+            or replay_until <= 0
+        ):
+            raise PolicyTrustError("policy replay ledger invalid")
+        if replay_until > now:
+            ledger[request_id] = replay_until
+    return ledger
 
 
 def _atomic_write_at(dir_fd: int, name: str, content: bytes, *, uid: int, gid: int, mode: int) -> None:
@@ -598,7 +649,12 @@ def apply_signed_policy(
 
         dir_fd = _trusted_dir_fd(config.parent, expected_uid=expected_uid)
         try:
-            ledger = _read_replay_ledger(dir_fd, expected_uid=expected_uid, expected_gid=expected_gid)
+            ledger = _read_replay_ledger(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                now=current_time,
+            )
             if authorization.request_id in ledger:
                 raise PolicyTrustError("policy authorization replay")
 
@@ -633,10 +689,32 @@ def apply_signed_policy(
                 sort_keys=True,
                 allow_unicode=True,
             ).encode("utf-8")
-            _atomic_write_at(dir_fd, config.name, rendered, uid=expected_uid, gid=info.st_gid, mode=mode)
 
-            ledger.add(authorization.request_id)
-            ledger_raw = json.dumps(sorted(ledger), separators=(",", ":")).encode("ascii") + b"\n"
+            next_ledger = dict(ledger)
+            next_ledger[authorization.request_id] = (
+                authorization.expires_at + _POLICY_CLOCK_SKEW_SECONDS
+            )
+            if len(next_ledger) > _REPLAY_LEDGER_MAX_ENTRIES:
+                raise PolicyTrustError("policy replay ledger capacity exceeded")
+            ledger_raw = json.dumps(
+                {
+                    "version": _REPLAY_LEDGER_VERSION,
+                    "entries": dict(sorted(next_ledger.items())),
+                },
+                separators=(",", ":"),
+            ).encode("ascii") + b"\n"
+            if len(ledger_raw) > 1024 * 1024:
+                raise PolicyTrustError("policy replay ledger too large")
+
+            _atomic_write_at(
+                dir_fd,
+                config.name,
+                rendered,
+                uid=expected_uid,
+                gid=info.st_gid,
+                mode=mode,
+            )
+
             try:
                 _atomic_write_at(
                     dir_fd,

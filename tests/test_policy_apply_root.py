@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -210,3 +211,35 @@ def test_apply_rejects_authorization_beyond_30_second_future_skew(tmp_path) -> N
 
     with pytest.raises(PolicyTrustError, match="expired"):
         call(env, root, config, now=NOW)
+
+
+def test_replay_ledger_prunes_stale_entries_before_hard_limit(tmp_path) -> None:
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(key, current, policy, desired)
+
+    ledger_path = root / ".policy-apply-replay.json"
+    ledger_path.write_text(
+        json.dumps([str(uuid4()) for _ in range(10_000)]) + "\n",
+        encoding="ascii",
+    )
+    ledger_path.chmod(0o600)
+    os.utime(ledger_path, (NOW - 600, NOW - 600))
+
+    assert call(env, root, config, now=NOW)[0] == "helper_success"
+
+    updated = AgentConfigV1.model_validate(yaml.safe_load(config.read_text(encoding="utf-8")))
+    next_policy = PolicyDocumentV1.model_validate(
+        {
+            **updated.model_dump(exclude={"agent"}),
+            "allowed_commands": ["date", "hostname", "uptime"],
+        }
+    )
+    next_desired = AgentConfigV1.model_validate(
+        {
+            **next_policy.model_dump(mode="json"),
+            "agent": updated.agent.model_dump(mode="json"),
+        }
+    )
+    next_env, _ = auth(key, updated, next_policy, next_desired)
+
+    assert call(next_env, root, config, now=NOW)[0] == "helper_success"
