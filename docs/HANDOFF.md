@@ -1,3 +1,13 @@
+# M5B-1 Task 12 GREEN — owner Policy Manager UX — 2026-09-16
+
+- Commit `824be6f feat: add owner policy manager ux`.
+- Added route-backed Policy Manager UX for Commands, Paths, Services, Capabilities and Limits with local structured draft editing, add/remove controls, server-authoritative Review/apply flow, semantic diff, risk framing, app-owned high-risk confirmation, read-only fallback for legacy/non-owner hosts, conflict/unknown handling, root-attested Policy version display, unsaved-changes guard, responsive compact Jinja/HTMX UI and hostile-value escaping.
+- Security boundary preserved: mutation routes only exist when Policy Manager mode is enabled; owner subject + exact Origin + CSRF required server-side; no native browser confirm/prompt/alert; no CDN/`|safe`; Agent helper result never becomes authoritative Applied without root attestation.
+- Focused panel regression: `37 passed`; full Python 3.12 suite immediately before checkpoint: `371 passed, 2 known upstream warnings`; `git diff --check` PASS.
+- Main/live untouched. NEXT: Task 13 RED end-to-end compatibility + compromised-Agent negative test + exact 10-tool MCP boundary; then full 3.12/3.13 gates and Task 14 release/security review.
+
+---
+
 # M5B-1 Task 11 GREEN — installer bootstrap/preservation — 2026-09-16 night shift
 
 - Continued from `b32b3e4`; branch `feature/m5b-policy-manager`, no reset/clean, main/live untouched.
