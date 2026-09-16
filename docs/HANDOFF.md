@@ -1,3 +1,17 @@
+# CHAT HANDOFF / OWNER STOP — 2026-09-16 19:15 Europe/London
+
+- Owner explicitly ordered STOP: no further coding, release work, deploys, loops or schedules in this chat. Handoff only.
+- `Sentinel_BS CTO Loop` automation `6aa5aa05b6108191bfda3f8cc6e9d65f` is DISABLED; 07:00 report is already disabled; final automation check showed all historical loops/schedules disabled.
+- Asana project `Sentinel_BS — CTO Control Loop` (`1218541828246152`) is now ON HOLD for chat handoff only. Status update GID `1218560543095217`. Canonical CURRENT remains `FINAL: Full source gates + Codex re-review` task `1218542197852509`.
+- Local branch `feature/m5b-policy-manager`; committed code HEAD before handoff-only doc edit: `b80849cb437f6d12cd26e2ac3783dc11696791a7`; `origin/main=8165195f4e6fe072238a8fb27ff5a328ad2a2650`; remote feature/PR #1 still at `96e91eada59f7d286216404b8594b0af247f4b7b` and is stale until the next chat finishes FINAL and pushes.
+- IMPORTANT dirty checkpoint preserved: `tests/test_installer_layout.py` has the first of two runtime-invalid installer fixtures changed from symlink-loop to deterministic embedded-NUL path; the second fixture still uses symlink-loop. Safe-editor backup `tests/test_installer_layout.py.bak.20260916-172206-608318` exists. DO NOT reset/clean.
+- FINAL gate attempt: Python 3.12 `393 passed`; Python 3.13 `391 passed / 2 failed`; the two failures are the new symlink-loop portability fixtures. Manual probe verified embedded-NUL path gives `AgentConfigV1 PASS / ConfigManager FAIL` on both 3.12 and 3.13.
+- Exact NEXT for new chat: inspect status/diff → convert second fixture to embedded-NUL → focused both envs → remove only verified `.bak` → diff-check → commit portability fix → full 3.12/3.13 + pip check + compileall + exact 10 MCP tools → push exact branch HEAD → fresh `@codex review` on Draft PR #1 → only after `BLOCKER=0 / IMPORTANT=0 / RELEASE_READY=yes` move to Asana Release Gate.
+- Full start/handoff file prepared for owner to give the next chat: `SENTINEL_BS_START_DLA_NOWEGO_CHATU_2026-09-16.md`. It contains SentinelX, hosts/IPs, Asana IDs, Git/Codex/Cloudflare contracts, security file paths, architecture, release gates and operating rules. It intentionally contains NO plaintext passwords/tokens/private keys; secrets remain in connected credential stores/root-owned files and must never be copied into chat.
+- Continuity context: `sentinelx_context_sxc_DH6PYTRD` (`sxc_DH6PYTRD`), last observed revision 44 before final handoff save.
+
+---
+
 # M5B-1 Task 14 R2 — installer runtime ConfigManager validation GREEN — 2026-09-16
 
 - Codex R2 finding `Installer validates runtime ConfigManager semantics` addressed.
