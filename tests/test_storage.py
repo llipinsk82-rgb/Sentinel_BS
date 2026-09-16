@@ -213,3 +213,49 @@ def test_active_policy_apply_lookup_includes_unknown_and_owner_ack_incidents(tmp
         created_at=now,
     )
     assert storage.get_active_policy_apply_for_host("host-terminal") is None
+
+
+def test_unknown_reconciliation_preserves_append_only_transition_evidence(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 3, 0, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-history",
+        review_id="review-history",
+        host_id="host-history",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )
+
+    assert storage.recover_inflight_policy_applies(now=now) == 1
+    assert (
+        storage.reconcile_unknown_policy_apply(
+            "apply-history",
+            "b" * 64,
+            reconciled_at=now,
+        )
+        == "applied_after_unknown_awaiting_owner_ack"
+    )
+
+    events = storage.list_policy_apply_transitions("apply-history")
+    assert [(event.from_status, event.to_status) for event in events] == [
+        ("applying", "unknown"),
+        ("unknown", "applied_after_unknown_awaiting_owner_ack"),
+    ]
+    assert events[0].observed_config_digest is None
+    assert events[1].observed_config_digest == "b" * 64
+    assert events[0].created_at == now
+    assert events[1].created_at == now
+
+    with storage.connect() as connection:
+        try:
+            connection.execute(
+                "UPDATE policy_apply_transitions SET to_status='applied' WHERE apply_id='apply-history'"
+            )
+        except Exception:
+            pass
+        else:
+            raise AssertionError("policy apply transition evidence must be immutable")

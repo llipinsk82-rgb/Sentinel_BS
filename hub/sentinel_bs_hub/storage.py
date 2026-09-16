@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .models import HostRecord, HostStatus
@@ -35,6 +35,15 @@ class PolicyApplyRecord:
     desired_config_digest: str
     actor_subject: str
     status: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyApplyTransitionRecord:
+    apply_id: str
+    from_status: str
+    to_status: str
+    observed_config_digest: str | None
     created_at: datetime
 
 
@@ -131,6 +140,20 @@ class SQLiteStorage:
                 CREATE UNIQUE INDEX IF NOT EXISTS policy_applies_one_active_host
                 ON policy_applies(host_id)
                 WHERE status IN ('applying', 'unknown');
+                CREATE TABLE IF NOT EXISTS policy_apply_transitions (
+                    transition_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    apply_id TEXT NOT NULL,
+                    from_status TEXT NOT NULL,
+                    to_status TEXT NOT NULL,
+                    observed_config_digest TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS policy_apply_transitions_no_update
+                BEFORE UPDATE ON policy_apply_transitions
+                BEGIN SELECT RAISE(ABORT, 'immutable policy apply transition'); END;
+                CREATE TRIGGER IF NOT EXISTS policy_apply_transitions_no_delete
+                BEFORE DELETE ON policy_apply_transitions
+                BEGIN SELECT RAISE(ABORT, 'immutable policy apply transition'); END;
                 """
             )
             review_columns = {
@@ -345,12 +368,66 @@ class SQLiteStorage:
                 )
             return cursor.rowcount == 1
 
-    def recover_inflight_policy_applies(self) -> int:
+    def list_policy_apply_transitions(self, apply_id: str) -> list[PolicyApplyTransitionRecord]:
         with self._connect() as connection:
-            cursor=connection.execute("UPDATE policy_applies SET status='unknown' WHERE status='applying'")
-            return cursor.rowcount
+            rows = connection.execute(
+                """
+                SELECT apply_id, from_status, to_status, observed_config_digest, created_at
+                FROM policy_apply_transitions
+                WHERE apply_id=?
+                ORDER BY transition_id
+                """,
+                (apply_id,),
+            ).fetchall()
+        return [
+            PolicyApplyTransitionRecord(
+                apply_id=row["apply_id"],
+                from_status=row["from_status"],
+                to_status=row["to_status"],
+                observed_config_digest=row["observed_config_digest"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
 
-    def reconcile_unknown_policy_apply(self, apply_id: str, observed_digest: str) -> str:
+    def recover_inflight_policy_applies(self, *, now: datetime | None = None) -> int:
+        transitioned_at = now or datetime.now(UTC)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT apply_id FROM policy_applies WHERE status='applying' ORDER BY apply_id"
+            ).fetchall()
+            if not rows:
+                connection.commit()
+                return 0
+            connection.execute(
+                "UPDATE policy_applies SET status='unknown' WHERE status='applying'"
+            )
+            connection.executemany(
+                """
+                INSERT INTO policy_apply_transitions
+                    (apply_id, from_status, to_status, observed_config_digest, created_at)
+                VALUES (?, 'applying', 'unknown', NULL, ?)
+                """,
+                [(row["apply_id"], transitioned_at.isoformat()) for row in rows],
+            )
+            connection.commit()
+            return len(rows)
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def reconcile_unknown_policy_apply(
+        self,
+        apply_id: str,
+        observed_digest: str,
+        *,
+        reconciled_at: datetime | None = None,
+    ) -> str:
+        transitioned_at = reconciled_at or datetime.now(UTC)
         connection=self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -360,7 +437,18 @@ class SQLiteStorage:
             elif observed_digest == row['expected_config_digest']: status='not_applied'
             else: status='conflict'
             connection.execute("UPDATE policy_applies SET status=? WHERE apply_id=?",(status,apply_id))
+            connection.execute(
+                """
+                INSERT INTO policy_apply_transitions
+                    (apply_id, from_status, to_status, observed_config_digest, created_at)
+                VALUES (?, 'unknown', ?, ?, ?)
+                """,
+                (apply_id, status, observed_digest, transitioned_at.isoformat()),
+            )
             connection.commit(); return status
+        except Exception:
+            connection.rollback()
+            raise
         finally:
             connection.close()
 

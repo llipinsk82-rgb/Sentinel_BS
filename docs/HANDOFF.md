@@ -1,3 +1,13 @@
+# M5B-1 Task 14 R2 — durable unknown transition history GREEN — 2026-09-16
+
+- Codex R2 finding `Preserve unknown transition durable history` addressed in storage with append-only `policy_apply_transitions` evidence.
+- Startup recovery now records durable `applying -> unknown` transition evidence with timestamp; later reconciliation records `unknown -> terminal/awaiting-owner-ACK` plus observed config digest and timestamp.
+- Transition rows are immutable via SQLite UPDATE/DELETE guards; existing `policy_applies` current-state row remains the operational projection while transition history preserves the incident trail.
+- Fresh focused regression: `tests/test_storage.py tests/test_policy_control_service.py tests/test_authenticated_agent_ws.py` => `16 passed, 2 known upstream warnings`; `git diff --check` PASS.
+- Main/live untouched. NEXT is always selected by re-reading Asana `Sentinel_BS — CTO Control Loop` per the permanent CTO Loop Commandment.
+
+---
+
 # M5B-1 Task 13 GREEN — end-to-end policy control — 2026-09-16
 
 - Commit `8023f30 test: verify policy manager end to end`.
