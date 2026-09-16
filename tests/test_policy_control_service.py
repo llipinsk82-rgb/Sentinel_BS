@@ -281,3 +281,14 @@ def test_risk_high_when_privileged_service_unit_changes() -> None:
     )
 
     assert classify_policy_risk(base, desired) == "high_risk"
+
+
+def test_risk_high_for_any_read_to_write_expansion_and_boot_root() -> None:
+    base = p(file_ops={"paths": [{"path": "/tmp/data", "access": "r"}]})
+    upgraded = p(file_ops={"paths": [{"path": "/tmp/data", "access": "rw"}]})
+    assert classify_policy_risk(base, upgraded) == "high_risk"
+
+    assert classify_policy_risk(
+        p(),
+        p(file_ops={"paths": [{"path": "/boot", "access": "rw"}]}),
+    ) == "high_risk"

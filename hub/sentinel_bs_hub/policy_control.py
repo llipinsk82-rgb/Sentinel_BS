@@ -36,7 +36,7 @@ from .storage import SQLiteStorage
 
 
 
-_HIGH_RISK_RW_ROOTS = frozenset({"/", "/etc", "/usr", "/var", "/root", "/home"})
+_HIGH_RISK_RW_ROOTS = frozenset({"/", "/boot", "/etc", "/usr", "/var", "/root", "/home"})
 
 def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> str:
     """Return the highest deterministic risk introduced by desired vs base."""
@@ -59,7 +59,7 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
         if prior is None:
             expand(rule.access == "rw" and rule.path in _HIGH_RISK_RW_ROOTS)
         elif prior.access == "r" and rule.access == "rw":
-            expand(rule.path in _HIGH_RISK_RW_ROOTS)
+            expand(True)
 
     for name, rule in desired.services.items():
         prior=base.services.get(name)
