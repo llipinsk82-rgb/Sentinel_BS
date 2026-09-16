@@ -78,3 +78,47 @@ def test_storage_updates_runtime_and_status(tmp_path) -> None:
     assert loaded.capabilities_hash == "new-hash"
     assert loaded.config_revision == 2
     assert loaded.status is HostStatus.ONLINE
+
+
+def test_policy_review_ledger_is_immutable_and_conflicts_on_stale_base(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    first = storage.create_policy_review(
+        host_id="host-1", review_id="review-1", base_config_digest="a" * 64,
+        desired_policy_json='{"version":1}', desired_policy_digest="b" * 64,
+        desired_config_digest="c" * 64, diff_json='[{"op":"remove"}]',
+        risk="no_expansion", actor_subject="owner-sub",
+        created_at=datetime(2026, 9, 16, 1, 0, tzinfo=UTC),
+    )
+    assert first.review_id == "review-1"
+    assert storage.get_policy_review("review-1") == first
+    assert storage.review_matches_verified_base("review-1", "a" * 64)
+    assert not storage.review_matches_verified_base("review-1", "d" * 64)
+    import sqlite3
+    with storage.connect() as connection:
+        try:
+            connection.execute("UPDATE policy_reviews SET risk='high_risk' WHERE review_id='review-1'")
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("policy review ledger must be immutable")
+
+
+def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 16, 1, 0, tzinfo=UTC)
+    def add(apply_id: str, status: str) -> None:
+        storage.create_policy_apply(
+            apply_id=apply_id, review_id="review-" + apply_id, host_id="host-1",
+            expected_config_digest="a" * 64, desired_config_digest="b" * 64,
+            actor_subject="owner-sub", status=status, created_at=now,
+        )
+    add("apply-1", "applying")
+    assert storage.recover_inflight_policy_applies() == 1
+    assert storage.get_policy_apply("apply-1").status == "unknown"
+    assert storage.reconcile_unknown_policy_apply("apply-1", "b" * 64) == "applied_after_unknown_awaiting_owner_ack"
+    add("apply-2", "unknown")
+    assert storage.reconcile_unknown_policy_apply("apply-2", "a" * 64) == "not_applied"
+    add("apply-3", "unknown")
+    assert storage.reconcile_unknown_policy_apply("apply-3", "c" * 64) == "conflict"

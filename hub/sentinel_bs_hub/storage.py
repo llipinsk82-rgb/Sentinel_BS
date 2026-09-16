@@ -10,6 +10,32 @@ from .models import HostRecord, HostStatus
 
 
 @dataclass(frozen=True, slots=True)
+class PolicyReviewRecord:
+    review_id: str
+    host_id: str
+    base_config_digest: str
+    desired_policy_json: str
+    desired_policy_digest: str
+    desired_config_digest: str
+    diff_json: str
+    risk: str
+    actor_subject: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyApplyRecord:
+    apply_id: str
+    review_id: str
+    host_id: str
+    expected_config_digest: str
+    desired_config_digest: str
+    actor_subject: str
+    status: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class HostTrustBinding:
     host_id: str
     attestation_public_key: bytes
@@ -73,6 +99,25 @@ class SQLiteStorage:
             ):
                 if name not in existing_columns:
                     connection.execute(f"ALTER TABLE hosts ADD COLUMN {name} {definition}")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS policy_reviews (
+                    review_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, base_config_digest TEXT NOT NULL,
+                    desired_policy_json TEXT NOT NULL, desired_policy_digest TEXT NOT NULL,
+                    desired_config_digest TEXT NOT NULL, diff_json TEXT NOT NULL,
+                    risk TEXT NOT NULL, actor_subject TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS policy_reviews_no_update BEFORE UPDATE ON policy_reviews
+                BEGIN SELECT RAISE(ABORT, 'immutable policy review'); END;
+                CREATE TRIGGER IF NOT EXISTS policy_reviews_no_delete BEFORE DELETE ON policy_reviews
+                BEGIN SELECT RAISE(ABORT, 'immutable policy review'); END;
+                CREATE TABLE IF NOT EXISTS policy_applies (
+                    apply_id TEXT PRIMARY KEY, review_id TEXT NOT NULL, host_id TEXT NOT NULL,
+                    expected_config_digest TEXT NOT NULL, desired_config_digest TEXT NOT NULL,
+                    actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                """
+            )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS trust_migration_tokens (
@@ -84,6 +129,62 @@ class SQLiteStorage:
                 """
             )
 
+
+    def create_policy_review(self, *, host_id: str, review_id: str, base_config_digest: str,
+                             desired_policy_json: str, desired_policy_digest: str, desired_config_digest: str,
+                             diff_json: str, risk: str, actor_subject: str, created_at: datetime) -> PolicyReviewRecord:
+        record = PolicyReviewRecord(review_id, host_id, base_config_digest, desired_policy_json, desired_policy_digest,
+                                    desired_config_digest, diff_json, risk, actor_subject, created_at)
+        with self._connect() as connection:
+            connection.execute("INSERT INTO policy_reviews VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (review_id, host_id, base_config_digest, desired_policy_json, desired_policy_digest, desired_config_digest,
+                 diff_json, risk, actor_subject, created_at.isoformat()))
+        return record
+
+    def get_policy_review(self, review_id: str) -> PolicyReviewRecord | None:
+        with self._connect() as connection:
+            row=connection.execute("SELECT * FROM policy_reviews WHERE review_id=?",(review_id,)).fetchone()
+        if row is None: return None
+        return PolicyReviewRecord(row['review_id'],row['host_id'],row['base_config_digest'],row['desired_policy_json'],
+            row['desired_policy_digest'],row['desired_config_digest'],row['diff_json'],row['risk'],row['actor_subject'],datetime.fromisoformat(row['created_at']))
+
+    def review_matches_verified_base(self, review_id: str, verified_digest: str) -> bool:
+        review=self.get_policy_review(review_id)
+        return review is not None and review.base_config_digest == verified_digest
+
+    def create_policy_apply(self, *, apply_id: str, review_id: str, host_id: str, expected_config_digest: str,
+                            desired_config_digest: str, actor_subject: str, status: str, created_at: datetime) -> PolicyApplyRecord:
+        record=PolicyApplyRecord(apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at)
+        with self._connect() as connection:
+            connection.execute("INSERT INTO policy_applies VALUES (?,?,?,?,?,?,?,?)",
+                (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat()))
+        return record
+
+    def get_policy_apply(self, apply_id: str) -> PolicyApplyRecord | None:
+        with self._connect() as connection:
+            row=connection.execute("SELECT * FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
+        if row is None: return None
+        return PolicyApplyRecord(row['apply_id'],row['review_id'],row['host_id'],row['expected_config_digest'],
+            row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']))
+
+    def recover_inflight_policy_applies(self) -> int:
+        with self._connect() as connection:
+            cursor=connection.execute("UPDATE policy_applies SET status='unknown' WHERE status='applying'")
+            return cursor.rowcount
+
+    def reconcile_unknown_policy_apply(self, apply_id: str, observed_digest: str) -> str:
+        connection=self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row=connection.execute("SELECT expected_config_digest,desired_config_digest,status FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
+            if row is None or row['status'] != 'unknown': raise ValueError('policy apply is not unknown')
+            if observed_digest == row['desired_config_digest']: status='applied_after_unknown_awaiting_owner_ack'
+            elif observed_digest == row['expected_config_digest']: status='not_applied'
+            else: status='conflict'
+            connection.execute("UPDATE policy_applies SET status=? WHERE apply_id=?",(status,apply_id))
+            connection.commit(); return status
+        finally:
+            connection.close()
 
     def create_enrollment_token(self, token_hash: str, expires_at: datetime) -> None:
         with self._connect() as connection:
