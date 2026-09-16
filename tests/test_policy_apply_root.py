@@ -148,3 +148,34 @@ def test_replay_ledger_write_failure_after_config_commit_is_unknown(tmp_path, mo
     rendered = AgentConfigV1.model_validate(yaml.safe_load(config.read_text()))
     assert rendered == desired
     assert not (root / ".policy-apply-replay.json").exists()
+
+
+def test_directory_fsync_failure_after_config_rename_is_unknown(tmp_path, monkeypatch):
+    import sentinel_bs_agent.policy_trust as pt
+
+    root, config, key, current, policy, desired = setup(tmp_path)
+    env, _ = auth(key, current, policy, desired)
+    real_rename = pt.os.rename
+    real_fsync = pt.os.fsync
+    renamed = False
+
+    def tracking_rename(*args, **kwargs):
+        nonlocal renamed
+        result = real_rename(*args, **kwargs)
+        renamed = True
+        return result
+
+    def fail_directory_fsync(fd):
+        if renamed:
+            raise OSError("directory fsync failed after rename")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(pt.os, "rename", tracking_rename)
+    monkeypatch.setattr(pt.os, "fsync", fail_directory_fsync)
+
+    with pytest.raises(PolicyApplyStateUnknownError):
+        call(env, root, config)
+
+    rendered = AgentConfigV1.model_validate(yaml.safe_load(config.read_text()))
+    assert rendered == desired
+    assert not (root / ".policy-apply-replay.json").exists()

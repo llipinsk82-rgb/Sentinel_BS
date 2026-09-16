@@ -525,6 +525,7 @@ def _atomic_write_at(dir_fd: int, name: str, content: bytes, *, uid: int, gid: i
     temp_name = f".{name}.tmp-{os.getpid()}-{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = -1
+    renamed = False
     try:
         fd = os.open(temp_name, flags, 0o600, dir_fd=dir_fd)
         os.fchmod(fd, mode)
@@ -539,8 +540,13 @@ def _atomic_write_at(dir_fd: int, name: str, content: bytes, *, uid: int, gid: i
         os.fsync(fd)
         os.close(fd); fd = -1
         os.rename(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        renamed = True
         os.fsync(dir_fd)
     except OSError as exc:
+        if renamed:
+            raise PolicyApplyStateUnknownError(
+                "atomic policy write committed before durability confirmation"
+            ) from exc
         raise PolicyTrustError("atomic policy write failed") from exc
     finally:
         if fd >= 0:
