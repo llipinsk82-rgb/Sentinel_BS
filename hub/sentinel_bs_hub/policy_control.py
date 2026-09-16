@@ -10,8 +10,49 @@ from sentinel_bs_shared.policy_crypto import (
     SignatureValidationError, verify_signed_model,
 )
 from sentinel_bs_shared.protocol import PolicyApplyPayloadV1, PolicyStateChallengePayloadV1
+from sentinel_bs_shared.policy_control import PolicyDocumentV1
 from .sessions import AgentSessionRegistry, SessionUnavailable
 from .storage import SQLiteStorage
+
+
+
+_HIGH_RISK_RW_ROOTS = frozenset({"/", "/etc", "/usr", "/var", "/root", "/home"})
+
+def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> str:
+    """Return the highest deterministic risk introduced by desired vs base."""
+    risk = "no_expansion"
+    def expand(high: bool=False) -> None:
+        nonlocal risk
+        if high: risk = "high_risk"
+        elif risk == "no_expansion": risk = "expands_access"
+
+    old_cmd={x.command:x for x in base.allowed_commands}
+    for rule in desired.allowed_commands:
+        prior=old_cmd.get(rule.command)
+        if prior is None: expand(rule.privileged)
+        elif rule.privileged and not prior.privileged: expand(True)
+        elif prior.allowed_subcommands is not None and (rule.allowed_subcommands is None or not set(rule.allowed_subcommands) <= set(prior.allowed_subcommands)): expand(rule.privileged)
+
+    old_paths={x.path:x for x in base.file_ops.paths}
+    for rule in desired.file_ops.paths:
+        prior=old_paths.get(rule.path)
+        if prior is None:
+            expand(rule.access == "rw" and rule.path in _HIGH_RISK_RW_ROOTS)
+        elif prior.access == "r" and rule.access == "rw":
+            expand(rule.path in _HIGH_RISK_RW_ROOTS)
+
+    for name, rule in desired.services.items():
+        prior=base.services.get(name)
+        if prior is None: expand(rule.privileged)
+        else:
+            if rule.privileged and not prior.privileged: expand(True)
+            elif not set(rule.actions) <= set(prior.actions): expand(rule.privileged)
+
+    for field in type(desired.features).model_fields:
+        if getattr(desired.features,field) and not getattr(base.features,field): expand()
+    for field in type(desired.limits).model_fields:
+        if getattr(desired.limits,field) > getattr(base.limits,field): expand()
+    return risk
 
 @dataclass(frozen=True, slots=True)
 class PolicyApplyOutcome:
