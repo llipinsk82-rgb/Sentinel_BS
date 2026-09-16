@@ -1,3 +1,12 @@
+# M5B-1 Task 10 IN PROGRESS — deterministic risk GREEN — 2026-09-16 night shift
+
+- Task 10 RED established missing deterministic risk classifier; minimal implementation is GREEN.
+- Risk lattice: removals/restrictions remain `no_expansion`; command/service/file additions, feature enables and limit increases become `expands_access`; privileged grants/escalation and broad root RW grants become `high_risk`; mixed changes take highest risk.
+- Focused policy-control/storage/apply regression: `8 passed`; Pydantic instance-field deprecation removed; `git diff --check` PASS.
+- NEXT within Task 10: RED durable schema/review ledger, optimistic review-base conflict, startup `applying→unknown`, and explicit unknown reconciliation (`desired→applied-after-unknown-awaiting-owner-ack`, expected→not-applied, other→conflict). Never auto-replay.
+
+---
+
 # M5B-1 Task 9 GREEN — 2026-09-16 night shift
 
 - Task 9 implements generation-bound apply transport without adding MCP tools: Hub registers result waiter before send; Agent relays exact signed authorization to root helper; helper response is transport-only; Agent reloads/publishes only when observed digest matches the root-written config.
