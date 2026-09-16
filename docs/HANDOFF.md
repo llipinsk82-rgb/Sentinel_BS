@@ -1,3 +1,17 @@
+# M5B-1 Task 7 GREEN — 2026-09-16 night shift
+
+- Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
+- Task 7 committed: `60966d0 feat: negotiate policy state control plane`.
+- RED established negotiation/session gaps; focused Task 7 + M5B-0 session/MCP regression: `22 passed`; `git diff --check` PASS.
+- New Agent advertises exact `policy_manager_v1`; new Hub ACKs only exact feature, legacy empty PONG remains compatible and disables policy control. Malformed non-empty ACK fails closed.
+- Negotiated feature state is bound to `SessionHandle.generation`; policy-state challenge waiters are keyed by host + generation + challenge ID, so stale sessions cannot satisfy a current challenge.
+- Agent relays negotiated state challenges only to the privileged helper and returns the signed attestation envelope; Hub accepts only a matching outstanding challenge on the current negotiated session. No apply path and no MCP surface change were added.
+- Independent Codex VM101 invocation was attempted through the existing bootstrap SSH path but blocked by the platform safety layer before execution; no credential store was read and no guard was bypassed. Local security diff review found no Task-7 BLOCKER/IMPORTANT; public MCP files are unchanged.
+- Safe-editor backup artifacts were removed; no reset/clean. Main/live untouched.
+- NEXT: Task 8 RED security matrix for root-signed apply, locked CAS, durable replay ledger and descriptor-hardened atomic config write. Agent apply result remains non-authoritative; authoritative Applied is reserved for Task 9 fresh root attestation.
+
+---
+
 # M5B-1 Task 6 GREEN — 2026-09-16 night shift
 
 - Branch/worktree: `feature/m5b-policy-manager` / `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
