@@ -926,3 +926,8 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Recovery credential is stored only as AES-GCM ciphertext keyed from the original enrollment token; plaintext token/credential are not persisted in recovery columns. A mismatched attestation binding or metadata fails closed.
 - Agent `pending-enrollment.json` publication now writes/fsyncs a private temporary file and atomically renames/fsyncs the directory, so a crash during receipt write cannot expose a partial final receipt.
 - TDD evidence: original retry test RED with `EnrollmentError: invalid enrollment token`; GREEN after fix. Python 3.12 + 3.13 focused enrollment/trust/CLI/storage regression: 43 passed on each interpreter. Atomic write-failure injection leaves no final pending receipt. Production untouched.
+
+### 2026-09-17 — R12 installer owner-subject contract
+- Added the specified repeatable `--panel-owner-subject` installer flag and threaded it through `install_release`.
+- First Policy Manager enable now validates owner subjects with runtime-compatible constraints (NFC, non-empty, <=256 chars, 1..32 unique subjects) and writes deterministic canonical JSON. Legacy `--panel-owner-subjects-source` remains supported but is parsed/validated and canonicalized instead of copied blindly; mixing source + repeatable flags is rejected.
+- Python 3.12 + 3.13 full installer layout regression: 29 passed on each interpreter. Production untouched.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pwd
 import grp
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -30,6 +32,34 @@ TrustedEnrollmentRunner = Callable[[Path, Path, str, str, Path], None]
 DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
 DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
 DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS = "127.0.0.0/8,::1/128"
+
+
+def _canonical_owner_subjects(subjects: Sequence[str]) -> str:
+    normalized: list[str] = []
+    for value in subjects:
+        if not isinstance(value, str):
+            raise InstallError("invalid panel owner subject")
+        if unicodedata.normalize("NFC", value) != value or not value or len(value) > 256:
+            raise InstallError("invalid panel owner subject")
+        normalized.append(value)
+    if not 1 <= len(normalized) <= 32 or len(set(normalized)) != len(normalized):
+        raise InstallError("invalid panel owner subjects")
+    return json.dumps(
+        {"subjects": sorted(normalized), "version": 1},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ) + "\n"
+
+
+def _owner_subjects_from_source(path: Path) -> str:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if set(doc) != {"version", "subjects"} or doc["version"] != 1 or not isinstance(doc["subjects"], list):
+            raise ValueError
+        return _canonical_owner_subjects(doc["subjects"])
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        if isinstance(exc, InstallError):
+            raise
+        raise InstallError("invalid panel owner subjects source") from exc
 
 
 def _under(root: Path, absolute: str) -> Path:
@@ -286,6 +316,7 @@ def _prepare_persistent_layout(
     policy_manager_mode: str,
     panel_public_origin: str,
     panel_owner_subjects_source: Path | None,
+    panel_owner_subjects: Sequence[str] | None,
     enrollment_value: str | None,
     defer_enrollment: bool,
     policy_trust_bootstrap: bool,
@@ -321,9 +352,15 @@ def _prepare_persistent_layout(
             csrf_path = etc_dir / "panel-csrf.secret"
             signing_path = etc_dir / "policy-signing.seed"
             if not owner_path.exists():
-                if panel_owner_subjects_source is None or not panel_owner_subjects_source.is_file():
-                    raise InstallError("first policy manager enable requires owner subjects source")
-                _write_atomic(owner_path, panel_owner_subjects_source.read_text(encoding="utf-8"), 0o640)
+                if panel_owner_subjects and panel_owner_subjects_source is not None:
+                    raise InstallError("choose panel owner subjects flags or source, not both")
+                if panel_owner_subjects:
+                    owner_config = _canonical_owner_subjects(panel_owner_subjects)
+                elif panel_owner_subjects_source is not None and panel_owner_subjects_source.is_file():
+                    owner_config = _owner_subjects_from_source(panel_owner_subjects_source)
+                else:
+                    raise InstallError("first policy manager enable requires panel owner subjects")
+                _write_atomic(owner_path, owner_config, 0o640)
             if not csrf_path.exists():
                 _write_bytes_atomic(csrf_path, os.urandom(32), 0o640)
             if not signing_path.exists():
@@ -470,6 +507,7 @@ def install_release(
     policy_manager_mode: str = "off",
     panel_public_origin: str = "",
     panel_owner_subjects_source: str | Path | None = None,
+    panel_owner_subjects: Sequence[str] | None = None,
     enrollment_value: str | None = None,
     defer_enrollment: bool = False,
     policy_trust_bootstrap: bool = False,
@@ -535,6 +573,7 @@ def install_release(
             policy_manager_mode=policy_manager_mode,
             panel_public_origin=panel_public_origin,
             panel_owner_subjects_source=Path(panel_owner_subjects_source) if panel_owner_subjects_source is not None else None,
+            panel_owner_subjects=panel_owner_subjects,
             enrollment_value=enrollment_value,
             defer_enrollment=defer_enrollment,
             policy_trust_bootstrap=policy_trust_bootstrap,
@@ -615,6 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--policy-manager-mode", choices=["off", "enabled"], default="off")
     install.add_argument("--panel-public-origin", default="")
     install.add_argument("--panel-owner-subjects-source", type=Path, default=None)
+    install.add_argument("--panel-owner-subject", action="append", default=[])
     install.add_argument("--enrollment-stdin", action="store_true")
     install.add_argument("--defer-enrollment", action="store_true")
     install.add_argument("--policy-trust-bootstrap", action="store_true")
@@ -656,6 +696,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             policy_manager_mode=args.policy_manager_mode,
             panel_public_origin=args.panel_public_origin,
             panel_owner_subjects_source=args.panel_owner_subjects_source,
+            panel_owner_subjects=args.panel_owner_subject,
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             policy_trust_bootstrap=args.policy_trust_bootstrap,

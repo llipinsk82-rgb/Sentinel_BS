@@ -582,7 +582,7 @@ def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> Non
     assert "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n" in env
     paths = [etc / "panel-owner-subjects.json", etc / "panel-csrf.secret", etc / "policy-signing.seed"]
     before = [p.read_bytes() for p in paths]
-    assert before[0] == owner.read_bytes()
+    assert before[0] == b'{"subjects":["owner-sub"],"version":1}\n'
     assert len(before[1]) == len(before[2]) == 32
     assert all((p.stat().st_mode & 0o777) == 0o640 for p in paths)
 
@@ -836,3 +836,45 @@ def test_agent_rollback_rejects_file_rule_symlink_that_old_runtime_would_widen(t
         rollback_release(root, "1" * 40, role="agent", no_systemctl=True)
 
     assert (root / "opt/sentinel-bs/current").resolve().name == "2" * 40
+
+
+def test_installer_parser_accepts_repeatable_panel_owner_subject() -> None:
+    from tools.install import build_parser
+    args = build_parser().parse_args([
+        "install", "--role", "hub",
+        "--panel-owner-subject", "owner-b",
+        "--panel-owner-subject", "owner-a",
+    ])
+    assert args.panel_owner_subject == ["owner-b", "owner-a"]
+
+
+def test_hub_policy_manager_renders_canonical_owner_subjects_from_flags(tmp_path) -> None:
+    source = _release(tmp_path, "1" * 40)
+    root = tmp_path / "root-owner-flags"
+    install_release(
+        source, target_root=root, role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects=["owner-b", "owner-a"],
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    assert (root / "etc/sentinel-bs/panel-owner-subjects.json").read_text() == '{"subjects":["owner-a","owner-b"],"version":1}\n'
+
+
+def test_hub_policy_manager_rejects_duplicate_owner_subject_flags(tmp_path) -> None:
+    source = _release(tmp_path, "2" * 40)
+    with pytest.raises(InstallError, match="invalid panel owner subjects"):
+        install_release(
+            source, target_root=tmp_path / "root-owner-duplicate", role="hub",
+            panel_auth_mode="cloudflare-access",
+            panel_trusted_proxy_cidrs="192.168.1.100/32",
+            panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+            panel_cf_access_aud="panel-aud", policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-a", "owner-a"],
+            no_systemctl=True, venv_builder=_fake_venv_builder,
+        )
