@@ -465,7 +465,13 @@ async def test_service_persists_same_session_expected_digest_as_not_applied(tmp_
         return PolicyApplyOutcome("not_applied", state.config_digest)
 
     monkeypatch.setattr(service.coordinator, "apply", fake_apply)
-    outcome = await service.apply(host_id, review.review_id, actor, now=now)
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        confirmation_token=review.confirmation_token,
+        now=now,
+    )
 
     assert outcome.status == "not_applied"
     active = storage.get_active_policy_apply_for_host(host_id)
@@ -522,3 +528,71 @@ def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> 
             features={"git": True},
         ),
     ) == "high_risk"
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_emits_redacted_terminal_audit_event(tmp_path, monkeypatch) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-000000000311"
+    actor = "cf-access:owner-sub"
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    desired = PolicyDocumentV1.model_validate(
+        {**base.model_dump(mode="json"), "features": {"exec": True}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(base),
+        config_document=current,
+        policy_document=base,
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome("unknown", state.config_digest, "policy_apply_state_unknown")
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        confirmation_token=review.confirmation_token,
+        now=now,
+    )
+    assert outcome.status == "unknown"
+
+    events = audit.recent(host_id=host_id, operation="policy_apply", limit=10)
+    assert len(events) == 1
+    event = events[0]
+    assert event.actor == actor
+    assert event.result == "unknown"
+    assert event.duration_ms >= 0
+    assert event.args_summary == {
+        "changed_domains": ["capabilities"],
+        "risk": "expands_access",
+        "terminal_error": "policy_apply_state_unknown",
+    }
+    serialized = str(event.args_summary)
+    assert "desired_policy_document" not in serialized
+    assert "authorization" not in serialized
+    assert "signature" not in serialized

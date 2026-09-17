@@ -167,7 +167,7 @@ def create_app(
             task.exception()
 
     policy_service = (
-        PolicyControlService(storage, sessions, authority_private_key)
+        PolicyControlService(storage, sessions, authority_private_key, audit=jobs.audit)
         if authority_private_key is not None
         else None
     )

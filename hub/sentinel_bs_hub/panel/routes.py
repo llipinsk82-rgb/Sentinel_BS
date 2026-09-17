@@ -41,7 +41,7 @@ _TEMPLATES = Jinja2Templates(
     directory=_PANEL_DIR / "templates",
     context_processors=[_template_context],
 )
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "policy_apply"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "

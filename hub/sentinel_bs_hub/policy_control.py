@@ -31,6 +31,7 @@ from sentinel_bs_shared.policy_control import (
     canonical_bytes,
     sha256_digest,
 )
+from .audit import AuditEvent, AuditLog
 from .sessions import AgentSessionRegistry, SessionUnavailable
 from .storage import ActivePolicyApplyConflict, SQLiteStorage
 
@@ -306,12 +307,15 @@ class PolicyControlService:
         storage: SQLiteStorage,
         sessions: AgentSessionRegistry,
         authority_private_key: Ed25519PrivateKey,
+        *,
+        audit: AuditLog | None = None,
     ) -> None:
         self.storage = storage
         self.sessions = sessions
         self.authority_private_key = authority_private_key
         self.authority_key_id = key_id_for_public_key(authority_private_key.public_key())
         self.coordinator = PolicyApplyCoordinator(storage, sessions)
+        self.audit = audit
 
     async def attest(self, host_id: str, *, now: int | None = None) -> VerifiedPolicyState:
         current = int(time.time()) if now is None else int(now)
@@ -510,98 +514,143 @@ class PolicyControlService:
         confirmation_token: str | None = None,
         now: int | None = None,
     ) -> PolicyApplyOutcome:
+        started_at = time.monotonic()
         current = int(time.time()) if now is None else int(now)
-        record = self.storage.get_policy_review(review_id)
-        if record is None or record.host_id != host_id or record.actor_subject != actor_subject:
-            return PolicyApplyOutcome("failed", None)
-
-        state = await self.attest(host_id, now=current)
-        if state.config_digest != record.base_config_digest:
-            return PolicyApplyOutcome("conflict", state.config_digest)
-
-        desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
-        _require_legacy_rollback_compatible_policy(desired)
-        desired_config = AgentConfigV1.model_validate(
-            {
-                **desired.model_dump(mode="json"),
-                "agent": state.config_document.agent.model_dump(mode="json"),
-            }
-        )
-        diff = semantic_policy_diff(state.policy_document, desired)
-        risk = classify_policy_risk(state.policy_document, desired)
-        if (
-            sha256_digest(desired) != record.desired_policy_digest
-            or sha256_digest(desired_config) != record.desired_config_digest
-            or _diff_json(diff) != record.diff_json
-            or risk != record.risk
-        ):
-            return PolicyApplyOutcome("failed", state.config_digest)
-
-        confirmation_digest = self._verify_confirmation(
-            record,
-            confirmation_token,
-            actor_subject=actor_subject,
-            now=current,
-        )
-        request_id = str(uuid4())
-        signed = PolicyApplyAuthorizationV1(
-            request_id=request_id,
-            review_id=record.review_id,
-            host_id=host_id,
-            authority_key_id=self.authority_key_id,
-            expected_config_digest=record.base_config_digest,
-            desired_config_digest=record.desired_config_digest,
-            desired_policy_document=desired,
-            base_attestation_digest=record.base_attestation_digest,
-            issued_at=current,
-            expires_at=current + 60,
-            operator_subject=actor_subject,
-            risk_class=record.risk,
-            confirmation_digest=confirmation_digest,
-        )
-        envelope = sign_model(
-            self.authority_private_key,
-            signed,
-            key_id=self.authority_key_id,
-        )
+        record = None
+        audit_diff: tuple[PolicyDiffItem, ...] = ()
+        request_id: str | None = None
+        audit_result = "failed"
+        audit_error: str | None = "invalid_review"
         try:
-            self.storage.create_policy_apply(
-                apply_id=request_id,
-                review_id=review_id,
-                host_id=host_id,
-                expected_config_digest=record.base_config_digest,
-                desired_config_digest=record.desired_config_digest,
-                actor_subject=actor_subject,
-                status="applying",
-                created_at=datetime.fromtimestamp(current, tz=UTC),
+            record = self.storage.get_policy_review(review_id)
+            if record is None or record.host_id != host_id or record.actor_subject != actor_subject:
+                return PolicyApplyOutcome("failed", None)
+            audit_diff = _diff_from_json(record.diff_json)
+
+            audit_error = "attestation_unavailable"
+            state = await self.attest(host_id, now=current)
+            if state.config_digest != record.base_config_digest:
+                audit_result = "conflict"
+                audit_error = "base_config_changed"
+                return PolicyApplyOutcome("conflict", state.config_digest)
+
+            audit_error = "review_invalid"
+            desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
+            _require_legacy_rollback_compatible_policy(desired)
+            desired_config = AgentConfigV1.model_validate(
+                {
+                    **desired.model_dump(mode="json"),
+                    "agent": state.config_document.agent.model_dump(mode="json"),
+                }
             )
-        except ActivePolicyApplyConflict:
-            return PolicyApplyOutcome("conflict", state.config_digest)
-        try:
-            outcome = await self.coordinator.apply(
-                host_id,
-                envelope,
-                signed,
+            diff = semantic_policy_diff(state.policy_document, desired)
+            audit_diff = diff
+            risk = classify_policy_risk(state.policy_document, desired)
+            if (
+                sha256_digest(desired) != record.desired_policy_digest
+                or sha256_digest(desired_config) != record.desired_config_digest
+                or _diff_json(diff) != record.diff_json
+                or risk != record.risk
+            ):
+                audit_result = "failed"
+                audit_error = "review_integrity_mismatch"
+                return PolicyApplyOutcome("failed", state.config_digest)
+
+            audit_error = "confirmation_invalid"
+            confirmation_digest = self._verify_confirmation(
+                record,
+                confirmation_token,
+                actor_subject=actor_subject,
                 now=current,
             )
-        except Exception:
+            request_id = str(uuid4())
+            signed = PolicyApplyAuthorizationV1(
+                request_id=request_id,
+                review_id=record.review_id,
+                host_id=host_id,
+                authority_key_id=self.authority_key_id,
+                expected_config_digest=record.base_config_digest,
+                desired_config_digest=record.desired_config_digest,
+                desired_policy_document=desired,
+                base_attestation_digest=record.base_attestation_digest,
+                issued_at=current,
+                expires_at=current + 60,
+                operator_subject=actor_subject,
+                risk_class=record.risk,
+                confirmation_digest=confirmation_digest,
+            )
+            envelope = sign_model(
+                self.authority_private_key,
+                signed,
+                key_id=self.authority_key_id,
+            )
+            try:
+                self.storage.create_policy_apply(
+                    apply_id=request_id,
+                    review_id=review_id,
+                    host_id=host_id,
+                    expected_config_digest=record.base_config_digest,
+                    desired_config_digest=record.desired_config_digest,
+                    actor_subject=actor_subject,
+                    status="applying",
+                    created_at=datetime.fromtimestamp(current, tz=UTC),
+                )
+            except ActivePolicyApplyConflict:
+                audit_result = "conflict"
+                audit_error = "active_apply_conflict"
+                return PolicyApplyOutcome("conflict", state.config_digest)
+            try:
+                audit_error = "coordinator_exception"
+                outcome = await self.coordinator.apply(
+                    host_id,
+                    envelope,
+                    signed,
+                    now=current,
+                )
+            except Exception:
+                self.storage.set_policy_apply_status(
+                    request_id,
+                    "unknown",
+                    expected_status="applying",
+                )
+                audit_result = "unknown"
+                raise
+            final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
             self.storage.set_policy_apply_status(
                 request_id,
-                "unknown",
+                final_status,
                 expected_status="applying",
+                uncertainty_reason=(
+                    outcome.uncertainty_reason if final_status == "unknown" else None
+                ),
             )
-            raise
-        final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
-        self.storage.set_policy_apply_status(
-            request_id,
-            final_status,
-            expected_status="applying",
-            uncertainty_reason=(
-                outcome.uncertainty_reason if final_status == "unknown" else None
-            ),
-        )
-        return PolicyApplyOutcome(
-            final_status,
-            outcome.observed_config_digest,
-            outcome.uncertainty_reason if final_status == "unknown" else None,
-        )
+            audit_result = final_status
+            audit_error = (
+                outcome.uncertainty_reason or "unknown"
+                if final_status == "unknown"
+                else None
+            )
+            return PolicyApplyOutcome(
+                final_status,
+                outcome.observed_config_digest,
+                outcome.uncertainty_reason if final_status == "unknown" else None,
+            )
+        finally:
+            if self.audit is not None:
+                self.audit.append(
+                    AuditEvent(
+                        timestamp=datetime.now(UTC).isoformat(),
+                        actor=actor_subject,
+                        host_id=host_id,
+                        operation="policy_apply",
+                        args_summary={
+                            "changed_domains": sorted({row.domain for row in audit_diff}),
+                            "risk": record.risk if record is not None else "unknown",
+                            "terminal_error": audit_error,
+                        },
+                        job_id=request_id or review_id,
+                        result=audit_result,
+                        duration_ms=max(0, int((time.monotonic() - started_at) * 1000)),
+                        correlation_id=review_id,
+                    )
+                )
