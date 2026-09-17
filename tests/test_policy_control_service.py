@@ -470,3 +470,55 @@ async def test_service_persists_same_session_expected_digest_as_not_applied(tmp_
     assert outcome.status == "not_applied"
     active = storage.get_active_policy_apply_for_host(host_id)
     assert active is None
+
+
+def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> None:
+    privileged_command = p(
+        allowed_commands=[{"command": "systemctl", "privileged": True}]
+    )
+    assert classify_policy_risk(
+        privileged_command,
+        p(
+            allowed_commands=[{"command": "systemctl", "privileged": True}],
+            features={"exec": True},
+        ),
+    ) == "high_risk"
+
+    privileged_service = p(
+        services={
+            "app": {
+                "unit": "app.service",
+                "actions": ["restart"],
+                "privileged": True,
+            }
+        }
+    )
+    assert classify_policy_risk(
+        privileged_service,
+        p(
+            services={
+                "app": {
+                    "unit": "app.service",
+                    "actions": ["restart"],
+                    "privileged": True,
+                }
+            },
+            features={"services": True},
+        ),
+    ) == "high_risk"
+
+    write_path = p(file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]})
+    assert classify_policy_risk(
+        write_path,
+        p(
+            file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]},
+            features={"files": True},
+        ),
+    ) == "high_risk"
+    assert classify_policy_risk(
+        write_path,
+        p(
+            file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]},
+            features={"git": True},
+        ),
+    ) == "high_risk"

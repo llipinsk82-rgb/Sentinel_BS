@@ -70,8 +70,15 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
             elif rule.privileged and not prior.privileged: expand(True)
             elif not set(rule.actions) <= set(prior.actions): expand(rule.privileged)
 
+    high_risk_feature_activation = {
+        "exec": any(rule.privileged for rule in desired.allowed_commands),
+        "services": any(rule.privileged for rule in desired.services.values()),
+        "files": any(rule.access == "rw" for rule in desired.file_ops.paths),
+        "git": any(rule.access == "rw" for rule in desired.file_ops.paths),
+    }
     for field in type(desired.features).model_fields:
-        if getattr(desired.features,field) and not getattr(base.features,field): expand()
+        if getattr(desired.features,field) and not getattr(base.features,field):
+            expand(high_risk_feature_activation.get(field, False))
     for field in type(desired.limits).model_fields:
         if getattr(desired.limits,field) > getattr(base.limits,field): expand()
     return risk
