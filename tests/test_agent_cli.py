@@ -140,6 +140,78 @@ async def test_root_trusted_enrollment_generates_key_before_enroll_and_finalizes
 
 
 @pytest.mark.asyncio
+async def test_root_trusted_enrollment_recovers_after_identity_save_failure(
+    tmp_path, monkeypatch
+) -> None:
+    identity_path = tmp_path / "identity.json"
+    trust_dir = tmp_path / "trust-recovery"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    authority_key_id = key_id_for_public_key(authority.public_key())
+    issued = AgentIdentityFile(
+        "00000000-0000-0000-0000-0000000000ab",
+        "issued-recovery-value",
+    )
+    calls = []
+
+    async def fake_trusted_enroll(*args, **kwargs):
+        calls.append((args, kwargs))
+        return TrustedEnrollmentResult(
+            identity=issued,
+            authority_public_key=authority_public,
+            authority_key_id=authority_key_id,
+        )
+
+    real_save = __import__("sentinel_bs_agent.main", fromlist=["save_identity"]).save_identity
+    failed_once = False
+
+    def fail_first_identity_save(path, identity):
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            raise OSError("simulated identity fsync failure")
+        real_save(path, identity)
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    monkeypatch.setattr("sentinel_bs_agent.main.save_identity", fail_first_identity_save)
+
+    with pytest.raises(OSError, match="simulated identity fsync failure"):
+        await enroll_identity(
+            identity_path=identity_path,
+            hub_http_url="https://hub.example",
+            token="consumed-one-time-value",
+            hostname="os1.blackserv.eu",
+            policy_trust_dir=trust_dir,
+            trusted_enroll_func=fake_trusted_enroll,
+        )
+
+    assert len(calls) == 1
+    assert load_identity(identity_path) is None
+
+    recovered = await enroll_identity(
+        identity_path=identity_path,
+        hub_http_url="https://hub.example",
+        token="replacement-value-must-not-be-used",
+        hostname="os1.blackserv.eu",
+        policy_trust_dir=trust_dir,
+        trusted_enroll_func=fake_trusted_enroll,
+    )
+
+    assert recovered == issued
+    assert load_identity(identity_path) == issued
+    assert len(calls) == 1
+    trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    assert trust.host_id == issued.host_id
+    assert trust.authority_key_id == authority_key_id
+    assert not (trust_dir / "pending-enrollment.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_root_trusted_enrollment_refuses_non_root(tmp_path, monkeypatch) -> None:
     trust_dir = tmp_path / "trust"
     trust_dir.mkdir()

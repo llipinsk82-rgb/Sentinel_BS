@@ -1,3 +1,11 @@
+
+## 2026-09-17 — R11 trusted enrollment recovery
+
+- Codex P1 finding `discussion_r4035641887` fixed: trusted enrollment now persists a root-owned `0600` pending enrollment receipt, bound to the existing attestation key, before root trust finalization.
+- If trust finalization or `identity.json` persistence fails/crashes after the Hub consumed the one-time token, the next trusted enrollment invocation recovers the same `host_id` and credential locally without calling `/api/enroll` again; after identity persistence the receipt is fsync-removed.
+- TDD RED reproduced the failure (`len(calls)==2`); GREEN recovery test proves retry keeps the same host and performs only one Hub enrollment.
+- Focused regression: `tests/test_agent_cli.py tests/test_policy_trust.py tests/test_m5b_policy_manager_integration.py` => 21 passed; `pip check`, `compileall`, `git diff --check` PASS.
+
 # CHAT HANDOFF / OWNER STOP — 2026-09-16 19:15 Europe/London
 
 - Owner explicitly ordered STOP: no further coding, release work, deploys, loops or schedules in this chat. Handoff only.

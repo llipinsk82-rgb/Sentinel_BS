@@ -58,6 +58,14 @@ class RootTrustMaterial:
     attestation_key_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class PendingTrustedEnrollment:
+    host_id: str
+    credential: str
+    authority_public_key: bytes
+    attestation_key_id: str
+
+
 def _trusted_dir_fd(path: Path, *, expected_uid: int) -> int:
     try:
         info = os.lstat(path)
@@ -329,6 +337,119 @@ def _finalize_root_trust_unlocked(
         )
     finally:
         os.close(dir_fd)
+
+
+def save_pending_trusted_enrollment(
+    trust_dir: str | Path,
+    *,
+    host_id: str,
+    credential: str,
+    authority_public_key: bytes,
+    attestation_key_id: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    if not credential or len(authority_public_key) != 32:
+        raise PolicyTrustError("invalid pending enrollment material")
+    payload = json.dumps(
+        {
+            "host_id": host_id,
+            "credential": credential,
+            "authority_public_key_hex": authority_public_key.hex(),
+            "attestation_key_id": attestation_key_id,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        root = Path(trust_dir)
+        dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+        try:
+            _write_new_or_match_file(
+                dir_fd,
+                "pending-enrollment.json",
+                payload,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+        finally:
+            os.close(dir_fd)
+
+
+def load_pending_trusted_enrollment(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> PendingTrustedEnrollment | None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        root = Path(trust_dir)
+        dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+        try:
+            try:
+                raw = _read_exact_file(
+                    dir_fd,
+                    "pending-enrollment.json",
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                )
+            except PolicyTrustError:
+                try:
+                    os.stat("pending-enrollment.json", dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return None
+                raise
+            payload = json.loads(raw.decode("utf-8"))
+            host_id = str(payload["host_id"])
+            credential = str(payload["credential"])
+            authority_public_key = bytes.fromhex(str(payload["authority_public_key_hex"]))
+            attestation_key_id = str(payload["attestation_key_id"])
+            if str(UUID(host_id)) != host_id or not credential or len(authority_public_key) != 32:
+                raise ValueError
+            Ed25519PublicKey.from_public_bytes(authority_public_key)
+            seed = _read_exact_file(
+                dir_fd,
+                "attestation.key",
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            actual_key_id = key_id_for_public_key(
+                Ed25519PrivateKey.from_private_bytes(seed).public_key()
+            )
+            if not secrets.compare_digest(actual_key_id, attestation_key_id):
+                raise ValueError
+            return PendingTrustedEnrollment(
+                host_id=host_id,
+                credential=credential,
+                authority_public_key=authority_public_key,
+                attestation_key_id=attestation_key_id,
+            )
+        except (KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PolicyTrustError("pending enrollment material invalid") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def clear_pending_trusted_enrollment(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+) -> None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        root = Path(trust_dir)
+        dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+        try:
+            try:
+                os.unlink("pending-enrollment.json", dir_fd=dir_fd)
+            except FileNotFoundError:
+                return
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def load_root_trust(

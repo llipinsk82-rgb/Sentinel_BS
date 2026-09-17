@@ -11,7 +11,13 @@ from pathlib import Path
 from . import __version__
 from .config import ConfigManager
 from .identity import AgentIdentityFile, load_identity, save_identity
-from .policy_trust import finalize_root_trust, prepare_host_attestation_key
+from .policy_trust import (
+    clear_pending_trusted_enrollment,
+    finalize_root_trust,
+    load_pending_trusted_enrollment,
+    prepare_host_attestation_key,
+    save_pending_trusted_enrollment,
+)
 from .runtime import (
     AgentRuntime,
     TrustedEnrollmentResult,
@@ -69,6 +75,24 @@ async def enroll_identity(
         expected_uid=0,
         expected_gid=0,
     )
+    pending = load_pending_trusted_enrollment(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    if pending is not None:
+        identity = AgentIdentityFile(pending.host_id, pending.credential)
+        finalize_root_trust(
+            trust_dir,
+            host_id=pending.host_id,
+            authority_public_key=pending.authority_public_key,
+            expected_uid=0,
+            expected_gid=0,
+        )
+        save_identity(path, identity)
+        clear_pending_trusted_enrollment(trust_dir, expected_uid=0)
+        return identity
+
     trusted = await trusted_enroll_func(
         hub_http_url,
         token,
@@ -76,6 +100,15 @@ async def enroll_identity(
         __version__,
         attestation_public_key=attestation_public_key,
         attestation_key_id=attestation_key_id,
+    )
+    save_pending_trusted_enrollment(
+        trust_dir,
+        host_id=trusted.identity.host_id,
+        credential=trusted.identity.credential,
+        authority_public_key=trusted.authority_public_key,
+        attestation_key_id=attestation_key_id,
+        expected_uid=0,
+        expected_gid=0,
     )
     finalize_root_trust(
         trust_dir,
@@ -85,6 +118,7 @@ async def enroll_identity(
         expected_gid=0,
     )
     save_identity(path, trusted.identity)
+    clear_pending_trusted_enrollment(trust_dir, expected_uid=0)
     return trusted.identity
 
 
