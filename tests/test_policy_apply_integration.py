@@ -128,3 +128,48 @@ async def test_generic_unknown_helper_result_reconciles_on_same_live_session():
     assert out.status == "applied"
     assert out.observed_config_digest == signed.desired_config_digest
     assert out.uncertainty_reason is None
+
+
+@pytest.mark.asyncio
+async def test_generic_unknown_helper_result_attesting_expected_digest_is_not_applied():
+    attest, signed, env, trust, _ = fixture()
+
+    class UnknownThenExpectedSessions(Sessions):
+        async def request_policy_apply(self, host, rid, payload, timeout=15):
+            return PolicyApplyResultPayloadV1(
+                request_id=rid,
+                status="unknown",
+                observed_config_digest=None,
+                runtime_config_revision=None,
+                safe_error_code="invalid_helper_response",
+            )
+
+        async def request_policy_state(self, host, challenge, timeout=15):
+            state = PolicyStateAttestationSignedV1(
+                host_id=HOST,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=key_id_for_public_key(self.attest.public_key()),
+                config_digest=self.signed.expected_config_digest,
+                policy_digest="c" * 64,
+                config_document=AgentConfigV1(),
+                issued_at=NOW,
+            )
+            state_env = sign_model(
+                self.attest,
+                state,
+                key_id=key_id_for_public_key(self.attest.public_key()),
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=state_env,
+            )
+
+    coord = PolicyApplyCoordinator(
+        Storage(trust), UnknownThenExpectedSessions(attest, signed)
+    )
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "not_applied"
+    assert out.observed_config_digest == signed.expected_config_digest
+    assert out.uncertainty_reason is None

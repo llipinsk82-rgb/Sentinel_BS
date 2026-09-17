@@ -139,12 +139,15 @@ class PolicyApplyCoordinator:
             or attested.challenge_id != challenge.challenge_id
             or attested.nonce_b64u != challenge.nonce_b64u
             or attested.attestation_key_id != trust.attestation_key_id
-            or attested.config_digest != signed.desired_config_digest
             or attested.issued_at < current - _POLICY_CLOCK_SKEW_SECONDS
             or attested.issued_at > current + _POLICY_CLOCK_SKEW_SECONDS
         ):
             return PolicyApplyOutcome("unknown", attested.config_digest)
-        return PolicyApplyOutcome("applied", attested.config_digest)
+        if attested.config_digest == signed.desired_config_digest:
+            return PolicyApplyOutcome("applied", attested.config_digest)
+        if attested.config_digest == signed.expected_config_digest:
+            return PolicyApplyOutcome("not_applied", attested.config_digest)
+        return PolicyApplyOutcome("unknown", attested.config_digest)
 
 
 class PolicyControlUnavailable(RuntimeError):
@@ -580,7 +583,7 @@ class PolicyControlService:
                 expected_status="applying",
             )
             raise
-        final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown"} else "unknown"
+        final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
         self.storage.set_policy_apply_status(
             request_id,
             final_status,

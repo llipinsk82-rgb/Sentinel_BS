@@ -425,3 +425,48 @@ async def test_concurrent_apply_insert_race_returns_bounded_conflict(tmp_path, m
     release.set()
     first = await first_task
     assert first.status == "applied"
+
+
+@pytest.mark.asyncio
+async def test_service_persists_same_session_expected_digest_as_not_applied(tmp_path, monkeypatch) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-000000000211"
+    actor = "cf-access:owner-sub"
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    policy = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(policy),
+        config_document=current,
+        policy_document=policy,
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, policy, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome("not_applied", state.config_digest)
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    outcome = await service.apply(host_id, review.review_id, actor, now=now)
+
+    assert outcome.status == "not_applied"
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is None
