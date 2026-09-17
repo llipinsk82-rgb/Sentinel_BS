@@ -82,10 +82,28 @@ class SQLiteStorage:
                 CREATE TABLE IF NOT EXISTS enrollment_tokens (
                     token_hash TEXT PRIMARY KEY,
                     expires_at TEXT NOT NULL,
-                    consumed_at TEXT
+                    consumed_at TEXT,
+                    recovery_hostname TEXT,
+                    recovery_agent_version TEXT,
+                    recovery_attestation_public_key BLOB,
+                    recovery_attestation_key_id TEXT,
+                    recovery_blob BLOB
                 )
                 """
             )
+            token_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(enrollment_tokens)").fetchall()
+            }
+            for name, definition in (
+                ("recovery_hostname", "TEXT"),
+                ("recovery_agent_version", "TEXT"),
+                ("recovery_attestation_public_key", "BLOB"),
+                ("recovery_attestation_key_id", "TEXT"),
+                ("recovery_blob", "BLOB"),
+            ):
+                if name not in token_columns:
+                    connection.execute(f"ALTER TABLE enrollment_tokens ADD COLUMN {name} {definition}")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS hosts (
@@ -579,20 +597,35 @@ class SQLiteStorage:
         attestation_public_key: bytes | None = None,
         attestation_key_id: str | None = None,
         authority_key_id: str | None = None,
-    ) -> bool:
+        recovery_blob: bytes | None = None,
+    ) -> bytes | None:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT expires_at, consumed_at FROM enrollment_tokens WHERE token_hash = ?",
+                "SELECT * FROM enrollment_tokens WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
-            if row is None or row["consumed_at"] is not None:
+            if row is None:
                 connection.rollback()
-                return False
+                return None
+            if row["consumed_at"] is not None:
+                recoverable = (
+                    recovery_blob is not None
+                    and attestation_public_key is not None
+                    and attestation_key_id is not None
+                    and row["recovery_hostname"] == host.hostname
+                    and row["recovery_agent_version"] == host.agent_version
+                    and row["recovery_attestation_public_key"] == attestation_public_key
+                    and row["recovery_attestation_key_id"] == attestation_key_id
+                    and row["recovery_blob"] is not None
+                )
+                stored = bytes(row["recovery_blob"]) if recoverable else None
+                connection.rollback()
+                return stored
             if datetime.fromisoformat(row["expires_at"]) < now:
                 connection.rollback()
-                return False
+                return None
             connection.execute(
                 """
                 INSERT INTO hosts (
@@ -603,27 +636,33 @@ class SQLiteStorage:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    host.host_id,
-                    host.hostname,
-                    host.label,
-                    host.agent_version,
-                    host.credential_hash,
-                    host.status.value,
+                    host.host_id, host.hostname, host.label, host.agent_version,
+                    host.credential_hash, host.status.value,
                     host.last_seen_at.isoformat() if host.last_seen_at else None,
                     json.dumps(host.capabilities, separators=(",", ":")),
-                    host.capabilities_hash,
-                    host.config_revision,
-                    attestation_public_key,
-                    attestation_key_id,
-                    authority_key_id,
+                    host.capabilities_hash, host.config_revision,
+                    attestation_public_key, attestation_key_id, authority_key_id,
                 ),
             )
             connection.execute(
-                "UPDATE enrollment_tokens SET consumed_at = ? WHERE token_hash = ?",
-                (now.isoformat(), token_hash),
+                """
+                UPDATE enrollment_tokens
+                SET consumed_at = ?, recovery_hostname = ?, recovery_agent_version = ?,
+                    recovery_attestation_public_key = ?, recovery_attestation_key_id = ?,
+                    recovery_blob = ?
+                WHERE token_hash = ?
+                """,
+                (
+                    now.isoformat(),
+                    host.hostname if recovery_blob is not None else None,
+                    host.agent_version if recovery_blob is not None else None,
+                    attestation_public_key if recovery_blob is not None else None,
+                    attestation_key_id if recovery_blob is not None else None,
+                    recovery_blob, token_hash,
+                ),
             )
             connection.commit()
-            return True
+            return recovery_blob if recovery_blob is not None else b""
         except Exception:
             connection.rollback()
             raise

@@ -354,3 +354,83 @@ async def test_root_trust_http_clients_reject_plain_http_before_network() -> Non
             attestation_public_key=public,
             attestation_key_id=key_id,
         )
+
+
+@pytest.mark.asyncio
+async def test_root_trusted_enrollment_recovers_after_identity_save_failure(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.identity import save_identity as persist_identity
+
+    identity_path = tmp_path / "identity.json"
+    trust_dir = tmp_path / "trust-recovery"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    authority_key_id = key_id_for_public_key(authority.public_key())
+    issued = AgentIdentityFile(
+        "00000000-0000-0000-0000-0000000000ab",
+        "issued-recovery-credential",
+    )
+    enrollment_calls = 0
+    save_calls = 0
+
+    async def fake_trusted_enroll(
+        hub_url,
+        supplied_value,
+        hostname,
+        agent_version,
+        *,
+        attestation_public_key,
+        attestation_key_id,
+    ):
+        nonlocal enrollment_calls
+        enrollment_calls += 1
+        assert len(attestation_public_key) == 32
+        assert attestation_key_id
+        return TrustedEnrollmentResult(
+            identity=issued,
+            authority_public_key=authority_public,
+            authority_key_id=authority_key_id,
+        )
+
+    def flaky_save(path, identity):
+        nonlocal save_calls
+        save_calls += 1
+        if save_calls == 1:
+            raise OSError("simulated identity persistence failure")
+        persist_identity(path, identity)
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    monkeypatch.setattr("sentinel_bs_agent.main.save_identity", flaky_save)
+
+    with pytest.raises(OSError, match="simulated identity persistence failure"):
+        await enroll_identity(
+            identity_path=identity_path,
+            hub_http_url="https://hub.example",
+            token="one-time-value",
+            hostname="os1.blackserv.eu",
+            policy_trust_dir=trust_dir,
+            trusted_enroll_func=fake_trusted_enroll,
+        )
+
+    trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    assert trust.host_id == issued.host_id
+    assert load_identity(identity_path) is None
+
+    recovered = await enroll_identity(
+        identity_path=identity_path,
+        hub_http_url="https://hub.example",
+        token="one-time-value",
+        hostname="os1.blackserv.eu",
+        policy_trust_dir=trust_dir,
+        trusted_enroll_func=fake_trusted_enroll,
+    )
+
+    assert recovered == issued
+    assert load_identity(identity_path) == issued
+    assert enrollment_calls == 1

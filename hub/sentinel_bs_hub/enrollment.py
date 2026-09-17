@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from sentinel_bs_shared.policy_crypto import key_id_for_public_key
 
@@ -28,6 +30,34 @@ class EnrollmentResult:
 
 def secret_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _recovery_key(token: str) -> bytes:
+    return hashlib.sha256(b"sentinel-bs-enrollment-recovery\0" + token.encode("utf-8")).digest()
+
+
+def _seal_recovery(token: str, host_id: str, credential: str) -> bytes:
+    nonce = secrets.token_bytes(12)
+    payload = json.dumps(
+        {"host_id": host_id, "credential": credential}, separators=(",", ":")
+    ).encode("utf-8")
+    return nonce + AESGCM(_recovery_key(token)).encrypt(nonce, payload, None)
+
+
+def _open_recovery(token: str, blob: bytes) -> tuple[str, str]:
+    if len(blob) < 29:
+        raise EnrollmentError("invalid enrollment recovery")
+    try:
+        payload = json.loads(
+            AESGCM(_recovery_key(token)).decrypt(blob[:12], blob[12:], None).decode("utf-8")
+        )
+        host_id = str(payload["host_id"])
+        credential = str(payload["credential"])
+        if not host_id or not credential:
+            raise ValueError
+        return host_id, credential
+    except Exception as exc:
+        raise EnrollmentError("invalid enrollment recovery") from exc
 
 
 class EnrollmentService:
@@ -112,16 +142,20 @@ class EnrollmentService:
             capabilities_hash="",
             config_revision=1,
         )
-        accepted = self.storage.consume_enrollment_token_and_create_host(
+        recovery_blob = _seal_recovery(token, host_id, credential) if binding else None
+        committed = self.storage.consume_enrollment_token_and_create_host(
             secret_hash(token),
             datetime.now(UTC),
             host,
             attestation_public_key=(binding[0] if binding else None),
             attestation_key_id=(binding[1] if binding else None),
             authority_key_id=(binding[2] if binding else None),
+            recovery_blob=recovery_blob,
         )
-        if not accepted:
+        if committed is None:
             raise EnrollmentError("invalid enrollment token")
+        if binding and committed != recovery_blob:
+            host_id, credential = _open_recovery(token, committed)
         return EnrollmentResult(
             host_id=host_id,
             credential=credential,

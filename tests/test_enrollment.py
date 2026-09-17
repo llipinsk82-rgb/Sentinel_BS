@@ -357,3 +357,79 @@ def test_trust_migration_retry_rejects_different_key_after_commit(tmp_path) -> N
             attestation_public_key=_raw_public_key(different_key),
             attestation_key_id=key_id_for_public_key(different_key.public_key()),
         )
+
+
+def test_trusted_enrollment_retry_with_same_token_and_attestation_returns_same_host(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+
+    first = service.enroll(
+        token,
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+    retry = service.enroll(
+        token,
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+
+    assert retry == first
+    assert len(storage.list_hosts()) == 1
+
+
+def test_trusted_enrollment_retry_rejects_changed_binding_or_metadata(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    service.enroll(token, "os1.blackserv.eu", "0.1.0", attestation_public_key=host_public, attestation_key_id=host_key_id)
+
+    with pytest.raises(EnrollmentError, match="invalid enrollment token"):
+        service.enroll(token, "other.blackserv.eu", "0.1.0", attestation_public_key=host_public, attestation_key_id=host_key_id)
+
+    different = Ed25519PrivateKey.generate()
+    with pytest.raises(EnrollmentError, match="invalid enrollment token"):
+        service.enroll(
+            token, "os1.blackserv.eu", "0.1.0",
+            attestation_public_key=_raw_public_key(different),
+            attestation_key_id=key_id_for_public_key(different.public_key()),
+        )
+
+
+def test_trusted_enrollment_recovery_does_not_store_plaintext_credential(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    result = service.enroll(
+        token, "os1.blackserv.eu", "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+    with sqlite3.connect(storage.path) as connection:
+        blob = connection.execute("SELECT recovery_blob FROM enrollment_tokens").fetchone()[0]
+    assert result.credential.encode() not in bytes(blob)
+    assert token.encode() not in bytes(blob)

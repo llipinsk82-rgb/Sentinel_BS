@@ -365,3 +365,51 @@ def test_root_attestation_rejects_challenge_beyond_30_second_skew_window(tmp_pat
             expected_uid=os.geteuid(),
             expected_gid=os.getegid(),
         )
+
+
+def test_pending_enrollment_publish_is_atomic_on_write_failure(tmp_path, monkeypatch) -> None:
+    import os
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_agent.policy_trust import (
+        PolicyTrustError,
+        prepare_host_attestation_key,
+        save_pending_trusted_enrollment,
+    )
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    trust_dir = tmp_path / "trust-atomic-receipt"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=os.geteuid(), expected_gid=os.getegid())
+    authority = Ed25519PrivateKey.generate()
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    seed = (trust_dir / "attestation.key").read_bytes()
+    attestation = Ed25519PrivateKey.from_private_bytes(seed)
+    real_write = os.write
+    failed = False
+
+    def fail_receipt_write(fd, data):
+        nonlocal failed
+        target = os.readlink(f"/proc/self/fd/{fd}")
+        if ".pending-enrollment.json.tmp-" in target and not failed:
+            failed = True
+            real_write(fd, bytes(data[: max(1, len(data) // 2)]))
+            raise OSError("simulated crash during receipt write")
+        return real_write(fd, data)
+
+    monkeypatch.setattr("sentinel_bs_agent.policy_trust.os.write", fail_receipt_write)
+    with pytest.raises(PolicyTrustError, match="atomic create"):
+        save_pending_trusted_enrollment(
+            trust_dir,
+            host_id="00000000-0000-0000-0000-0000000000aa",
+            credential="issued-secret",
+            authority_public_key=authority_public,
+            attestation_key_id=key_id_for_public_key(attestation.public_key()),
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+        )
+    assert failed
+    assert not (trust_dir / "pending-enrollment.json").exists()

@@ -919,3 +919,10 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Fresh post-R10 full FINAL source gate on exact code HEAD `16c795d3b0598bfa6487880ac64b8aa6d0c16bc2`: Python 3.12 `428 passed` + `pip check` PASS + `compileall` PASS; Python 3.13 `428 passed` + `pip check` PASS + `compileall` PASS; `git diff --check` PASS; worktree clean. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
 - `origin/main` and M5B-0 production remain untouched. Release Gate remains CLOSED.
 - NEXT: commit this HANDOFF checkpoint, fetch/verify refs, push exact feature HEAD only, refresh Draft PR #1 to exact R10 head/evidence, request fresh exact-head whole-branch Codex review, then return immediately to Asana.
+
+### 2026-09-17 — R12 trusted enrollment pre-commit recovery
+- R12 BLOCKER reproduced: a trusted enrollment committed by Hub could not be retried after a lost HTTPS response because the one-time token was already consumed before the Agent could persist its local pending receipt.
+- Hub enrollment is now idempotent only for trusted enrollment with the exact same consumed token, hostname, agent version, attestation public key and attestation key id. Legacy enrollment remains one-shot.
+- Recovery credential is stored only as AES-GCM ciphertext keyed from the original enrollment token; plaintext token/credential are not persisted in recovery columns. A mismatched attestation binding or metadata fails closed.
+- Agent `pending-enrollment.json` publication now writes/fsyncs a private temporary file and atomically renames/fsyncs the directory, so a crash during receipt write cannot expose a partial final receipt.
+- TDD evidence: original retry test RED with `EnrollmentError: invalid enrollment token`; GREEN after fix. Python 3.12 + 3.13 focused enrollment/trust/CLI/storage regression: 43 passed on each interpreter. Atomic write-failure injection leaves no final pending receipt. Production untouched.

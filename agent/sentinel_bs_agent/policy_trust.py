@@ -241,6 +241,60 @@ def _write_new_or_match_file(
     os.fsync(dir_fd)
 
 
+def _write_atomic_new_or_match_file(
+    dir_fd: int,
+    name: str,
+    content: bytes,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    mode: int,
+) -> None:
+    try:
+        current = _read_exact_file(
+            dir_fd, name, expected_uid=expected_uid, expected_gid=expected_gid,
+            mode=mode, exact_size=len(content),
+        )
+    except PolicyTrustError:
+        try:
+            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise
+    else:
+        if current != content:
+            raise PolicyTrustError(f"immutable trust file mismatch: {name}")
+        return
+
+    temp_name = f".{name}.tmp-{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(temp_name, flags, mode, dir_fd=dir_fd)
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, expected_uid, expected_gid)
+        view = memoryview(content)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.rename(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.fsync(dir_fd)
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file atomic create failed: {name}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(temp_name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+
+
 def _prepare_host_attestation_key_unlocked(
     trust_dir: str | Path = DEFAULT_TRUST_DIR,
     *,
@@ -365,7 +419,7 @@ def save_pending_trusted_enrollment(
         root = Path(trust_dir)
         dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
         try:
-            _write_new_or_match_file(
+            _write_atomic_new_or_match_file(
                 dir_fd,
                 "pending-enrollment.json",
                 payload,
