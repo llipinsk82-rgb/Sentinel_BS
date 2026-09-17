@@ -147,6 +147,31 @@ def _validate_agent_config(release_dir: Path, config_path: Path, *, existing: bo
         raise InstallError(message) from exc
 
 
+def _validate_agent_rollback_file_paths(current_release: Path, config_path: Path) -> None:
+    python = current_release / "venv/bin/python"
+    if not python.is_file():
+        raise InstallError("current release Python missing for agent rollback validation")
+    validator = (
+        "import sys; "
+        "from sentinel_bs_agent.config import ConfigManager; "
+        "snapshot=ConfigManager(sys.argv[1]).load(); "
+        "unsafe=any(rule.path.resolve(strict=False) != rule.path for rule in snapshot.policy.file_rules); "
+        "raise SystemExit(42 if unsafe else 0)"
+    )
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        subprocess.run(
+            [str(python), "-c", validator, str(config_path)],
+            check=True,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise InstallError("rollback would widen file path authorization") from exc
+
+
 def _default_venv_builder(release_dir: Path) -> None:
     runtime_python = release_dir / "runtime/bin/python3.12"
     if not runtime_python.is_file():
@@ -547,7 +572,12 @@ def rollback_release(
         verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
     except ReleaseVerificationError as exc:
         raise InstallError("release verification failed") from exc
-    _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
+    current = _under(root, "/opt/sentinel-bs/current")
+    if role == "agent":
+        config_path = _under(root, "/etc/sentinel-bs/config.yaml")
+        if current.exists() and config_path.is_file():
+            _validate_agent_rollback_file_paths(current.resolve(), config_path)
+    _atomic_current(current, release_dir)
     if _live_root(root) and not no_systemctl:
         if role == "hub":
             _run(["systemctl", "restart", "sentinel-bs-hub.service"])

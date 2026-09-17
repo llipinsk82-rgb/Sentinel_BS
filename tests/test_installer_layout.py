@@ -792,3 +792,47 @@ def test_agent_upgrade_rejects_runtime_invalid_existing_config_before_switch(tmp
         )
 
     assert (root / "opt/sentinel-bs/current").resolve().name == "c" * 40
+
+
+def test_agent_rollback_rejects_file_rule_symlink_that_old_runtime_would_widen(tmp_path) -> None:
+    root = tmp_path / "root-rollback-symlink"
+    first = _release(tmp_path, "1" * 40)
+    second = _release(tmp_path, "2" * 40)
+    outside = tmp_path / "outside-rollback"
+    outside.mkdir()
+    alias = tmp_path / "rollback-alias"
+    alias.symlink_to(outside, target_is_directory=True)
+    config = tmp_path / "rollback-agent.yaml"
+    config.write_text(
+        "features:\n  files: true\n"
+        "file_ops:\n  paths:\n"
+        f"    - path: {alias}\n"
+        "      access: rw\n",
+        encoding="utf-8",
+    )
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    install_release(
+        second,
+        target_root=root,
+        role="agent",
+        config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    with pytest.raises(InstallError, match="file path authorization"):
+        rollback_release(root, "1" * 40, role="agent", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "2" * 40
