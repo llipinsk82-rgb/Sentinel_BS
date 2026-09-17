@@ -124,29 +124,32 @@ class AuditLog:
                 "CREATE INDEX IF NOT EXISTS idx_audit_operation_time ON audit_events(operation, timestamp DESC)"
             )
 
-    def append(self, event: AuditEvent) -> None:
+    def append_in_transaction(self, connection: Any, event: AuditEvent) -> None:
         if event.duration_ms < 0:
             raise ValueError("duration_ms must be non-negative")
+        connection.execute(
+            """
+            INSERT INTO audit_events (
+                timestamp, actor, host_id, operation, args_summary_json,
+                job_id, result, duration_ms, correlation_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.timestamp,
+                event.actor,
+                event.host_id,
+                event.operation,
+                json.dumps(event.args_summary, sort_keys=True, separators=(",", ":")),
+                event.job_id,
+                event.result,
+                event.duration_ms,
+                event.correlation_id,
+            ),
+        )
+
+    def append(self, event: AuditEvent) -> None:
         with self.storage.connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO audit_events (
-                    timestamp, actor, host_id, operation, args_summary_json,
-                    job_id, result, duration_ms, correlation_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event.timestamp,
-                    event.actor,
-                    event.host_id,
-                    event.operation,
-                    json.dumps(event.args_summary, sort_keys=True, separators=(",", ":")),
-                    event.job_id,
-                    event.result,
-                    event.duration_ms,
-                    event.correlation_id,
-                ),
-            )
+            self.append_in_transaction(connection, event)
 
     def recent(
         self,

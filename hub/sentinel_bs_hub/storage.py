@@ -522,6 +522,46 @@ class SQLiteStorage:
         finally:
             connection.close()
 
+    def reconcile_unknown_policy_apply_in_transaction(
+        self,
+        connection: sqlite3.Connection,
+        apply_id: str,
+        observed_digest: str,
+        *,
+        reconciled_at: datetime | None = None,
+    ) -> tuple[str, bool]:
+        transitioned_at = reconciled_at or datetime.now(UTC)
+        row = connection.execute(
+            """
+            SELECT expected_config_digest, desired_config_digest, status, uncertainty_reason
+            FROM policy_applies WHERE apply_id=?
+            """,
+            (apply_id,),
+        ).fetchone()
+        if row is None or row["status"] != "unknown":
+            raise ValueError("policy apply is not unknown")
+        if row["uncertainty_reason"] == "policy_apply_state_unknown":
+            return "unknown", False
+        if observed_digest == row["desired_config_digest"]:
+            status = "applied_after_unknown_awaiting_owner_ack"
+        elif observed_digest == row["expected_config_digest"]:
+            status = "not_applied"
+        else:
+            status = "conflict"
+        connection.execute(
+            "UPDATE policy_applies SET status=? WHERE apply_id=?",
+            (status, apply_id),
+        )
+        connection.execute(
+            """
+            INSERT INTO policy_apply_transitions
+                (apply_id, from_status, to_status, observed_config_digest, created_at)
+            VALUES (?, 'unknown', ?, ?, ?)
+            """,
+            (apply_id, status, observed_digest, transitioned_at.isoformat()),
+        )
+        return status, True
+
     def reconcile_unknown_policy_apply(
         self,
         apply_id: str,
@@ -529,28 +569,17 @@ class SQLiteStorage:
         *,
         reconciled_at: datetime | None = None,
     ) -> str:
-        transitioned_at = reconciled_at or datetime.now(UTC)
-        connection=self._connect()
+        connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            row=connection.execute("SELECT expected_config_digest,desired_config_digest,status,uncertainty_reason FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
-            if row is None or row['status'] != 'unknown': raise ValueError('policy apply is not unknown')
-            if row['uncertainty_reason'] == 'policy_apply_state_unknown':
-                connection.rollback()
-                return 'unknown'
-            if observed_digest == row['desired_config_digest']: status='applied_after_unknown_awaiting_owner_ack'
-            elif observed_digest == row['expected_config_digest']: status='not_applied'
-            else: status='conflict'
-            connection.execute("UPDATE policy_applies SET status=? WHERE apply_id=?",(status,apply_id))
-            connection.execute(
-                """
-                INSERT INTO policy_apply_transitions
-                    (apply_id, from_status, to_status, observed_config_digest, created_at)
-                VALUES (?, 'unknown', ?, ?, ?)
-                """,
-                (apply_id, status, observed_digest, transitioned_at.isoformat()),
+            status, _ = self.reconcile_unknown_policy_apply_in_transaction(
+                connection,
+                apply_id,
+                observed_digest,
+                reconciled_at=reconciled_at,
             )
-            connection.commit(); return status
+            connection.commit()
+            return status
         except Exception:
             connection.rollback()
             raise

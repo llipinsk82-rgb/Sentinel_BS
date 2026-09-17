@@ -378,27 +378,39 @@ class PolicyControlService:
         state = await self.attest(host_id, now=now)
         reconciled: list[tuple[str, str]] = []
         for record in pending:
+            connection = self.storage.connect()
             try:
-                status = self.storage.reconcile_unknown_policy_apply(
-                    record.apply_id, state.config_digest
+                connection.execute("BEGIN IMMEDIATE")
+                status, transitioned = self.storage.reconcile_unknown_policy_apply_in_transaction(
+                    connection,
+                    record.apply_id,
+                    state.config_digest,
                 )
-            except ValueError:
-                continue
-            reconciled.append((record.apply_id, status))
-            if self.audit is not None:
-                self.audit.append(
-                    AuditEvent(
-                        timestamp=datetime.now(UTC).isoformat(),
-                        actor=record.actor_subject,
-                        host_id=host_id,
-                        operation="policy_reconcile_unknown",
-                        args_summary={"observed_config_digest": state.config_digest},
-                        job_id=record.apply_id,
-                        result=status,
-                        duration_ms=0,
-                        correlation_id=record.review_id,
+                if transitioned and self.audit is not None:
+                    self.audit.append_in_transaction(
+                        connection,
+                        AuditEvent(
+                            timestamp=datetime.now(UTC).isoformat(),
+                            actor=record.actor_subject,
+                            host_id=host_id,
+                            operation="policy_reconcile_unknown",
+                            args_summary={"observed_config_digest": state.config_digest},
+                            job_id=record.apply_id,
+                            result=status,
+                            duration_ms=0,
+                            correlation_id=record.review_id,
+                        ),
                     )
-                )
+                connection.commit()
+            except ValueError:
+                connection.rollback()
+                continue
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+            reconciled.append((record.apply_id, status))
         return reconciled
 
     async def review(

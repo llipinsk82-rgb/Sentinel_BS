@@ -936,3 +936,9 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Every successful `unknown` policy-apply reconciliation now appends a durable `policy_reconcile_unknown` AuditLog event using the original actor subject, host/apply/review correlation, terminal reconciliation status, and only the observed config digest in args summary.
 - TDD covers all three outcomes: `applied_after_unknown_awaiting_owner_ack`, `not_applied`, and `conflict`; audit args do not echo owner subject or policy payload.
 - Python 3.12 + 3.13 focused policy service/storage/authenticated-WS regression: 29 passed on each interpreter. Production untouched.
+
+### 2026-09-17 — R13 atomic unknown-reconciliation audit
+- Fresh Codex review on exact R12 head `19994584926a08757c15f246d2dbf317829c6580` found two linked reconciliation-audit gaps: the policy transition committed before the audit row, and unresolved `policy_apply_state_unknown` reconnects emitted repeated no-op audit events.
+- Unknown reconciliation now executes the state transition, transition-history insert, and `policy_reconcile_unknown` audit insert in one SQLite transaction. Any audit insert failure rolls the policy state and transition history back to `unknown`, preserving retryability and required evidence.
+- `policy_apply_state_unknown` remains intentionally unresolved and now reports `transitioned=False`; reconnects still return the durable `unknown` state but emit no reconciliation audit row and do not grow transition history.
+- TDD RED reproduced both defects. Python 3.12 + 3.13 focused audit/policy/storage/integration gate: 34 passed on each interpreter; pip check PASS, Hub compileall PASS, `git diff --check` PASS. Production untouched.

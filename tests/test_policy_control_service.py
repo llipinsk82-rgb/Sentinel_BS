@@ -652,3 +652,93 @@ async def test_unknown_reconciliation_writes_redacted_durable_audit_for_all_outc
     serialized = "\n".join(str(event.args_summary) for event in events)
     assert "owner-secret-subject" not in serialized
     assert all(set(event.args_summary) == {"observed_config_digest"} for event in events)
+
+
+@pytest.mark.asyncio
+async def test_unknown_reconciliation_audit_failure_rolls_back_terminal_transition(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+
+    storage = SQLiteStorage(tmp_path / "audit-atomic.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    host_id = "00000000-0000-0000-0000-0000000000b1"
+    apply_id = "00000000-0000-0000-0000-0000000009b1"
+    observed = "b" * 64
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-0000000009b2",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest=observed,
+        actor_subject="cf-access:owner-sub",
+        status="unknown",
+        created_at=datetime.now(UTC),
+    )
+    with storage.connect() as connection:
+        connection.execute("DROP TABLE audit_events")
+
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    config = AgentConfigV1()
+    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+
+    async def fake_attest(attested_host_id, **kwargs):
+        return VerifiedPolicyState(attested_host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+
+    with pytest.raises(sqlite3.OperationalError):
+        await service.reconcile_unknown_for_host(host_id)
+
+    assert storage.get_policy_apply(apply_id).status == "unknown"
+    assert storage.list_policy_apply_transitions(apply_id) == []
+
+
+@pytest.mark.asyncio
+async def test_unresolved_policy_apply_state_unknown_reconnect_does_not_emit_audit(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+
+    storage = SQLiteStorage(tmp_path / "audit-noop.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    host_id = "00000000-0000-0000-0000-0000000000c1"
+    apply_id = "00000000-0000-0000-0000-0000000009c1"
+    observed = "b" * 64
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-0000000009c2",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest=observed,
+        actor_subject="cf-access:owner-sub",
+        status="unknown",
+        created_at=datetime.now(UTC),
+        uncertainty_reason="policy_apply_state_unknown",
+    )
+
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    config = AgentConfigV1()
+    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+
+    async def fake_attest(attested_host_id, **kwargs):
+        return VerifiedPolicyState(attested_host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+
+    assert await service.reconcile_unknown_for_host(host_id) == [(apply_id, "unknown")]
+    assert await service.reconcile_unknown_for_host(host_id) == [(apply_id, "unknown")]
+    assert audit.recent(operation="policy_reconcile_unknown", limit=10) == []
+    assert storage.get_policy_apply(apply_id).status == "unknown"
+    assert storage.list_policy_apply_transitions(apply_id) == []
