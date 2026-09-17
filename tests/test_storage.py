@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from sentinel_bs_hub.models import HostRecord, HostStatus
-from sentinel_bs_hub.storage import SQLiteStorage
+from sentinel_bs_hub.storage import ActivePolicyApplyConflict, SQLiteStorage
 
 
 def test_storage_persists_and_reads_host(tmp_path) -> None:
@@ -126,8 +126,6 @@ def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_p
 
 
 def test_policy_apply_allows_only_one_active_mutation_per_host(tmp_path) -> None:
-    import sqlite3
-
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     now = datetime(2026, 9, 16, 1, 0, tzinfo=UTC)
@@ -153,7 +151,7 @@ def test_policy_apply_allows_only_one_active_mutation_per_host(tmp_path) -> None
             status="applying",
             created_at=now,
         )
-    except sqlite3.IntegrityError:
+    except ActivePolicyApplyConflict:
         pass
     else:
         raise AssertionError("second active policy mutation for one host must be rejected")

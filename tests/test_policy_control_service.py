@@ -357,3 +357,71 @@ async def test_hub_attestation_accepts_agent_30_seconds_behind() -> None:
     service = PolicyControlService(Storage(), Sessions(), authority)
     state = await service.attest(host_id, now=now)
     assert state.attested_at == now - 30
+
+
+@pytest.mark.asyncio
+async def test_concurrent_apply_insert_race_returns_bounded_conflict(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import (
+        PolicyApplyOutcome,
+        PolicyControlService,
+        VerifiedPolicyState,
+    )
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-000000000111"
+    actor = "cf-access:owner-sub"
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    current = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "pilot"},
+            "features": {"heartbeat": True},
+        }
+    )
+    current_policy = PolicyDocumentV1.model_validate(
+        current.model_dump(mode="json", exclude={"agent"})
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current_policy),
+        config_document=current,
+        policy_document=current_policy,
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, current_policy, actor, now=now)
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_apply(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return PolicyApplyOutcome("applied", state.config_digest)
+
+    monkeypatch.setattr(service.coordinator, "apply", blocked_apply)
+    first_task = asyncio.create_task(
+        service.apply(host_id, review.review_id, actor, now=now)
+    )
+    await entered.wait()
+
+    second = await service.apply(host_id, review.review_id, actor, now=now)
+    assert second.status == "conflict"
+    assert second.observed_config_digest == state.config_digest
+
+    release.set()
+    first = await first_task
+    assert first.status == "applied"

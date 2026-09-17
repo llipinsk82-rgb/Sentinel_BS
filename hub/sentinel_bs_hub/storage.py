@@ -56,6 +56,10 @@ class HostTrustBinding:
     authority_key_id: str
 
 
+class ActivePolicyApplyConflict(RuntimeError):
+    pass
+
+
 class SQLiteStorage:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -310,6 +314,11 @@ class SQLiteStorage:
                 (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat(),uncertainty_reason),
             )
             connection.commit()
+        except sqlite3.IntegrityError as exc:
+            connection.rollback()
+            if "UNIQUE constraint failed: policy_applies.host_id" in str(exc):
+                raise ActivePolicyApplyConflict(host_id) from exc
+            raise
         except Exception:
             connection.rollback()
             raise

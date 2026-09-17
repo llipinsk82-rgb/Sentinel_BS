@@ -32,7 +32,7 @@ from sentinel_bs_shared.policy_control import (
     sha256_digest,
 )
 from .sessions import AgentSessionRegistry, SessionUnavailable
-from .storage import SQLiteStorage
+from .storage import ActivePolicyApplyConflict, SQLiteStorage
 
 
 
@@ -553,16 +553,19 @@ class PolicyControlService:
             signed,
             key_id=self.authority_key_id,
         )
-        self.storage.create_policy_apply(
-            apply_id=request_id,
-            review_id=review_id,
-            host_id=host_id,
-            expected_config_digest=record.base_config_digest,
-            desired_config_digest=record.desired_config_digest,
-            actor_subject=actor_subject,
-            status="applying",
-            created_at=datetime.fromtimestamp(current, tz=UTC),
-        )
+        try:
+            self.storage.create_policy_apply(
+                apply_id=request_id,
+                review_id=review_id,
+                host_id=host_id,
+                expected_config_digest=record.base_config_digest,
+                desired_config_digest=record.desired_config_digest,
+                actor_subject=actor_subject,
+                status="applying",
+                created_at=datetime.fromtimestamp(current, tz=UTC),
+            )
+        except ActivePolicyApplyConflict:
+            return PolicyApplyOutcome("conflict", state.config_digest)
         try:
             outcome = await self.coordinator.apply(
                 host_id,
