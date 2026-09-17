@@ -931,3 +931,8 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Added the specified repeatable `--panel-owner-subject` installer flag and threaded it through `install_release`.
 - First Policy Manager enable now validates owner subjects with runtime-compatible constraints (NFC, non-empty, <=256 chars, 1..32 unique subjects) and writes deterministic canonical JSON. Legacy `--panel-owner-subjects-source` remains supported but is parsed/validated and canonicalized instead of copied blindly; mixing source + repeatable flags is rejected.
 - Python 3.12 + 3.13 full installer layout regression: 29 passed on each interpreter. Production untouched.
+
+### 2026-09-17 — R12 unknown-reconciliation audit evidence
+- Every successful `unknown` policy-apply reconciliation now appends a durable `policy_reconcile_unknown` AuditLog event using the original actor subject, host/apply/review correlation, terminal reconciliation status, and only the observed config digest in args summary.
+- TDD covers all three outcomes: `applied_after_unknown_awaiting_owner_ack`, `not_applied`, and `conflict`; audit args do not echo owner subject or policy payload.
+- Python 3.12 + 3.13 focused policy service/storage/authenticated-WS regression: 29 passed on each interpreter. Production untouched.

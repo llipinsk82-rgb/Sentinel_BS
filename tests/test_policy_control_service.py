@@ -605,3 +605,50 @@ async def test_policy_apply_emits_redacted_terminal_audit_event(tmp_path, monkey
     assert "desired_policy_document" not in serialized
     assert "authorization" not in serialized
     assert "signature" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_unknown_reconciliation_writes_redacted_durable_audit_for_all_outcomes(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+
+    storage = SQLiteStorage(tmp_path / "audit-reconcile.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    observed = "b" * 64
+    now = datetime.now(UTC)
+    cases = [
+        ("00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-000000000911", "a" * 64, observed, "applied_after_unknown_awaiting_owner_ack"),
+        ("00000000-0000-0000-0000-0000000000a2", "00000000-0000-0000-0000-000000000912", observed, "c" * 64, "not_applied"),
+        ("00000000-0000-0000-0000-0000000000a3", "00000000-0000-0000-0000-000000000913", "d" * 64, "e" * 64, "conflict"),
+    ]
+    for i, (host_id, apply_id, expected, desired, _) in enumerate(cases):
+        storage.create_policy_apply(
+            apply_id=apply_id, review_id=f"00000000-0000-0000-0000-00000000092{i}",
+            host_id=host_id, expected_config_digest=expected, desired_config_digest=desired,
+            actor_subject="cf-access:owner-secret-subject", status="unknown", created_at=now,
+        )
+
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    config = AgentConfigV1()
+    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+    async def fake_attest(host_id, **kwargs):
+        return VerifiedPolicyState(host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
+    monkeypatch.setattr(service, "attest", fake_attest)
+
+    reconciled = []
+    for host_id, *_ in cases:
+        reconciled.extend(await service.reconcile_unknown_for_host(host_id))
+    assert set(reconciled) == {(apply_id, status) for _, apply_id, _, _, status in cases}
+    events = audit.recent(operation="policy_reconcile_unknown", limit=10)
+    assert {event.result for event in events} == {case[4] for case in cases}
+    assert {event.job_id for event in events} == {case[1] for case in cases}
+    assert all(event.actor == "cf-access:owner-secret-subject" for event in events)
+    serialized = "\n".join(str(event.args_summary) for event in events)
+    assert "owner-secret-subject" not in serialized
+    assert all(set(event.args_summary) == {"observed_config_digest"} for event in events)

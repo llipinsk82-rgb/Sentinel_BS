@@ -385,6 +385,20 @@ class PolicyControlService:
             except ValueError:
                 continue
             reconciled.append((record.apply_id, status))
+            if self.audit is not None:
+                self.audit.append(
+                    AuditEvent(
+                        timestamp=datetime.now(UTC).isoformat(),
+                        actor=record.actor_subject,
+                        host_id=host_id,
+                        operation="policy_reconcile_unknown",
+                        args_summary={"observed_config_digest": state.config_digest},
+                        job_id=record.apply_id,
+                        result=status,
+                        duration_ms=0,
+                        correlation_id=record.review_id,
+                    )
+                )
         return reconciled
 
     async def review(
