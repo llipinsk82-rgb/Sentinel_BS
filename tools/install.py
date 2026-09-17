@@ -117,14 +117,21 @@ def _validate_agent_config(release_dir: Path, config_path: Path, *, existing: bo
     python = release_dir / "venv/bin/python"
     if not python.is_file():
         raise InstallError("installed release Python missing for agent config validation")
-    validator = (
-        "import sys,yaml; "
-        "from sentinel_bs_shared.policy_control import AgentConfigV1; "
-        "from sentinel_bs_agent.config import ConfigManager; "
-        "data=yaml.safe_load(open(sys.argv[1], encoding='utf-8')); "
-        "AgentConfigV1.model_validate({} if data is None else data); "
-        "ConfigManager(sys.argv[1]).load()"
-    )
+    if existing:
+        validator = (
+            "import sys; "
+            "from sentinel_bs_agent.config import ConfigManager; "
+            "ConfigManager(sys.argv[1]).load()"
+        )
+    else:
+        validator = (
+            "import sys,yaml; "
+            "from sentinel_bs_shared.policy_control import AgentConfigV1; "
+            "from sentinel_bs_agent.config import ConfigManager; "
+            "data=yaml.safe_load(open(sys.argv[1], encoding='utf-8')); "
+            "AgentConfigV1.model_validate({} if data is None else data); "
+            "ConfigManager(sys.argv[1]).load()"
+        )
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:

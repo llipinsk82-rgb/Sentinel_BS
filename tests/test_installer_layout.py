@@ -639,8 +639,8 @@ def test_agent_first_install_rejects_config_outside_managed_schema(tmp_path) -> 
     assert not (root / "opt/sentinel-bs/current").exists()
 
 
-def test_agent_upgrade_rejects_invalid_existing_config_before_switch(tmp_path) -> None:
-    root = tmp_path / "root-invalid-upgrade"
+def test_agent_upgrade_preserves_runtime_valid_legacy_existing_config(tmp_path) -> None:
+    root = tmp_path / "root-legacy-upgrade"
     first = _release(tmp_path, "9" * 40)
     second = _release(tmp_path, "a" * 40)
     config = tmp_path / "valid-first.yaml"
@@ -660,24 +660,24 @@ def test_agent_upgrade_rejects_invalid_existing_config_before_switch(tmp_path) -
         venv_builder=_fake_venv_builder,
     )
     installed = root / "etc/sentinel-bs/config.yaml"
-    installed.write_text(
-        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n  mystery_feature: true\n",
-        encoding="utf-8",
+    legacy = (
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n  mystery_feature: true\n"
+    )
+    installed.write_text(legacy, encoding="utf-8")
+
+    install_release(
+        second,
+        target_root=root,
+        role="agent",
+        config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
     )
 
-    with pytest.raises(InstallError, match="invalid existing agent config"):
-        install_release(
-            second,
-            target_root=root,
-            role="agent",
-            config_source=None,
-            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
-            defer_enrollment=True,
-            no_systemctl=True,
-            venv_builder=_fake_venv_builder,
-        )
-
-    assert (root / "opt/sentinel-bs/current").resolve().name == "9" * 40
+    assert (root / "opt/sentinel-bs/current").resolve().name == "a" * 40
+    assert installed.read_text(encoding="utf-8") == legacy
 
 
 def test_live_hub_policy_manager_security_files_are_owned_by_hub_group(tmp_path, monkeypatch) -> None:

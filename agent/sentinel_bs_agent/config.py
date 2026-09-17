@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,7 +9,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+from sentinel_bs_shared.policy_control import AgentConfigV1, normalize_posix_path, sha256_digest
 
 from .policy import (
     CommandRule,
@@ -213,7 +212,7 @@ class ConfigManager:
                 raise ConfigError("file rule path must be absolute")
             if access not in {"r", "rw"}:
                 raise ConfigError("file rule access must be r or rw")
-            rules.append(FileRule(path=Path(posixpath.normpath(path)), access=access))
+            rules.append(FileRule(path=Path(normalize_posix_path(path)), access=access))
         return rules
 
     @classmethod
