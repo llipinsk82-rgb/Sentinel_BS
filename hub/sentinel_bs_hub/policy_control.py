@@ -122,6 +122,7 @@ class PolicyApplyCoordinator:
                 result.observed_config_digest,
                 "policy_apply_state_unknown",
             )
+        generic_unknown = result.status == "unknown"
 
         trust=self.storage.get_host_trust(host_id)
         if trust is None:
@@ -152,7 +153,7 @@ class PolicyApplyCoordinator:
             return PolicyApplyOutcome("unknown", attested.config_digest)
         if attested.config_digest == signed.desired_config_digest:
             return PolicyApplyOutcome("applied", attested.config_digest)
-        if attested.config_digest == signed.expected_config_digest:
+        if generic_unknown and attested.config_digest == signed.expected_config_digest:
             return PolicyApplyOutcome("not_applied", attested.config_digest)
         return PolicyApplyOutcome("unknown", attested.config_digest)
 
