@@ -73,6 +73,9 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
 
     high_risk_feature_activation = {
         "exec": any(rule.privileged for rule in desired.allowed_commands),
+        # script_run executes arbitrary caller-supplied source through any allowed
+        # interpreter, so activating it is itself a broad mutation surface.
+        "script_run": bool(desired.allowed_commands),
         "services": any(rule.privileged for rule in desired.services.values()),
         "files": any(rule.access == "rw" for rule in desired.file_ops.paths),
         "git": any(rule.access == "rw" for rule in desired.file_ops.paths),

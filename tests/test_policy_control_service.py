@@ -529,6 +529,15 @@ def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> 
         ),
     ) == "high_risk"
 
+    interpreter = p(allowed_commands=[{"command": "python3"}])
+    assert classify_policy_risk(
+        interpreter,
+        p(
+            allowed_commands=[{"command": "python3"}],
+            features={"script_run": True},
+        ),
+    ) == "high_risk"
+
 
 @pytest.mark.asyncio
 async def test_policy_apply_emits_redacted_terminal_audit_event(tmp_path, monkeypatch) -> None:
