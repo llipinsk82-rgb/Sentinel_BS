@@ -389,8 +389,9 @@ class SQLiteStorage:
             for row in rows
         ]
 
-    def set_policy_apply_status(
+    def set_policy_apply_status_in_transaction(
         self,
+        connection: sqlite3.Connection,
         apply_id: str,
         status: str,
         *,
@@ -413,18 +414,34 @@ class SQLiteStorage:
             raise ValueError("invalid policy apply uncertainty reason")
         if uncertainty_reason is not None and status != "unknown":
             raise ValueError("uncertainty reason requires unknown status")
+        if expected_status is None:
+            cursor = connection.execute(
+                "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ?",
+                (status, uncertainty_reason, apply_id),
+            )
+        else:
+            cursor = connection.execute(
+                "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ? AND status = ?",
+                (status, uncertainty_reason, apply_id, expected_status),
+            )
+        return cursor.rowcount == 1
+
+    def set_policy_apply_status(
+        self,
+        apply_id: str,
+        status: str,
+        *,
+        expected_status: str | None = None,
+        uncertainty_reason: str | None = None,
+    ) -> bool:
         with self._connect() as connection:
-            if expected_status is None:
-                cursor = connection.execute(
-                    "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ?",
-                    (status, uncertainty_reason, apply_id),
-                )
-            else:
-                cursor = connection.execute(
-                    "UPDATE policy_applies SET status = ?, uncertainty_reason = ? WHERE apply_id = ? AND status = ?",
-                    (status, uncertainty_reason, apply_id, expected_status),
-                )
-            return cursor.rowcount == 1
+            return self.set_policy_apply_status_in_transaction(
+                connection,
+                apply_id,
+                status,
+                expected_status=expected_status,
+                uncertainty_reason=uncertainty_reason,
+            )
 
     def acknowledge_policy_apply(
         self,

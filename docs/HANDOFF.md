@@ -942,3 +942,12 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Unknown reconciliation now executes the state transition, transition-history insert, and `policy_reconcile_unknown` audit insert in one SQLite transaction. Any audit insert failure rolls the policy state and transition history back to `unknown`, preserving retryability and required evidence.
 - `policy_apply_state_unknown` remains intentionally unresolved and now reports `transitioned=False`; reconnects still return the durable `unknown` state but emit no reconciliation audit row and do not grow transition history.
 - TDD RED reproduced both defects. Python 3.12 + 3.13 focused audit/policy/storage/integration gate: 34 passed on each interpreter; pip check PASS, Hub compileall PASS, `git diff --check` PASS. Production untouched.
+
+
+## 2026-09-17 R14 audit atomicity + panel filters
+
+- Exact base: `0acc63cf687a3cdb756f24aced842e13a6624040` on `feature/m5b-policy-manager`.
+- Ordinary Policy Manager terminal apply status and its required redacted `policy_apply` audit row now commit in one SQLite transaction when AuditLog is enabled. Audit insertion failure rolls the status back to `applying`, so startup recovery can durably convert it to `unknown` instead of losing evidence after a remote mutation.
+- Audit panel now accepts and exposes both `policy_apply` and `policy_reconcile_unknown` filters.
+- TDD RED reproduced both findings before implementation. Focused service/panel gate: 25/25 PASS on Python 3.12 and 25/25 on Python 3.13. Full source gate: 441/441 PASS on Python 3.12.14 and 441/441 on Python 3.13.5; `git diff --check` PASS.
+- Production remains untouched. Fresh independent exact-head review is still required before FINAL can close.

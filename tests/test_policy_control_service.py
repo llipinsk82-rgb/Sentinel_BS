@@ -742,3 +742,65 @@ async def test_unresolved_policy_apply_state_unknown_reconnect_does_not_emit_aud
     assert audit.recent(operation="policy_reconcile_unknown", limit=10) == []
     assert storage.get_policy_apply(apply_id).status == "unknown"
     assert storage.list_policy_apply_transitions(apply_id) == []
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000003d1"
+    actor = "cf-access:owner-sub"
+    storage = SQLiteStorage(tmp_path / "apply-audit-atomic.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    desired = PolicyDocumentV1.model_validate(
+        {**base.model_dump(mode="json"), "features": {"exec": True}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(base),
+        config_document=current,
+        policy_document=base,
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome("applied", review.desired_config_digest)
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    with storage.connect() as connection:
+        connection.execute("DROP TABLE audit_events")
+
+    with pytest.raises(sqlite3.OperationalError):
+        await service.apply(
+            host_id,
+            review.review_id,
+            actor,
+            confirmation_token=review.confirmation_token,
+            now=now,
+        )
+
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "applying"
+    assert storage.recover_inflight_policy_applies() == 1
+    assert storage.get_policy_apply(active.apply_id).status == "unknown"

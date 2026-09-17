@@ -121,6 +121,11 @@ def test_audit_filters_validate_operation(panel_fixture):
     assert "mcp:internal" in response.text
     assert "corr-1" in response.text
 
+    for operation in ("policy_apply", "policy_reconcile_unknown"):
+        policy_response = client.get(f"/audit?operation={operation}")
+        assert policy_response.status_code == 200
+        assert f'value="{operation}"' in policy_response.text
+
     invalid = client.get("/audit?operation=drop_database")
     assert invalid.status_code == 400
 

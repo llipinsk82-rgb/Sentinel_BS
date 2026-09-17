@@ -550,6 +550,64 @@ class PolicyControlService:
         request_id: str | None = None
         audit_result = "failed"
         audit_error: str | None = "invalid_review"
+        terminal_audit_managed = False
+
+        def build_audit_event() -> AuditEvent:
+            return AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(),
+                actor=actor_subject,
+                host_id=host_id,
+                operation="policy_apply",
+                args_summary={
+                    "changed_domains": sorted({row.domain for row in audit_diff}),
+                    "risk": record.risk if record is not None else "unknown",
+                    "terminal_error": audit_error,
+                },
+                job_id=request_id or review_id,
+                result=audit_result,
+                duration_ms=max(0, int((time.monotonic() - started_at) * 1000)),
+                correlation_id=review_id,
+            )
+
+        def persist_terminal_status_with_audit(
+            status: str,
+            *,
+            uncertainty_reason: str | None = None,
+        ) -> None:
+            nonlocal terminal_audit_managed
+            if request_id is None:
+                raise RuntimeError("policy apply request id missing")
+            if self.audit is None:
+                updated = self.storage.set_policy_apply_status(
+                    request_id,
+                    status,
+                    expected_status="applying",
+                    uncertainty_reason=uncertainty_reason,
+                )
+                if not updated:
+                    raise RuntimeError("policy apply terminal transition failed")
+                return
+            terminal_audit_managed = True
+            connection = self.storage.connect()
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                updated = self.storage.set_policy_apply_status_in_transaction(
+                    connection,
+                    request_id,
+                    status,
+                    expected_status="applying",
+                    uncertainty_reason=uncertainty_reason,
+                )
+                if not updated:
+                    raise RuntimeError("policy apply terminal transition failed")
+                self.audit.append_in_transaction(connection, build_audit_event())
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+
         try:
             record = self.storage.get_policy_review(review_id)
             if record is None or record.host_id != host_id or record.actor_subject != actor_subject:
@@ -637,27 +695,22 @@ class PolicyControlService:
                     now=current,
                 )
             except Exception:
-                self.storage.set_policy_apply_status(
-                    request_id,
-                    "unknown",
-                    expected_status="applying",
-                )
                 audit_result = "unknown"
+                audit_error = "coordinator_exception"
+                persist_terminal_status_with_audit("unknown")
                 raise
             final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
-            self.storage.set_policy_apply_status(
-                request_id,
-                final_status,
-                expected_status="applying",
-                uncertainty_reason=(
-                    outcome.uncertainty_reason if final_status == "unknown" else None
-                ),
-            )
             audit_result = final_status
             audit_error = (
                 outcome.uncertainty_reason or "unknown"
                 if final_status == "unknown"
                 else None
+            )
+            persist_terminal_status_with_audit(
+                final_status,
+                uncertainty_reason=(
+                    outcome.uncertainty_reason if final_status == "unknown" else None
+                ),
             )
             return PolicyApplyOutcome(
                 final_status,
@@ -665,21 +718,5 @@ class PolicyControlService:
                 outcome.uncertainty_reason if final_status == "unknown" else None,
             )
         finally:
-            if self.audit is not None:
-                self.audit.append(
-                    AuditEvent(
-                        timestamp=datetime.now(UTC).isoformat(),
-                        actor=actor_subject,
-                        host_id=host_id,
-                        operation="policy_apply",
-                        args_summary={
-                            "changed_domains": sorted({row.domain for row in audit_diff}),
-                            "risk": record.risk if record is not None else "unknown",
-                            "terminal_error": audit_error,
-                        },
-                        job_id=request_id or review_id,
-                        result=audit_result,
-                        duration_ms=max(0, int((time.monotonic() - started_at) * 1000)),
-                        correlation_id=review_id,
-                    )
-                )
+            if self.audit is not None and not terminal_audit_managed:
+                self.audit.append(build_audit_event())
