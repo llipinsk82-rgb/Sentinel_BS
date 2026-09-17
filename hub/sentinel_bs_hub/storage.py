@@ -509,13 +509,55 @@ class SQLiteStorage:
             for row in rows
         ]
 
+    def recover_policy_apply_after_audit_failure(
+        self,
+        apply_id: str,
+        *,
+        recovered_at: datetime | None = None,
+    ) -> bool:
+        transitioned_at = recovered_at or datetime.now(UTC)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                UPDATE policy_applies
+                SET status='unknown', uncertainty_reason=NULL
+                WHERE apply_id=? AND status='applying'
+                """,
+                (apply_id,),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
+            connection.execute(
+                """
+                INSERT INTO policy_apply_transitions
+                    (apply_id, from_status, to_status, observed_config_digest, created_at)
+                VALUES (?, 'applying', 'unknown', NULL, ?)
+                """,
+                (apply_id, transitioned_at.isoformat()),
+            )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def recover_inflight_policy_applies(self, *, now: datetime | None = None) -> int:
         transitioned_at = now or datetime.now(UTC)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
-                "SELECT apply_id FROM policy_applies WHERE status='applying' ORDER BY apply_id"
+                """
+                SELECT apply_id, review_id, host_id, actor_subject
+                FROM policy_applies
+                WHERE status='applying'
+                ORDER BY apply_id
+                """
             ).fetchall()
             if not rows:
                 connection.commit()
@@ -530,6 +572,34 @@ class SQLiteStorage:
                 VALUES (?, 'applying', 'unknown', NULL, ?)
                 """,
                 [(row["apply_id"], transitioned_at.isoformat()) for row in rows],
+            )
+            audit_summary = json.dumps(
+                {
+                    "changed_domains": [],
+                    "risk": "unknown",
+                    "terminal_error": "hub_restart_recovery",
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            connection.executemany(
+                """
+                INSERT INTO audit_events
+                    (timestamp, actor, host_id, operation, args_summary_json,
+                     job_id, result, duration_ms, correlation_id)
+                VALUES (?, ?, ?, 'policy_apply', ?, ?, 'unknown', 0, ?)
+                """,
+                [
+                    (
+                        transitioned_at.isoformat(),
+                        row["actor_subject"],
+                        row["host_id"],
+                        audit_summary,
+                        row["apply_id"],
+                        row["review_id"],
+                    )
+                    for row in rows
+                ],
             )
             connection.commit()
             return len(rows)

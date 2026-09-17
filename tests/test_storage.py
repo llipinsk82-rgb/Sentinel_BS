@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from sentinel_bs_hub.models import HostRecord, HostStatus
 from sentinel_bs_hub.storage import ActivePolicyApplyConflict, SQLiteStorage
 
@@ -105,8 +107,11 @@ def test_policy_review_ledger_is_immutable_and_conflicts_on_stale_base(tmp_path)
 
 
 def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
+    AuditLog(storage).initialize()
     now = datetime(2026, 9, 16, 1, 0, tzinfo=UTC)
     def add(apply_id: str, status: str) -> None:
         storage.create_policy_apply(
@@ -215,8 +220,11 @@ def test_active_policy_apply_lookup_includes_unknown_and_owner_ack_incidents(tmp
 
 
 def test_unknown_reconciliation_preserves_append_only_transition_evidence(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
+    AuditLog(storage).initialize()
     now = datetime(2026, 9, 16, 3, 0, tzinfo=UTC)
     storage.create_policy_apply(
         apply_id="apply-history",
@@ -361,3 +369,62 @@ def test_policy_apply_state_unknown_reason_is_durable_and_not_auto_reconciled(tm
     assert still_unknown is not None
     assert still_unknown.status == "unknown"
     assert still_unknown.uncertainty_reason == "policy_apply_state_unknown"
+
+
+def test_inflight_recovery_writes_initiating_policy_audit_atomically(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    now = datetime(2026, 9, 18, 0, 40, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-recovery-audit",
+        review_id="review-recovery-audit",
+        host_id="host-recovery-audit",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )
+
+    assert storage.recover_inflight_policy_applies(now=now) == 1
+    events = audit.recent(host_id="host-recovery-audit", operation="policy_apply", limit=10)
+    assert len(events) == 1
+    assert events[0].actor == "owner-sub"
+    assert events[0].job_id == "apply-recovery-audit"
+    assert events[0].correlation_id == "review-recovery-audit"
+    assert events[0].result == "unknown"
+    assert events[0].args_summary == {
+        "changed_domains": [],
+        "risk": "unknown",
+        "terminal_error": "hub_restart_recovery",
+    }
+
+
+def test_inflight_recovery_rolls_back_if_recovery_audit_cannot_persist(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    AuditLog(storage).initialize()
+    now = datetime(2026, 9, 18, 0, 41, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-recovery-atomic",
+        review_id="review-recovery-atomic",
+        host_id="host-recovery-atomic",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+    )
+    with storage.connect() as connection:
+        connection.execute("DROP TABLE audit_events")
+
+    with pytest.raises(Exception):
+        storage.recover_inflight_policy_applies(now=now)
+    assert storage.get_policy_apply("apply-recovery-atomic").status == "applying"
+    assert storage.list_policy_apply_transitions("apply-recovery-atomic") == []

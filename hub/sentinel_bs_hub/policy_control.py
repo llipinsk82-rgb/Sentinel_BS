@@ -706,12 +706,17 @@ class PolicyControlService:
                 if final_status == "unknown"
                 else None
             )
-            persist_terminal_status_with_audit(
-                final_status,
-                uncertainty_reason=(
-                    outcome.uncertainty_reason if final_status == "unknown" else None
-                ),
-            )
+            try:
+                persist_terminal_status_with_audit(
+                    final_status,
+                    uncertainty_reason=(
+                        outcome.uncertainty_reason if final_status == "unknown" else None
+                    ),
+                )
+            except Exception:
+                if request_id is not None:
+                    self.storage.recover_policy_apply_after_audit_failure(request_id)
+                raise
             return PolicyApplyOutcome(
                 final_status,
                 outcome.observed_config_digest,

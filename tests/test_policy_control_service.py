@@ -801,6 +801,8 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
 
     active = storage.get_active_policy_apply_for_host(host_id)
     assert active is not None
-    assert active.status == "applying"
-    assert storage.recover_inflight_policy_applies() == 1
-    assert storage.get_policy_apply(active.apply_id).status == "unknown"
+    assert active.status == "unknown"
+    transitions = storage.list_policy_apply_transitions(active.apply_id)
+    assert [(row.from_status, row.to_status) for row in transitions] == [
+        ("applying", "unknown")
+    ]
