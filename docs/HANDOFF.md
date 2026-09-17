@@ -1,3 +1,12 @@
+# R15 FINAL checkpoint — 2026-09-18 00:40 Europe/London
+
+- Canonical Asana CURRENT remains `FINAL: Full source gates + Codex re-review` (`1218542197852509`). Release Gate is CLOSED; production untouched.
+- Exact feature code commit: `b3465512b1b93666411a4fb4b9ee7b9916c54111` (`fix: recover policy apply audit failures`), pushed local=origin feature; `origin/main` remains `8165195f4e6fe072238a8fb27ff5a328ad2a2650`.
+- R15 findings fixed: terminal policy_apply status+audit persistence failure is bounded live to durable `unknown` with append-only transition evidence; startup inflight `applying -> unknown` recovery atomically writes transition plus one redacted initiating `policy_apply` audit event and rolls back if audit insertion fails.
+- Focused storage/policy-control gate: 30/30 PASS on Python 3.12 and 30/30 PASS on Python 3.13.
+- Full exact-code source gate: Python 3.12 = 443/443 PASS, pip check PASS, compileall PASS; Python 3.13 = 443/443 PASS, pip check PASS, compileall PASS; only 2 known upstream deprecation warnings per runtime; `git diff --check` PASS.
+- NEXT: commit/push this HANDOFF checkpoint, refresh Draft PR #1 to exact new head/evidence, request fresh whole-branch `@codex review`. Do not enter Release Gate unless independent exact-head result is BLOCKER=0 IMPORTANT=0 RELEASE_READY=yes.
+
 
 ## 2026-09-17 — R11 trusted enrollment recovery
 
