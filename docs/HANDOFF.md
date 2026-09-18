@@ -1012,3 +1012,9 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - After the generic unknown is durably persisted, PolicyControlService performs bounded same-session reconciliation attempts (immediate, then 0.5s/2s/5s delays) and retries only transient policy/session/timeout failures. Unexpected programming/storage/audit exceptions are not swallowed.
 - TDD evidence: dedicated same-live-session regression was RED before implementation and GREEN after; coordinator tagging regression added. Full source gate: 457/457 PASS on Python 3.12 and 457/457 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
 - NEXT R23 findings remain: atomic owner-ack actor audit and prototype/duplicate-safe service draft serialization. Release Gate remains CLOSED.
+
+### 2026-09-18 — R23 atomic owner acknowledgement audit
+- Owner acknowledgement of `applied_after_unknown_awaiting_owner_ack` now preserves the verified panel actor and writes a redacted `policy_acknowledge_reconciled` audit event in the same SQLite transaction as the status transition and transition-history row.
+- Audit failure rolls the acknowledgement status and transition history back together, preserving the safety hold. The panel audit operation allowlist/filter exposes the new acknowledgement operation.
+- Regression verifies exact acknowledgement actor/evidence and injected audit-write rollback. Full source gate: 459/459 PASS on Python 3.12 and 459/459 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
+- NEXT: R23 prototype/duplicate-safe service draft serialization, then fresh exact-head independent whole-branch review. Release Gate remains CLOSED.

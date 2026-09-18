@@ -902,3 +902,75 @@ async def test_generic_unknown_apply_retries_live_reconciliation_without_reconne
     assert calls == 2
     assert resolved_apply_id is not None
     assert storage.get_policy_apply(resolved_apply_id).status == "applied_after_unknown_awaiting_owner_ack"
+
+
+
+def test_owner_ack_persists_actor_audit_atomically(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "owner-ack.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    host_id = "00000000-0000-0000-0000-000000000551"
+    apply_id = "00000000-0000-0000-0000-000000000552"
+    actor = "cf-access:owner-ack-r23"
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-000000000553",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="cf-access:original-actor",
+        status="applied_after_unknown_awaiting_owner_ack",
+        created_at=datetime.now(UTC),
+    )
+
+    assert service.acknowledge_reconciled_apply(host_id, apply_id, actor)
+    assert storage.get_policy_apply(apply_id).status == "applied"
+    events = audit.recent(host_id=host_id, operation="policy_acknowledge_reconciled", limit=10)
+    assert len(events) == 1
+    assert events[0].actor == actor
+    assert events[0].job_id == apply_id
+    assert events[0].result == "applied"
+    assert events[0].args_summary == {"observed_config_digest": "b" * 64}
+
+
+def test_owner_ack_audit_failure_rolls_back_status_and_transition(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "owner-ack-fail.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    host_id = "00000000-0000-0000-0000-000000000561"
+    apply_id = "00000000-0000-0000-0000-000000000562"
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-000000000563",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="cf-access:original-actor",
+        status="applied_after_unknown_awaiting_owner_ack",
+        created_at=datetime.now(UTC),
+    )
+
+    def fail_append(*args, **kwargs):
+        raise RuntimeError("audit write failed")
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_append)
+    with pytest.raises(RuntimeError, match="audit write failed"):
+        service.acknowledge_reconciled_apply(host_id, apply_id, "cf-access:owner")
+    assert storage.get_policy_apply(apply_id).status == "applied_after_unknown_awaiting_owner_ack"
+    assert storage.list_policy_apply_transitions(apply_id) == []

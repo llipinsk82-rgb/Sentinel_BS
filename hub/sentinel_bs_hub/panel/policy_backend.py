@@ -125,5 +125,4 @@ class HubPolicyPanelBackend:
 
 
     async def acknowledge(self, host_id: str, apply_id: str, actor: str) -> bool:
-        del actor  # owner/Origin/CSRF gate is enforced by the panel route.
-        return self.service.storage.acknowledge_policy_apply(apply_id, host_id)
+        return self.service.acknowledge_reconciled_apply(host_id, apply_id, actor)

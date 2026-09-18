@@ -390,6 +390,61 @@ class PolicyControlService:
                 await asyncio.sleep(_POLICY_LIVE_RECONCILE_RETRY_DELAYS[attempt])
         return []
 
+    def acknowledge_reconciled_apply(
+        self, host_id: str, apply_id: str, actor_subject: str
+    ) -> bool:
+        connection = self.storage.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT desired_config_digest, status FROM policy_applies WHERE apply_id=? AND host_id=?",
+                (apply_id, host_id),
+            ).fetchone()
+            if row is None or row["status"] != "applied_after_unknown_awaiting_owner_ack":
+                connection.rollback()
+                return False
+            cursor = connection.execute(
+                """
+                UPDATE policy_applies SET status='applied'
+                WHERE apply_id=? AND host_id=? AND status='applied_after_unknown_awaiting_owner_ack'
+                """,
+                (apply_id, host_id),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
+            transitioned_at = datetime.now(UTC)
+            connection.execute(
+                """
+                INSERT INTO policy_apply_transitions
+                    (apply_id, from_status, to_status, observed_config_digest, created_at)
+                VALUES (?, 'applied_after_unknown_awaiting_owner_ack', 'applied', ?, ?)
+                """,
+                (apply_id, row["desired_config_digest"], transitioned_at.isoformat()),
+            )
+            if self.audit is not None:
+                self.audit.append_in_transaction(
+                    connection,
+                    AuditEvent(
+                        timestamp=transitioned_at.isoformat(),
+                        actor=actor_subject,
+                        host_id=host_id,
+                        operation="policy_acknowledge_reconciled",
+                        args_summary={"observed_config_digest": row["desired_config_digest"]},
+                        job_id=apply_id,
+                        result="applied",
+                        duration_ms=0,
+                        correlation_id=apply_id,
+                    ),
+                )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     async def reconcile_unknown_for_host(
         self, host_id: str, *, now: int | None = None
     ) -> list[tuple[str, str]]:
