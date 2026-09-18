@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import pwd
@@ -159,6 +161,49 @@ def _under(root: Path, absolute: str) -> Path:
 
 def _live_root(root: Path) -> bool:
     return root.resolve() == Path("/")
+
+
+@contextmanager
+def _agent_policy_transaction_lock(root: Path):
+    trust_dir = _under(root, "/etc/sentinel-bs")
+    try:
+        directory_info = trust_dir.lstat()
+    except OSError as exc:
+        raise InstallError("policy lock directory unavailable") from exc
+    expected_uid = 0 if _live_root(root) else directory_info.st_uid
+    if (
+        stat.S_ISLNK(directory_info.st_mode)
+        or not stat.S_ISDIR(directory_info.st_mode)
+        or directory_info.st_uid != expected_uid
+        or stat.S_IMODE(directory_info.st_mode) & 0o022
+    ):
+        raise InstallError("policy lock directory invalid")
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_flags |= getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = -1
+    lock_fd = -1
+    try:
+        dir_fd = os.open(trust_dir, dir_flags)
+        lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(".policy-control.lock", lock_flags, 0o600, dir_fd=dir_fd)
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != expected_uid:
+            raise InstallError("policy lock file invalid")
+        if stat.S_IMODE(lock_info.st_mode) != 0o600:
+            os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    except OSError as exc:
+        raise InstallError("policy lock unavailable") from exc
+    finally:
+        if lock_fd >= 0:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
+        if dir_fd >= 0:
+            os.close(dir_fd)
 
 
 def _run(command: Sequence[str], *, env: dict[str, str] | None = None) -> None:
@@ -752,12 +797,17 @@ def rollback_release(
     if role == "agent":
         config_path = _under(root, "/etc/sentinel-bs/config.yaml")
         if current.exists() and config_path.is_file():
-            try:
-                _validate_agent_config(release_dir, config_path, existing=True)
-            except InstallError as exc:
-                raise InstallError("agent config incompatible with rollback target") from exc
-            _validate_agent_rollback_file_paths(current.resolve(), config_path)
-    _atomic_current(current, release_dir)
+            with _agent_policy_transaction_lock(root):
+                try:
+                    _validate_agent_config(release_dir, config_path, existing=True)
+                except InstallError as exc:
+                    raise InstallError("agent config incompatible with rollback target") from exc
+                _validate_agent_rollback_file_paths(current.resolve(), config_path)
+                _atomic_current(current, release_dir)
+        else:
+            _atomic_current(current, release_dir)
+    else:
+        _atomic_current(current, release_dir)
     if _live_root(root) and not no_systemctl:
         if role == "hub":
             _run(["systemctl", "restart", "sentinel-bs-hub.service"])

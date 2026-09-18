@@ -1,6 +1,8 @@
 import os
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1050,6 +1052,58 @@ def test_agent_rollback_validates_complete_config_with_target_runtime(tmp_path) 
         rollback_release(root, "7" * 40, role="agent", no_systemctl=True)
 
     assert (root / "opt/sentinel-bs/current").resolve().name == "8" * 40
+
+
+def test_agent_rollback_holds_policy_transaction_lock_through_activation(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+    from sentinel_bs_agent.policy_trust import policy_transaction_lock
+
+    root = tmp_path / "root-rollback-policy-lock"
+    first = _release(tmp_path, "9" * 40)
+    second = _release(tmp_path, "a" * 40)
+    config = tmp_path / "rollback-lock-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    install_release(
+        first, target_root=root, role="agent", config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    install_release(
+        second, target_root=root, role="agent", config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    current = root / "opt/sentinel-bs/current"
+    trust_dir = root / "etc/sentinel-bs"
+    result: list[object] = []
+    validation_called = threading.Event()
+    original_validate = install_module._validate_agent_rollback_file_paths
+
+    def record_validation(current_release, config_path) -> None:
+        validation_called.set()
+        original_validate(current_release, config_path)
+
+    monkeypatch.setattr(install_module, "_validate_agent_rollback_file_paths", record_validation)
+
+    def run_rollback() -> None:
+        try:
+            result.append(rollback_release(root, "9" * 40, role="agent", no_systemctl=True))
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            result.append(exc)
+
+    with policy_transaction_lock(trust_dir, expected_uid=os.geteuid()):
+        worker = threading.Thread(target=run_rollback, daemon=True)
+        worker.start()
+        assert not validation_called.wait(timeout=1.0), "rollback validation bypassed the policy transaction lock"
+        assert worker.is_alive()
+        assert current.resolve().name == "a" * 40
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert result and not isinstance(result[0], BaseException)
+    assert current.resolve().name == "9" * 40
 
 
 def test_installer_parser_accepts_repeatable_panel_owner_subject() -> None:
