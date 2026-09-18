@@ -31,6 +31,8 @@ def _unb64u(value: str) -> bytes:
         raise PolicySecurityError(_FORBIDDEN) from exc
 
 def _origin(value: str) -> str:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise ValueError("invalid panel public origin")
     raw=value.strip(); parsed=urlsplit(raw)
     try: port=parsed.port
     except ValueError as exc: raise ValueError("invalid panel public origin") from exc

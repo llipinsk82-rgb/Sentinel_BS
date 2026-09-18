@@ -68,6 +68,8 @@ def _owner_subjects_from_source(path: Path) -> str:
 
 
 def _validate_panel_public_origin(value: str) -> None:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise InstallError("invalid panel public origin")
     raw = value.strip()
     try:
         parsed = urlsplit(raw)
