@@ -80,6 +80,8 @@ def _validate_panel_public_origin(value: str) -> None:
         or parsed.password is not None
         or port is not None
         or parsed.netloc.endswith(":")
+        or parsed.netloc != parsed.netloc.lower()
+        or any(ord(char) > 127 for char in parsed.hostname)
         or parsed.path not in {"", "/"}
         or parsed.query
         or parsed.fragment
@@ -805,16 +807,18 @@ def rollback_release(
                     raise InstallError("agent config incompatible with rollback target") from exc
                 _validate_agent_rollback_file_paths(current.resolve(), config_path)
                 _atomic_current(current, release_dir)
+                if _live_root(root) and not no_systemctl:
+                    _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
+                    _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
         else:
             _atomic_current(current, release_dir)
+            if _live_root(root) and not no_systemctl:
+                _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
+                _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
     else:
         _atomic_current(current, release_dir)
-    if _live_root(root) and not no_systemctl:
-        if role == "hub":
+        if _live_root(root) and not no_systemctl:
             _run(["systemctl", "restart", "sentinel-bs-hub.service"])
-        else:
-            _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
-            _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
     return release_dir
 
 

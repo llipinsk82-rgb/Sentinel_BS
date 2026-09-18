@@ -132,7 +132,20 @@
   document.body.addEventListener('change', (event) => markPolicyDirty(event.target));
   document.body.addEventListener('submit', (event) => {
     const form = event.target.closest && event.target.closest('[data-policy-form]');
-    if (form) syncPolicyDraft(form);
+    if (!form) return;
+    try {
+      syncPolicyDraft(form);
+    } catch (error) {
+      event.preventDefault();
+      const duplicate = error instanceof Error && error.message === 'Duplicate service name';
+      if (duplicate) {
+        const names = Array.from(form.querySelectorAll('[data-policy-service-name]'));
+        const seen = new Set();
+        const repeated = names.find((input) => seen.has(input.value) || !seen.add(input.value));
+        if (repeated) repeated.setCustomValidity('Service name must be unique');
+      }
+      form.reportValidity();
+    }
   }, true);
   document.body.addEventListener('click', (event) => {
     const link = event.target.closest && event.target.closest('a[href]');

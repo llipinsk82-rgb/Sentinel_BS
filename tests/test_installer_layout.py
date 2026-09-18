@@ -605,6 +605,15 @@ def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> Non
     assert [p.read_bytes() for p in paths] == before
 
 
+@pytest.mark.parametrize("origin", ["https://HUB.blackserv.eu", "https://bücher.example"])
+def test_hub_policy_manager_rejects_noncanonical_public_origin(tmp_path, origin) -> None:
+    source = _release(tmp_path, "0f" * 20)
+    owner = tmp_path / "owners-noncanonical-origin.json"
+    owner.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+    with pytest.raises(InstallError, match="public origin"):
+        install_release(source, target_root=tmp_path / "root-noncanonical-origin", role="hub", panel_auth_mode="cloudflare-access", panel_trusted_proxy_cidrs="192.168.1.100/32", panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com", panel_cf_access_aud="panel-aud", policy_manager_mode="enabled", panel_public_origin=origin, panel_owner_subjects_source=owner, no_systemctl=True, venv_builder=_fake_venv_builder)
+
+
 @pytest.mark.parametrize("invalid_origin", ["https://hub.blackserv.eu:443", "https://hub.blackserv.eu:"])
 def test_hub_policy_manager_rejects_invalid_public_origin_before_persistent_config_change(tmp_path, invalid_origin) -> None:
     first = _release(tmp_path, "d1" * 20)
@@ -1105,6 +1114,45 @@ def test_agent_rollback_holds_policy_transaction_lock_through_activation(tmp_pat
     assert not worker.is_alive()
     assert result and not isinstance(result[0], BaseException)
     assert current.resolve().name == "9" * 40
+
+
+def test_agent_rollback_holds_policy_lock_through_service_handoff(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+    from sentinel_bs_agent.policy_trust import policy_transaction_lock
+
+    root = tmp_path / "root-rollback-handoff-lock"
+    first = _release(tmp_path, "b" * 40)
+    second = _release(tmp_path, "c" * 40)
+    config = tmp_path / "rollback-handoff-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(first, target_root=root, role="agent", config_source=config, hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True, no_systemctl=True, venv_builder=_fake_venv_builder)
+    install_release(second, target_root=root, role="agent", config_source=None, hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True, no_systemctl=True, venv_builder=_fake_venv_builder)
+
+    handoff_entered = threading.Event()
+    release_handoff = threading.Event()
+    monkeypatch.setattr(install_module, "_live_root", lambda _root: True)
+    def blocking_run(argv):
+        if argv == ["systemctl", "try-restart", "sentinel-bs-agent.service"]:
+            handoff_entered.set()
+            assert release_handoff.wait(timeout=5)
+    monkeypatch.setattr(install_module, "_run", blocking_run)
+
+    result = []
+    worker = threading.Thread(target=lambda: result.append(rollback_release(root, "b" * 40, role="agent", no_systemctl=False)), daemon=True)
+    worker.start()
+    assert handoff_entered.wait(timeout=5)
+
+    acquired = threading.Event()
+    def competing_policy_mutation():
+        with policy_transaction_lock(root / "etc/sentinel-bs", expected_uid=os.geteuid()):
+            acquired.set()
+    competitor = threading.Thread(target=competing_policy_mutation, daemon=True)
+    competitor.start()
+    assert not acquired.wait(timeout=0.25), "policy lock released before service handoff completed"
+    release_handoff.set()
+    worker.join(timeout=5); competitor.join(timeout=5)
+    assert not worker.is_alive() and not competitor.is_alive()
+    assert acquired.is_set()
 
 
 def test_installer_parser_accepts_repeatable_panel_owner_subject() -> None:

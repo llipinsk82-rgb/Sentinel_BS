@@ -394,6 +394,10 @@ def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
     assert "seenServiceNames.has(name)" in script
     assert "Object.defineProperty(services, name" in script
     assert "Duplicate service name" in script
+    assert "syncPolicyDraft(form)" in script
+    assert "catch (error)" in script
+    assert "event.preventDefault()" in script
+    assert "form.reportValidity()" in script
 
 
 def test_applied_state_updates_trusted_policy_version_oob(tmp_path):

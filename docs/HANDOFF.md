@@ -1038,3 +1038,9 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - TDD RED reproduced `https://hub.blackserv.eu:` being accepted while explicit `:443` was already rejected. The regression parametrizes both invalid origins and verifies `current` plus `hub.env` remain unchanged.
 - Installer layout gate: 38/38 PASS on Python 3.12 and 38/38 on Python 3.13; `pip check` PASS x2. Full source gate: 466/466 PASS on Python 3.12 and 466/466 on Python 3.13; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
 - Both R24 IMPORTANT findings are implemented. NEXT: commit/push exact feature head, resolve R24 Codex threads, refresh Draft PR #1, and request a fresh independent exact-head whole-branch review. Release Gate remains CLOSED until BLOCKER=0, IMPORTANT=0, RELEASE_READY=yes.
+
+### R25 independent review fixes — 2026-09-18
+- Fixed rollback race: Agent rollback now keeps the shared policy transaction lock through `current` activation and the Agent/privileged service handoff, so a queued policy mutation cannot invalidate rollback validation between pointer switch and runtime takeover.
+- Policy editor now fails closed when service-name serialization detects a duplicate: submit is cancelled, duplicate input receives validity feedback, and stale hidden `desired_policy_json` is not sent by HTMX.
+- Panel public origin validation now rejects browser-noncanonical host spellings (uppercase host/netloc and raw non-ASCII/IDNA input) consistently in installer and runtime security loading; existing empty-port rejection remains.
+- Evidence: focused security/installer/panel bundle 67/67 PASS on Python 3.12 and 3.13; full source 471/471 PASS on both; pip check, compileall, git diff --check PASS. Production untouched.

@@ -66,3 +66,17 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
             enforce_root_owner=False,
             expected_group_gid=os.getgid(),
         )
+
+
+@pytest.mark.parametrize("origin", [
+    "https://HUB.example",
+    "https://bücher.example",
+])
+def test_policy_security_rejects_noncanonical_browser_origin(tmp_path, origin) -> None:
+    owners, csrf, signing = _files(tmp_path)
+    with pytest.raises(ValueError, match="public origin"):
+        PolicyManagerSecuritySettings.from_values(
+            mode="enabled", panel_auth_mode="cloudflare-access", public_origin=origin,
+            owner_subjects_file=owners, csrf_secret_file=csrf, signing_key_file=signing,
+            enforce_root_owner=False, expected_group_gid=os.getgid(),
+        )
