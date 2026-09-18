@@ -48,6 +48,7 @@ def test_activate_services_defers_agent_until_identity_exists(monkeypatch) -> No
     assert calls == [
         ["systemctl", "daemon-reload"],
         ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "stop", "sentinel-bs-privileged.service"],
     ]
 
 
@@ -60,6 +61,7 @@ def test_activate_services_restarts_enrolled_agent(monkeypatch) -> None:
     assert calls == [
         ["systemctl", "daemon-reload"],
         ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "stop", "sentinel-bs-privileged.service"],
         ["systemctl", "enable", "sentinel-bs-agent.service"],
         ["systemctl", "restart", "sentinel-bs-agent.service"],
     ]
