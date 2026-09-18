@@ -697,7 +697,15 @@ class PolicyControlService:
             except Exception:
                 audit_result = "unknown"
                 audit_error = "coordinator_exception"
-                persist_terminal_status_with_audit("unknown")
+                try:
+                    persist_terminal_status_with_audit("unknown")
+                except Exception:
+                    if request_id is not None:
+                        self.storage.recover_policy_apply_after_audit_failure(
+                            request_id,
+                            terminal_error="coordinator_exception",
+                        )
+                    raise
                 raise
             final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
             audit_result = final_status
@@ -715,7 +723,12 @@ class PolicyControlService:
                 )
             except Exception:
                 if request_id is not None:
-                    self.storage.recover_policy_apply_after_audit_failure(request_id)
+                    self.storage.recover_policy_apply_after_audit_failure(
+                        request_id,
+                        uncertainty_reason=(
+                            outcome.uncertainty_reason if final_status == "unknown" else None
+                        ),
+                    )
                 raise
             return PolicyApplyOutcome(
                 final_status,

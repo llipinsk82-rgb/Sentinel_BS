@@ -513,19 +513,35 @@ class SQLiteStorage:
         self,
         apply_id: str,
         *,
+        uncertainty_reason: str | None = None,
+        terminal_error: str = "audit_persistence_failure",
         recovered_at: datetime | None = None,
     ) -> bool:
+        if uncertainty_reason not in {None, "policy_apply_state_unknown"}:
+            raise ValueError("invalid policy apply uncertainty reason")
         transitioned_at = recovered_at or datetime.now(UTC)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT a.review_id, a.host_id, a.actor_subject, r.diff_json, r.risk
+                FROM policy_applies AS a
+                LEFT JOIN policy_reviews AS r ON r.review_id = a.review_id
+                WHERE a.apply_id=? AND a.status='applying'
+                """,
+                (apply_id,),
+            ).fetchone()
+            if row is None:
+                connection.rollback()
+                return False
             cursor = connection.execute(
                 """
                 UPDATE policy_applies
-                SET status='unknown', uncertainty_reason=NULL
+                SET status='unknown', uncertainty_reason=?
                 WHERE apply_id=? AND status='applying'
                 """,
-                (apply_id,),
+                (uncertainty_reason, apply_id),
             )
             if cursor.rowcount != 1:
                 connection.rollback()
@@ -537,6 +553,32 @@ class SQLiteStorage:
                 VALUES (?, 'applying', 'unknown', NULL, ?)
                 """,
                 (apply_id, transitioned_at.isoformat()),
+            )
+            diff = json.loads(row["diff_json"]) if row["diff_json"] else []
+            audit_summary = json.dumps(
+                {
+                    "changed_domains": sorted({item["domain"] for item in diff}),
+                    "risk": row["risk"] or "unknown",
+                    "terminal_error": terminal_error,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            connection.execute(
+                """
+                INSERT INTO audit_events
+                    (timestamp, actor, host_id, operation, args_summary_json,
+                     job_id, result, duration_ms, correlation_id)
+                VALUES (?, ?, ?, 'policy_apply', ?, ?, 'unknown', 0, ?)
+                """,
+                (
+                    transitioned_at.isoformat(),
+                    row["actor_subject"],
+                    row["host_id"],
+                    audit_summary,
+                    apply_id,
+                    row["review_id"],
+                ),
             )
             connection.commit()
             return True
@@ -553,10 +595,12 @@ class SQLiteStorage:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT apply_id, review_id, host_id, actor_subject
-                FROM policy_applies
-                WHERE status='applying'
-                ORDER BY apply_id
+                SELECT a.apply_id, a.review_id, a.host_id, a.actor_subject,
+                       r.diff_json, r.risk
+                FROM policy_applies AS a
+                LEFT JOIN policy_reviews AS r ON r.review_id = a.review_id
+                WHERE a.status='applying'
+                ORDER BY a.apply_id
                 """
             ).fetchall()
             if not rows:
@@ -573,15 +617,6 @@ class SQLiteStorage:
                 """,
                 [(row["apply_id"], transitioned_at.isoformat()) for row in rows],
             )
-            audit_summary = json.dumps(
-                {
-                    "changed_domains": [],
-                    "risk": "unknown",
-                    "terminal_error": "hub_restart_recovery",
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            )
             connection.executemany(
                 """
                 INSERT INTO audit_events
@@ -594,7 +629,20 @@ class SQLiteStorage:
                         transitioned_at.isoformat(),
                         row["actor_subject"],
                         row["host_id"],
-                        audit_summary,
+                        json.dumps(
+                            {
+                                "changed_domains": sorted(
+                                    {
+                                        item["domain"]
+                                        for item in json.loads(row["diff_json"] or "[]")
+                                    }
+                                ),
+                                "risk": row["risk"] or "unknown",
+                                "terminal_error": "hub_restart_recovery",
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ),
                         row["apply_id"],
                         row["review_id"],
                     )

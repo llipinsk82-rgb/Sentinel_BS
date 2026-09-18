@@ -787,8 +787,16 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
         return PolicyApplyOutcome("applied", review.desired_config_digest)
 
     monkeypatch.setattr(service.coordinator, "apply", fake_apply)
-    with storage.connect() as connection:
-        connection.execute("DROP TABLE audit_events")
+    original_append = audit.append_in_transaction
+    failures = {"remaining": 1}
+
+    def fail_once(connection, event):
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise sqlite3.OperationalError("transient audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_once)
 
     with pytest.raises(sqlite3.OperationalError):
         await service.apply(
@@ -806,3 +814,8 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
     assert [(row.from_status, row.to_status) for row in transitions] == [
         ("applying", "unknown")
     ]
+    events = audit.recent(host_id=host_id, operation="policy_apply", limit=10)
+    assert len(events) == 1
+    assert events[0].result == "unknown"
+    assert events[0].args_summary["changed_domains"] == ["capabilities"]
+    assert events[0].args_summary["risk"] == "expands_access"

@@ -379,6 +379,18 @@ def test_inflight_recovery_writes_initiating_policy_audit_atomically(tmp_path) -
     audit = AuditLog(storage)
     audit.initialize()
     now = datetime(2026, 9, 18, 0, 40, tzinfo=UTC)
+    storage.create_policy_review(
+        host_id="host-recovery-audit",
+        review_id="review-recovery-audit",
+        base_config_digest="a" * 64,
+        desired_policy_json='{"version":1}',
+        desired_policy_digest="c" * 64,
+        desired_config_digest="b" * 64,
+        diff_json='[{"domain":"capabilities","op":"change"}]',
+        risk="high_risk",
+        actor_subject="owner-sub",
+        created_at=now,
+    )
     storage.create_policy_apply(
         apply_id="apply-recovery-audit",
         review_id="review-recovery-audit",
@@ -398,8 +410,8 @@ def test_inflight_recovery_writes_initiating_policy_audit_atomically(tmp_path) -
     assert events[0].correlation_id == "review-recovery-audit"
     assert events[0].result == "unknown"
     assert events[0].args_summary == {
-        "changed_domains": [],
-        "risk": "unknown",
+        "changed_domains": ["capabilities"],
+        "risk": "high_risk",
         "terminal_error": "hub_restart_recovery",
     }
 
@@ -428,3 +440,43 @@ def test_inflight_recovery_rolls_back_if_recovery_audit_cannot_persist(tmp_path)
         storage.recover_inflight_policy_applies(now=now)
     assert storage.get_policy_apply("apply-recovery-atomic").status == "applying"
     assert storage.list_policy_apply_transitions("apply-recovery-atomic") == []
+
+
+def test_live_audit_recovery_preserves_uncertainty_and_audits_review_scope(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
+    storage = SQLiteStorage(tmp_path / "live-recovery.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    now = datetime(2026, 9, 18, 1, 0, tzinfo=UTC)
+    storage.create_policy_review(
+        host_id="host-live-recovery", review_id="review-live-recovery",
+        base_config_digest="a" * 64, desired_policy_json='{"version":1}',
+        desired_policy_digest="c" * 64, desired_config_digest="b" * 64,
+        diff_json='[{"domain":"commands","op":"change"}]',
+        risk="high_risk", actor_subject="owner-sub", created_at=now,
+    )
+    storage.create_policy_apply(
+        apply_id="apply-live-recovery", review_id="review-live-recovery",
+        host_id="host-live-recovery", expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64, actor_subject="owner-sub",
+        status="applying", created_at=now,
+    )
+
+    assert storage.recover_policy_apply_after_audit_failure(
+        "apply-live-recovery",
+        uncertainty_reason="policy_apply_state_unknown",
+        recovered_at=now,
+    )
+    record = storage.get_policy_apply("apply-live-recovery")
+    assert record is not None
+    assert record.status == "unknown"
+    assert record.uncertainty_reason == "policy_apply_state_unknown"
+    events = audit.recent(host_id="host-live-recovery", operation="policy_apply", limit=10)
+    assert len(events) == 1
+    assert events[0].args_summary == {
+        "changed_domains": ["commands"],
+        "risk": "high_risk",
+        "terminal_error": "audit_persistence_failure",
+    }

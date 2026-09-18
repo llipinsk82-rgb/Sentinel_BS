@@ -960,3 +960,10 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 - Audit panel now accepts and exposes both `policy_apply` and `policy_reconcile_unknown` filters.
 - TDD RED reproduced both findings before implementation. Focused service/panel gate: 25/25 PASS on Python 3.12 and 25/25 on Python 3.13. Full source gate: 441/441 PASS on Python 3.12.14 and 441/441 on Python 3.13.5; `git diff --check` PASS.
 - Production remains untouched. Fresh independent exact-head review is still required before FINAL can close.
+
+
+## 2026-09-18 — R16 Codex exact-head audit-recovery fixes
+
+Fresh Codex review of exact PR head `bb1c951d2db4c12029fa1f148507c9aeb6c05bc4` found four IMPORTANT audit-recovery gaps. Fixed together: live terminal-audit recovery now preserves bounded `policy_apply_state_unknown`, atomically writes the initiating redacted `policy_apply` audit event with immutable review scope/risk, and the coordinator-exception path uses the same live recovery when terminal audit persistence fails. Startup `applying -> unknown` recovery now joins immutable `policy_reviews` so its audit event retains `changed_domains` and `risk` instead of empty/unknown placeholders. Recovery transition + audit remain one SQLite transaction and roll back together on persistence failure.
+
+Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python 3.12 and 3.13; full source gate 444/444 PASS on Python 3.12 and 444/444 PASS on Python 3.13; `pip check` PASS both; `compileall` PASS both; `git diff --check` PASS. Production untouched. Next mandatory step after commit/push is fresh exact-head Codex whole-branch review; Release Gate stays closed until BLOCKER=0, IMPORTANT=0, RELEASE_READY=yes.
