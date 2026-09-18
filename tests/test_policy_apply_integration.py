@@ -76,6 +76,29 @@ async def test_unknown_helper_reason_is_preserved_by_coordinator():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "session_unavailable"])
+async def test_apply_transport_uncertainty_is_tagged_for_live_reconciliation(failure):
+    from sentinel_bs_hub.sessions import SessionUnavailable
+
+    attest, signed, env, trust, _ = fixture()
+
+    class ApplyTransportUnavailableSessions(Sessions):
+        async def request_policy_apply(self, host, rid, payload, timeout=15):
+            if failure == "timeout":
+                raise TimeoutError("apply waiter expired")
+            raise SessionUnavailable(host)
+
+    coord = PolicyApplyCoordinator(
+        Storage(trust), ApplyTransportUnavailableSessions(attest, signed)
+    )
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "unknown"
+    assert out.retry_reconciliation is True
+    assert out.uncertainty_reason is None
+
+
+@pytest.mark.asyncio
 async def test_post_apply_attestation_failure_is_tagged_for_live_reconciliation():
     attest, signed, env, trust, _ = fixture()
 

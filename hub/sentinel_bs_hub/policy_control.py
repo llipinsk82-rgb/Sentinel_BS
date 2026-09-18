@@ -118,7 +118,7 @@ class PolicyApplyCoordinator:
                 timeout=timeout,
             )
         except (SessionUnavailable, TimeoutError):
-            return PolicyApplyOutcome("unknown", None)
+            return PolicyApplyOutcome("unknown", None, retry_reconciliation=True)
         hinted_terminal = result.status if result.status in {"failed", "conflict"} else None
         if (
             result.status == "unknown"
