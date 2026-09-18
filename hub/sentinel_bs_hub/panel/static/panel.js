@@ -48,14 +48,22 @@
         access: row.querySelector('[data-policy-access]').value,
       }));
     } else if (domain === 'services') {
-      const services = {};
+      const services = Object.create(null);
+      const seenServiceNames = new Set();
       form.querySelectorAll('[data-policy-row="service"]').forEach((row) => {
         const name = row.querySelector('[data-policy-service-name]').value;
-        services[name] = {
-          unit: row.querySelector('[data-policy-service-unit]').value,
-          actions: csvValues(row.querySelector('[data-policy-service-actions]').value),
-          privileged: row.querySelector('[data-policy-privileged]').checked,
-        };
+        if (seenServiceNames.has(name)) throw new Error('Duplicate service name');
+        seenServiceNames.add(name);
+        Object.defineProperty(services, name, {
+          value: {
+            unit: row.querySelector('[data-policy-service-unit]').value,
+            actions: csvValues(row.querySelector('[data-policy-service-actions]').value),
+            privileged: row.querySelector('[data-policy-privileged]').checked,
+          },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       });
       draft.services = services;
     } else if (domain === 'capabilities') {

@@ -390,6 +390,10 @@ def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
     assert "data-policy-add" in script
     assert "data-policy-remove" in script
     assert "data-policy-limit" in script
+    assert "Object.create(null)" in script
+    assert "seenServiceNames.has(name)" in script
+    assert "Object.defineProperty(services, name" in script
+    assert "Duplicate service name" in script
 
 
 def test_applied_state_updates_trusted_policy_version_oob(tmp_path):

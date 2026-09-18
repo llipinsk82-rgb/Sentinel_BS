@@ -1018,3 +1018,8 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - Audit failure rolls the acknowledgement status and transition history back together, preserving the safety hold. The panel audit operation allowlist/filter exposes the new acknowledgement operation.
 - Regression verifies exact acknowledgement actor/evidence and injected audit-write rollback. Full source gate: 459/459 PASS on Python 3.12 and 459/459 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
 - NEXT: R23 prototype/duplicate-safe service draft serialization, then fresh exact-head independent whole-branch review. Release Gate remains CLOSED.
+
+### 2026-09-18 — R23 prototype-safe and duplicate-safe service draft serialization
+- Policy Manager service draft serialization no longer uses a normal JavaScript object with assignment. It builds a null-prototype service map, rejects duplicate service names before serialization, and defines each key explicitly so valid prototype-looking names such as `__proto__` remain own enumerable JSON keys instead of mutating/disappearing through the object prototype setter.
+- Regression asserts the duplicate guard and prototype-safe construction are present in the shipped panel JS. Full source gate remains 459/459 PASS on Python 3.12 and 459/459 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
+- All three R23 IMPORTANT findings are now implemented; NEXT is exact-head commit/push, thread closure, PR refresh and fresh independent whole-branch review. Release Gate remains CLOSED pending BLOCKER=0 IMPORTANT=0 RELEASE_READY=yes.
