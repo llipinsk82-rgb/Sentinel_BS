@@ -6,12 +6,14 @@ import os
 import pwd
 import grp
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Callable, Sequence
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 
@@ -60,6 +62,90 @@ def _owner_subjects_from_source(path: Path) -> str:
         if isinstance(exc, InstallError):
             raise
         raise InstallError("invalid panel owner subjects source") from exc
+
+
+def _validate_panel_public_origin(value: str) -> None:
+    raw = value.strip()
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError as exc:
+        raise InstallError("invalid panel public origin") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise InstallError("invalid panel public origin")
+
+
+def _validate_existing_policy_security(root: Path) -> None:
+    etc_dir = _under(root, "/etc/sentinel-bs")
+    if not etc_dir.exists() and not etc_dir.is_symlink():
+        return
+    try:
+        parent_stat = etc_dir.lstat()
+    except OSError as exc:
+        raise InstallError("invalid policy security parent") from exc
+    if (
+        stat.S_ISLNK(parent_stat.st_mode)
+        or not stat.S_ISDIR(parent_stat.st_mode)
+        or stat.S_IMODE(parent_stat.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise InstallError("invalid policy security parent")
+
+    paths = (
+        (etc_dir / "panel-owner-subjects.json", None, True),
+        (etc_dir / "panel-csrf.secret", 32, False),
+        (etc_dir / "policy-signing.seed", 32, False),
+    )
+    existing = [item for item in paths if item[0].exists() or item[0].is_symlink()]
+    if not existing:
+        return
+
+    enforce_live_ownership = _live_root(root)
+    expected_uid: int | None = None
+    expected_gid: int | None = None
+    if enforce_live_ownership:
+        try:
+            expected_uid = pwd.getpwnam("root").pw_uid
+            expected_gid = grp.getgrnam("sentinel-bs-hub").gr_gid
+        except KeyError as exc:
+            raise InstallError("policy security ownership unavailable") from exc
+        if parent_stat.st_uid != expected_uid:
+            raise InstallError("invalid policy security parent owner")
+
+    for path, expected_size, is_owner_file in existing:
+        try:
+            file_stat = path.lstat()
+        except OSError as exc:
+            raise InstallError("invalid policy security file") from exc
+        if (
+            stat.S_ISLNK(file_stat.st_mode)
+            or not stat.S_ISREG(file_stat.st_mode)
+            or stat.S_IMODE(file_stat.st_mode) != 0o640
+        ):
+            raise InstallError("invalid policy security file")
+        if enforce_live_ownership and (
+            file_stat.st_uid != expected_uid or file_stat.st_gid != expected_gid
+        ):
+            raise InstallError("invalid policy security file ownership")
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise InstallError("invalid policy security file") from exc
+        if expected_size is not None and len(data) != expected_size:
+            raise InstallError("invalid policy security file size")
+        if is_owner_file:
+            try:
+                _owner_subjects_from_source(path)
+            except InstallError as exc:
+                raise InstallError("invalid policy security owner subjects") from exc
 
 
 def _under(root: Path, absolute: str) -> Path:
@@ -395,6 +481,7 @@ def _prepare_persistent_layout(
         if policy_manager_mode == "enabled":
             if panel_auth_mode != "cloudflare-access" or not panel_public_origin.strip():
                 raise InstallError("enabled policy manager requires Cloudflare panel auth and public origin")
+            _validate_panel_public_origin(panel_public_origin)
             owner_path = etc_dir / "panel-owner-subjects.json"
             csrf_path = etc_dir / "panel-csrf.secret"
             signing_path = etc_dir / "policy-signing.seed"
@@ -567,6 +654,9 @@ def install_release(
         raise InstallError("role must be hub or agent")
     source = Path(source_release).resolve()
     root = Path(target_root).resolve()
+    if role == "hub" and policy_manager_mode == "enabled":
+        _validate_panel_public_origin(panel_public_origin)
+        _validate_existing_policy_security(root)
     try:
         manifest = verify_manifest(source)
     except ReleaseVerificationError as exc:

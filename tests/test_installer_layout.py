@@ -603,6 +603,102 @@ def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> Non
     assert [p.read_bytes() for p in paths] == before
 
 
+def test_hub_policy_manager_rejects_invalid_public_origin_before_persistent_config_change(tmp_path) -> None:
+    first = _release(tmp_path, "d1" * 20)
+    second = _release(tmp_path, "d2" * 20)
+    root = tmp_path / "root-invalid-public-origin"
+    owner = tmp_path / "owners-origin.json"
+    owner.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+
+    install_release(
+        first, target_root=root, role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owner,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    before_current = current.resolve()
+    before_env = hub_env.read_bytes()
+
+    with pytest.raises(InstallError, match="public origin"):
+        install_release(
+            second, target_root=root, role="hub",
+            panel_auth_mode="cloudflare-access",
+            panel_trusted_proxy_cidrs="192.168.1.100/32",
+            panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+            panel_cf_access_aud="panel-aud",
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu:443",
+            no_systemctl=True, venv_builder=_fake_venv_builder,
+        )
+
+    assert current.resolve() == before_current
+    assert hub_env.read_bytes() == before_env
+
+
+@pytest.mark.parametrize("invalid_case", ["owner_mode", "csrf_size", "signing_symlink"])
+def test_hub_policy_manager_rejects_invalid_existing_security_material_before_upgrade(
+    tmp_path, invalid_case
+) -> None:
+    first = _release(tmp_path, "e1" * 20)
+    second = _release(tmp_path, "e2" * 20)
+    root = tmp_path / f"root-invalid-security-{invalid_case}"
+    owner_source = tmp_path / "owners-security.json"
+    owner_source.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+
+    install_release(
+        first, target_root=root, role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owner_source,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    etc = root / "etc/sentinel-bs"
+    hub_env = etc / "hub.env"
+    before_current = current.resolve()
+    before_env = hub_env.read_bytes()
+
+    if invalid_case == "owner_mode":
+        (etc / "panel-owner-subjects.json").chmod(0o600)
+    elif invalid_case == "csrf_size":
+        csrf = etc / "panel-csrf.secret"
+        csrf.write_bytes(b"x" * 31)
+        csrf.chmod(0o640)
+    else:
+        signing = etc / "policy-signing.seed"
+        signing.unlink()
+        target = tmp_path / "signing-target"
+        target.write_bytes(b"x" * 32)
+        target.chmod(0o640)
+        signing.symlink_to(target)
+
+    with pytest.raises(InstallError, match="policy security"):
+        install_release(
+            second, target_root=root, role="hub",
+            panel_auth_mode="cloudflare-access",
+            panel_trusted_proxy_cidrs="192.168.1.100/32",
+            panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+            panel_cf_access_aud="panel-aud",
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            no_systemctl=True, venv_builder=_fake_venv_builder,
+        )
+
+    assert current.resolve() == before_current
+    assert hub_env.read_bytes() == before_env
+
+
 def test_hub_policy_manager_defaults_off_without_security_material(tmp_path) -> None:
     source = _release(tmp_path, "d" * 40)
     root = tmp_path / "root"
