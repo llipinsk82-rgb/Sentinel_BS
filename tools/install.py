@@ -79,6 +79,7 @@ def _validate_panel_public_origin(value: str) -> None:
         or parsed.username is not None
         or parsed.password is not None
         or port is not None
+        or parsed.netloc.endswith(":")
         or parsed.path not in {"", "/"}
         or parsed.query
         or parsed.fragment

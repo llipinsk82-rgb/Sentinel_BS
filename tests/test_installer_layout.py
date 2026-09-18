@@ -605,7 +605,8 @@ def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> Non
     assert [p.read_bytes() for p in paths] == before
 
 
-def test_hub_policy_manager_rejects_invalid_public_origin_before_persistent_config_change(tmp_path) -> None:
+@pytest.mark.parametrize("invalid_origin", ["https://hub.blackserv.eu:443", "https://hub.blackserv.eu:"])
+def test_hub_policy_manager_rejects_invalid_public_origin_before_persistent_config_change(tmp_path, invalid_origin) -> None:
     first = _release(tmp_path, "d1" * 20)
     second = _release(tmp_path, "d2" * 20)
     root = tmp_path / "root-invalid-public-origin"
@@ -636,7 +637,7 @@ def test_hub_policy_manager_rejects_invalid_public_origin_before_persistent_conf
             panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
             panel_cf_access_aud="panel-aud",
             policy_manager_mode="enabled",
-            panel_public_origin="https://hub.blackserv.eu:443",
+            panel_public_origin=invalid_origin,
             no_systemctl=True, venv_builder=_fake_venv_builder,
         )
 

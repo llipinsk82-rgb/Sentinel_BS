@@ -1023,3 +1023,18 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - Policy Manager service draft serialization no longer uses a normal JavaScript object with assignment. It builds a null-prototype service map, rejects duplicate service names before serialization, and defines each key explicitly so valid prototype-looking names such as `__proto__` remain own enumerable JSON keys instead of mutating/disappearing through the object prototype setter.
 - Regression asserts the duplicate guard and prototype-safe construction are present in the shipped panel JS. Full source gate remains 459/459 PASS on Python 3.12 and 459/459 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
 - All three R23 IMPORTANT findings are now implemented; NEXT is exact-head commit/push, thread closure, PR refresh and fresh independent whole-branch review. Release Gate remains CLOSED pending BLOCKER=0 IMPORTANT=0 RELEASE_READY=yes.
+
+
+### 2026-09-18 — R24 divergent reconciliation conflict safety hold
+- Fresh independent whole-branch Codex review of exact `9acecb71eff3b1e052020a3f29d67ef0a829bf3e` returned BLOCKER=0, IMPORTANT=2, RELEASE_READY=no. This checkpoint closes the reconciliation finding.
+- An unknown apply whose fresh root attestation matches neither expected nor desired digest now enters active `conflict_after_unknown_awaiting_owner_resolution` instead of terminal `conflict`. The active-host uniqueness gate and panel snapshot remain read-only, so unexplained third-state authority cannot be followed by another mutation.
+- The owner-only CSRF/origin-protected reconciliation action explicitly resolves that hold to terminal `conflict`. The resolving actor, divergent observed digest, status transition, and `policy_resolve_reconciled_conflict` audit event commit atomically; audit failure rolls back and preserves the safety hold.
+- TDD RED reproduced the premature unlock before implementation. Focused storage/service/panel regressions pass on Python 3.12 and 3.13, including injected audit-write rollback. Full source gate: 465/465 PASS on Python 3.12 and 465/465 PASS on Python 3.13; `pip check` PASS x2; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
+- NEXT R24 finding: reject empty-port Policy Manager public origins before activation. Release Gate remains CLOSED.
+
+
+### 2026-09-18 — R24 empty-port public-origin preflight
+- Closed the second R24 IMPORTANT finding from exact `9acecb71eff3b1e052020a3f29d67ef0a829bf3e`: installer Policy Manager public-origin preflight now rejects an authority whose netloc ends in `:`, matching the panel-auth exact-Origin validator and preventing activation with browser-canonicalization mismatch.
+- TDD RED reproduced `https://hub.blackserv.eu:` being accepted while explicit `:443` was already rejected. The regression parametrizes both invalid origins and verifies `current` plus `hub.env` remain unchanged.
+- Installer layout gate: 38/38 PASS on Python 3.12 and 38/38 on Python 3.13; `pip check` PASS x2. Full source gate: 466/466 PASS on Python 3.12 and 466/466 on Python 3.13; `compileall` PASS x2; `git diff --check` PASS. Production untouched.
+- Both R24 IMPORTANT findings are implemented. NEXT: commit/push exact feature head, resolve R24 Codex threads, refresh Draft PR #1, and request a fresh independent exact-head whole-branch review. Release Gate remains CLOSED until BLOCKER=0, IMPORTANT=0, RELEASE_READY=yes.
