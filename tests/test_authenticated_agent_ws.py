@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -142,3 +144,45 @@ def test_policy_recovery_is_scheduled_after_eligible_reconnect(tmp_path) -> None
             assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
 
     assert calls == [host_a.host_id]
+
+
+def test_policy_recovery_retries_transient_failure_on_same_session(tmp_path, monkeypatch) -> None:
+    import sentinel_bs_hub.app as app_module
+
+    app, _, host_a, _ = _app_and_two_hosts(tmp_path)
+    calls: list[str] = []
+    recovered = threading.Event()
+
+    class RecoveryService:
+        async def reconcile_unknown_for_host(self, host_id: str) -> list[tuple[str, str]]:
+            calls.append(host_id)
+            if len(calls) == 1:
+                raise RuntimeError("transient recovery failure")
+            recovered.set()
+            return []
+
+    monkeypatch.setattr(app_module, "_POLICY_RECOVERY_RETRY_DELAYS", (0.0,), raising=False)
+    app.state.policy_service = RecoveryService()
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+    hello = Envelope.new(
+        MessageType.HELLO,
+        host_id=host_a.host_id,
+        payload=HelloPayload(
+            hostname="os1-live.blackserv.eu",
+            agent_version="0.2.0",
+            capabilities=["ping", "heartbeat"],
+            capabilities_hash="caps-policy",
+            config_revision=3,
+            control_features=["policy_manager_v1"],
+        ).model_dump(),
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(hello.model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+            assert recovered.wait(timeout=1.0), "reconnect recovery was not retried"
+            ws.send_text(Envelope.new(MessageType.PING, host_id=host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+
+    assert calls == [host_a.host_id, host_a.host_id]

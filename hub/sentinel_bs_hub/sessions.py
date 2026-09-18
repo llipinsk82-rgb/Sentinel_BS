@@ -76,6 +76,10 @@ class AgentSessionRegistry:
     def is_connected(self, host_id: str) -> bool:
         return host_id in self._sessions
 
+    def is_current(self, host_id: str, handle: SessionHandle) -> bool:
+        session = self._sessions.get(host_id)
+        return session is not None and session.handle == handle
+
     def supports(self, host_id: str, feature: str) -> bool:
         session = self._sessions.get(host_id)
         return session is not None and feature in session.control_features

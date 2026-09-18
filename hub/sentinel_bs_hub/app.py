@@ -41,6 +41,32 @@ from .sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionHand
 from .storage import SQLiteStorage
 
 
+_POLICY_RECOVERY_RETRY_DELAYS = (0.5, 2.0, 5.0)
+
+
+async def _reconcile_policy_unknown_with_retries(
+    policy_service: PolicyControlService,
+    sessions: AgentSessionRegistry,
+    host_id: str,
+    session_handle: SessionHandle,
+) -> None:
+    for attempt in range(len(_POLICY_RECOVERY_RETRY_DELAYS) + 1):
+        if (
+            not sessions.is_current(host_id, session_handle)
+            or not sessions.supports(host_id, "policy_manager_v1")
+        ):
+            return
+        try:
+            await policy_service.reconcile_unknown_for_host(host_id)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if attempt >= len(_POLICY_RECOVERY_RETRY_DELAYS):
+                return
+            await asyncio.sleep(_POLICY_RECOVERY_RETRY_DELAYS[attempt])
+
+
 def _b64u_encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
@@ -367,9 +393,13 @@ def create_app(
                         ).model_dump_json()
                     )
                     if negotiated_features and app.state.policy_service is not None:
+                        assert session_handle is not None
                         recovery = asyncio.create_task(
-                            app.state.policy_service.reconcile_unknown_for_host(
-                                connected_host_id
+                            _reconcile_policy_unknown_with_retries(
+                                app.state.policy_service,
+                                app.state.sessions,
+                                connected_host_id,
+                                session_handle,
                             )
                         )
                         policy_recovery_tasks.add(recovery)
