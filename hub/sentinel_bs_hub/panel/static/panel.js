@@ -128,8 +128,17 @@
       }
     }
   });
-  document.body.addEventListener('input', (event) => markPolicyDirty(event.target));
-  document.body.addEventListener('change', (event) => markPolicyDirty(event.target));
+  const clearServiceNameValidity = (target) => {
+    if (target.matches && target.matches('[data-policy-service-name]')) target.setCustomValidity('');
+  };
+  document.body.addEventListener('input', (event) => {
+    clearServiceNameValidity(event.target);
+    markPolicyDirty(event.target);
+  });
+  document.body.addEventListener('change', (event) => {
+    clearServiceNameValidity(event.target);
+    markPolicyDirty(event.target);
+  });
   document.body.addEventListener('submit', (event) => {
     const form = event.target.closest && event.target.closest('[data-policy-form]');
     if (!form) return;

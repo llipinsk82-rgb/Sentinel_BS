@@ -398,6 +398,8 @@ def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
     assert "catch (error)" in script
     assert "event.preventDefault()" in script
     assert "form.reportValidity()" in script
+    assert "setCustomValidity('')" in script
+    assert "data-policy-service-name" in script
 
 
 def test_applied_state_updates_trusted_policy_version_oob(tmp_path):
