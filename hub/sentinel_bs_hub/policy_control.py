@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -384,7 +385,7 @@ class PolicyControlService:
         for attempt in range(len(_POLICY_LIVE_RECONCILE_RETRY_DELAYS) + 1):
             try:
                 return await self.reconcile_unknown_for_host(host_id)
-            except (PolicyControlUnavailable, SessionUnavailable, TimeoutError):
+            except (PolicyControlUnavailable, SessionUnavailable, TimeoutError, sqlite3.Error):
                 if attempt >= len(_POLICY_LIVE_RECONCILE_RETRY_DELAYS):
                     return []
                 await asyncio.sleep(_POLICY_LIVE_RECONCILE_RETRY_DELAYS[attempt])

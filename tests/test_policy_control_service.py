@@ -905,6 +905,34 @@ async def test_generic_unknown_apply_retries_live_reconciliation_without_reconne
 
 
 
+@pytest.mark.asyncio
+async def test_generic_unknown_live_reconciliation_retries_sqlite_persistence_failure(monkeypatch) -> None:
+    import sqlite3
+    import sentinel_bs_hub.policy_control as policy_module
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService
+
+    service = PolicyControlService(object(), object(), Ed25519PrivateKey.generate())
+    monkeypatch.setattr(
+        policy_module, "_POLICY_LIVE_RECONCILE_RETRY_DELAYS", (0.0,), raising=False
+    )
+    calls = 0
+
+    async def flaky_reconcile(host_id: str, *, now: int | None = None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("transient audit persistence failure")
+        return [("apply-r26", "not_applied")]
+
+    monkeypatch.setattr(service, "reconcile_unknown_for_host", flaky_reconcile)
+
+    assert await service._retry_generic_unknown_reconciliation("host-r26") == [
+        ("apply-r26", "not_applied")
+    ]
+    assert calls == 2
+
+
 def test_owner_ack_persists_actor_audit_atomically(tmp_path, monkeypatch) -> None:
     from datetime import UTC, datetime
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
