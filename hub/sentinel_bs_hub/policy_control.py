@@ -718,6 +718,19 @@ class PolicyControlService:
             finally:
                 connection.close()
 
+        async def recover_terminal_audit_failure(
+            *,
+            uncertainty_reason: str | None = None,
+        ) -> None:
+            if request_id is None:
+                return
+            recovered = self.storage.recover_policy_apply_after_audit_failure(
+                request_id,
+                uncertainty_reason=uncertainty_reason,
+            )
+            if recovered and uncertainty_reason is None:
+                await self._retry_generic_unknown_reconciliation(host_id)
+
         try:
             record = self.storage.get_policy_review(review_id)
             if record is None or record.host_id != host_id or record.actor_subject != actor_subject:
@@ -833,13 +846,11 @@ class PolicyControlService:
                     ),
                 )
             except Exception:
-                if request_id is not None:
-                    self.storage.recover_policy_apply_after_audit_failure(
-                        request_id,
-                        uncertainty_reason=(
-                            outcome.uncertainty_reason if final_status == "unknown" else None
-                        ),
-                    )
+                await recover_terminal_audit_failure(
+                    uncertainty_reason=(
+                        outcome.uncertainty_reason if final_status == "unknown" else None
+                    ),
+                )
                 raise
             if final_status == "unknown" and outcome.retry_reconciliation:
                 await self._retry_generic_unknown_reconciliation(host_id)

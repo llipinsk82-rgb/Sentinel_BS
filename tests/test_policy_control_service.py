@@ -747,7 +747,7 @@ async def test_unresolved_policy_apply_state_unknown_reconnect_does_not_emit_aud
 
 
 @pytest.mark.asyncio
-async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, monkeypatch) -> None:
+async def test_policy_apply_audit_failure_retries_live_reconciliation_after_recovery(tmp_path, monkeypatch) -> None:
     import sqlite3
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sentinel_bs_hub.audit import AuditLog
@@ -799,6 +799,13 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
         return original_append(connection, event)
 
     monkeypatch.setattr(audit, "append_in_transaction", fail_once)
+    retry_calls: list[str] = []
+
+    async def fake_retry(candidate_host_id: str):
+        retry_calls.append(candidate_host_id)
+        return []
+
+    monkeypatch.setattr(service, "_retry_generic_unknown_reconciliation", fake_retry)
 
     with pytest.raises(sqlite3.OperationalError):
         await service.apply(
@@ -809,6 +816,7 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
             now=now,
         )
 
+    assert retry_calls == [host_id]
     active = storage.get_active_policy_apply_for_host(host_id)
     assert active is not None
     assert active.status == "unknown"
@@ -821,6 +829,87 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
     assert events[0].result == "unknown"
     assert events[0].args_summary["changed_domains"] == ["capabilities"]
     assert events[0].args_summary["risk"] == "expands_access"
+
+
+@pytest.mark.asyncio
+async def test_policy_apply_audit_failure_preserves_bounded_uncertainty_without_live_reconcile(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000003d2"
+    actor = "cf-access:owner-bounded-unknown"
+    storage = SQLiteStorage(tmp_path / "apply-audit-bounded-unknown.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    desired = PolicyDocumentV1.model_validate(
+        {**base.model_dump(mode="json"), "features": {"exec": True}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(base),
+        config_document=current,
+        policy_document=base,
+        attestation_digest="b" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome(
+            "unknown",
+            review.desired_config_digest,
+            "policy_apply_state_unknown",
+        )
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    original_append = audit.append_in_transaction
+    failures = {"remaining": 1}
+
+    def fail_once(connection, event):
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise sqlite3.OperationalError("transient audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_once)
+    retry_calls: list[str] = []
+
+    async def fake_retry(candidate_host_id: str):
+        retry_calls.append(candidate_host_id)
+        return []
+
+    monkeypatch.setattr(service, "_retry_generic_unknown_reconciliation", fake_retry)
+
+    with pytest.raises(sqlite3.OperationalError):
+        await service.apply(
+            host_id,
+            review.review_id,
+            actor,
+            confirmation_token=review.confirmation_token,
+            now=now,
+        )
+
+    assert retry_calls == []
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_state_unknown"
 
 
 @pytest.mark.asyncio
