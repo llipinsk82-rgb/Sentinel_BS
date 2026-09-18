@@ -55,6 +55,12 @@ def save_identity(path: str | Path, identity: AgentIdentityFile) -> None:
         os.chmod(temp_path, 0o600)
         os.replace(temp_path, identity_path)
         os.chmod(identity_path, 0o600)
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+        dir_fd = os.open(identity_path.parent, dir_flags)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     finally:
         if temp_path.exists():
             temp_path.unlink()

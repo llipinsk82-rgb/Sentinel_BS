@@ -1,4 +1,5 @@
 import os
+import stat
 
 import pytest
 
@@ -28,3 +29,21 @@ def test_invalid_identity_does_not_echo_secret_payload(tmp_path) -> None:
         load_identity(path)
 
     assert "leak-me" not in str(exc_info.value)
+
+
+def test_save_identity_fsyncs_parent_directory_after_atomic_replace(tmp_path, monkeypatch) -> None:
+    import sentinel_bs_agent.identity as identity_module
+
+    path = tmp_path / "identity.json"
+    fsync_types: list[int] = []
+    real_fsync = os.fsync
+
+    def record_fsync(fd: int) -> None:
+        fsync_types.append(stat.S_IFMT(os.fstat(fd).st_mode))
+        real_fsync(fd)
+
+    monkeypatch.setattr(identity_module.os, "fsync", record_fsync)
+    save_identity(path, AgentIdentityFile(host_id="host-durable", credential="secret"))
+
+    assert fsync_types[-1] == stat.S_IFDIR
+    assert stat.S_IFREG in fsync_types
