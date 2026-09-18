@@ -73,6 +73,7 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
     "https://bücher.example",
     "https://127.1",
     "https://2130706433",
+    "https://[0:0:0:0:0:0:0:1]",
     "https://127.000.0.1",
     "https://%68ub.example",
 ])

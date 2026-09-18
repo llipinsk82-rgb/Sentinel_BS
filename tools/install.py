@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -83,6 +84,7 @@ def _validate_panel_public_origin(value: str) -> None:
         or parsed.netloc != parsed.netloc.lower()
         or any(ord(char) > 127 for char in parsed.hostname)
         or "%" in parsed.netloc
+        or (":" in parsed.hostname and parsed.netloc != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]")
         or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split("."))))
         or parsed.path not in {"", "/"}
         or parsed.query
