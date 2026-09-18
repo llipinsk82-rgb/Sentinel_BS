@@ -115,8 +115,7 @@ class PolicyApplyCoordinator:
             )
         except (SessionUnavailable, TimeoutError):
             return PolicyApplyOutcome("unknown", None)
-        if result.status in {"failed", "conflict"}:
-            return PolicyApplyOutcome(result.status, result.observed_config_digest)
+        hinted_terminal = result.status if result.status in {"failed", "conflict"} else None
         if (
             result.status == "unknown"
             and result.safe_error_code == "policy_apply_state_unknown"
@@ -131,7 +130,7 @@ class PolicyApplyCoordinator:
         trust=self.storage.get_host_trust(host_id)
         if trust is None:
             return PolicyApplyOutcome("unknown", result.observed_config_digest)
-        current=int(time.time()) if now is None else now
+        current=int(time.time()) if now is None else max(now, int(time.time()))
         challenge=PolicyStateChallengePayloadV1(
             challenge_id=str(uuid4()),
             nonce_b64u=base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii"),
@@ -157,8 +156,11 @@ class PolicyApplyCoordinator:
             return PolicyApplyOutcome("unknown", attested.config_digest)
         if attested.config_digest == signed.desired_config_digest:
             return PolicyApplyOutcome("applied", attested.config_digest)
-        if generic_unknown and attested.config_digest == signed.expected_config_digest:
-            return PolicyApplyOutcome("not_applied", attested.config_digest)
+        if attested.config_digest == signed.expected_config_digest:
+            if generic_unknown:
+                return PolicyApplyOutcome("not_applied", attested.config_digest)
+            if hinted_terminal is not None:
+                return PolicyApplyOutcome(hinted_terminal, attested.config_digest)
         return PolicyApplyOutcome("unknown", attested.config_digest)
 
 

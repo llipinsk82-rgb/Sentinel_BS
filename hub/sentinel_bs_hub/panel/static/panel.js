@@ -13,6 +13,8 @@
     const form = target.closest && target.closest('[data-policy-form]');
     if (!form) return;
     form.setAttribute('data-dirty-policy', 'true');
+    const review = document.querySelector('#policy-review');
+    if (review && review.innerHTML.trim()) review.replaceChildren();
     const counter = form.querySelector('[data-dirty-count]');
     if (counter) counter.textContent = 'Unsaved policy changes';
   };
@@ -104,7 +106,19 @@
     if (event.detail && event.detail.successful) clearWarning();
   });
   document.body.addEventListener('htmx:afterSwap', (event) => {
-    focusPolicyDialog(event.detail && event.detail.target ? event.detail.target : document);
+    const target = event.detail && event.detail.target ? event.detail.target : document;
+    focusPolicyDialog(target);
+    if (target && target.id === 'policy-review') {
+      const applied = target.querySelector && target.querySelector('[data-policy-state="applied"]');
+      if (applied) {
+        const form = document.querySelector('[data-policy-form]');
+        if (form) {
+          form.setAttribute('data-dirty-policy', 'false');
+          const counter = form.querySelector('[data-dirty-count]');
+          if (counter) counter.textContent = '';
+        }
+      }
+    }
   });
   document.body.addEventListener('input', (event) => markPolicyDirty(event.target));
   document.body.addEventListener('change', (event) => markPolicyDirty(event.target));
