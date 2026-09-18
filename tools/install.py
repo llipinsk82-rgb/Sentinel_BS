@@ -191,13 +191,17 @@ from sentinel_bs_agent.config import ConfigManager
 def stable_parent_chain(path: Path) -> bool:
     # The legacy parser resolves the configured root at load time.  The
     # current runtime must therefore refuse rollback when an unprivileged
-    # Agent could replace that directory entry between this preflight and
-    # legacy ConfigManager.load().
+    # Agent could replace any directory entry between this preflight and
+    # legacy ConfigManager.load().  A root-owned sticky parent (for example
+    # /tmp) protects only entries the Agent does not own, so validate the
+    # child entry beneath every sticky parent as well as the parent itself.
+    child = path
     parent = path.parent
     while True:
         try:
             info = os.stat(parent, follow_symlinks=False)
         except FileNotFoundError:
+            child = parent
             parent = parent.parent
             continue
         if stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
@@ -210,8 +214,16 @@ def stable_parent_chain(path: Path) -> bool:
         )
         if writable and not root_sticky_dir:
             return False
+        if root_sticky_dir:
+            try:
+                child_info = os.stat(child, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if stat.S_ISLNK(child_info.st_mode) or child_info.st_uid != 0:
+                return False
         if parent == parent.parent:
             return True
+        child = parent
         parent = parent.parent
 
 snapshot = ConfigManager(sys.argv[1]).load()
@@ -650,6 +662,10 @@ def rollback_release(
     if role == "agent":
         config_path = _under(root, "/etc/sentinel-bs/config.yaml")
         if current.exists() and config_path.is_file():
+            try:
+                _validate_agent_config(release_dir, config_path, existing=True)
+            except InstallError as exc:
+                raise InstallError("agent config incompatible with rollback target") from exc
             _validate_agent_rollback_file_paths(current.resolve(), config_path)
     _atomic_current(current, release_dir)
     if _live_root(root) and not no_systemctl:

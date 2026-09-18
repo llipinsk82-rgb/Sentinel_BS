@@ -873,6 +873,89 @@ def test_agent_rollback_rejects_file_rule_under_replaceable_parent(tmp_path) -> 
     assert (root / "opt/sentinel-bs/current").resolve().name == "4" * 40
 
 
+def test_agent_rollback_rejects_agent_owned_rule_root_under_root_sticky_parent(tmp_path) -> None:
+    if os.geteuid() != 0:
+        pytest.skip("requires root to model /tmp-style sticky ownership semantics")
+
+    root = tmp_path / "root-rollback-sticky-root"
+    first = _release(tmp_path, "5" * 40)
+    second = _release(tmp_path, "6" * 40)
+    sticky_parent = tmp_path / "sticky-parent"
+    sticky_parent.mkdir()
+    os.chown(sticky_parent, 0, 0)
+    sticky_parent.chmod(0o1777)
+    managed = sticky_parent / "managed"
+    managed.mkdir()
+    os.chown(managed, 65534, 65534)
+    config = tmp_path / "rollback-sticky-agent.yaml"
+    config.write_text(
+        "features:\n  files: true\n"
+        "file_ops:\n  paths:\n"
+        f"    - path: {managed}\n"
+        "      access: rw\n",
+        encoding="utf-8",
+    )
+
+    install_release(
+        first, target_root=root, role="agent", config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    install_release(
+        second, target_root=root, role="agent", config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    with pytest.raises(InstallError, match="file path authorization"):
+        rollback_release(root, "5" * 40, role="agent", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "6" * 40
+
+
+def test_agent_rollback_validates_complete_config_with_target_runtime(tmp_path) -> None:
+    root = tmp_path / "root-rollback-target-config"
+    first = _release(tmp_path, "7" * 40)
+    second = _release(tmp_path, "8" * 40)
+    config = tmp_path / "rollback-target-agent.yaml"
+    config.write_text(
+        "features:\n  exec: true\n"
+        "allowed_commands:\n"
+        "  - command: python3\n"
+        "    privileged: true\n"
+        "    allowed_subcommands: null\n",
+        encoding="utf-8",
+    )
+
+    installed_first = install_release(
+        first, target_root=root, role="agent", config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    install_release(
+        second, target_root=root, role="agent", config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    target_python = installed_first / "venv/bin/python"
+    target_python.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        "if grep -q 'privileged: true' \"$last\" && grep -q 'allowed_subcommands: null' \"$last\"; then\n"
+        "  exit 42\n"
+        "fi\n"
+        f"exec {sys.executable} \"$@\"\n",
+        encoding="utf-8",
+    )
+    target_python.chmod(0o755)
+
+    with pytest.raises(InstallError, match="rollback target"):
+        rollback_release(root, "7" * 40, role="agent", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "8" * 40
+
+
 def test_installer_parser_accepts_repeatable_panel_owner_subject() -> None:
     from tools.install import build_parser
     args = build_parser().parse_args([
