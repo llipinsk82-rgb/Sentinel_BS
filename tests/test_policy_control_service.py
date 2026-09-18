@@ -599,6 +599,8 @@ async def test_policy_apply_emits_redacted_terminal_audit_event(tmp_path, monkey
     assert event.args_summary == {
         "changed_domains": ["capabilities"],
         "risk": "expands_access",
+        "base_config_digest": review.base_config_digest,
+        "desired_config_digest": review.desired_config_digest,
         "terminal_error": "policy_apply_state_unknown",
     }
     serialized = str(event.args_summary)

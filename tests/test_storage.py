@@ -412,6 +412,8 @@ def test_inflight_recovery_writes_initiating_policy_audit_atomically(tmp_path) -
     assert events[0].args_summary == {
         "changed_domains": ["capabilities"],
         "risk": "high_risk",
+        "base_config_digest": "a" * 64,
+        "desired_config_digest": "b" * 64,
         "terminal_error": "hub_restart_recovery",
     }
 
@@ -478,5 +480,7 @@ def test_live_audit_recovery_preserves_uncertainty_and_audits_review_scope(tmp_p
     assert events[0].args_summary == {
         "changed_domains": ["commands"],
         "risk": "high_risk",
+        "base_config_digest": "a" * 64,
+        "desired_config_digest": "b" * 64,
         "terminal_error": "audit_persistence_failure",
     }

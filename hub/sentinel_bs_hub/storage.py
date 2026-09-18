@@ -525,7 +525,9 @@ class SQLiteStorage:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT a.review_id, a.host_id, a.actor_subject, r.diff_json, r.risk
+                SELECT a.review_id, a.host_id, a.actor_subject,
+                       a.expected_config_digest, a.desired_config_digest,
+                       r.diff_json, r.risk
                 FROM policy_applies AS a
                 LEFT JOIN policy_reviews AS r ON r.review_id = a.review_id
                 WHERE a.apply_id=? AND a.status='applying'
@@ -559,6 +561,8 @@ class SQLiteStorage:
                 {
                     "changed_domains": sorted({item["domain"] for item in diff}),
                     "risk": row["risk"] or "unknown",
+                    "base_config_digest": row["expected_config_digest"],
+                    "desired_config_digest": row["desired_config_digest"],
                     "terminal_error": terminal_error,
                 },
                 sort_keys=True,
@@ -596,6 +600,7 @@ class SQLiteStorage:
             rows = connection.execute(
                 """
                 SELECT a.apply_id, a.review_id, a.host_id, a.actor_subject,
+                       a.expected_config_digest, a.desired_config_digest,
                        r.diff_json, r.risk
                 FROM policy_applies AS a
                 LEFT JOIN policy_reviews AS r ON r.review_id = a.review_id
@@ -638,6 +643,8 @@ class SQLiteStorage:
                                     }
                                 ),
                                 "risk": row["risk"] or "unknown",
+                                "base_config_digest": row["expected_config_digest"],
+                                "desired_config_digest": row["desired_config_digest"],
                                 "terminal_error": "hub_restart_recovery",
                             },
                             sort_keys=True,

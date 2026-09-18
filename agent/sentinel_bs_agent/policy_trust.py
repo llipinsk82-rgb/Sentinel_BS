@@ -187,60 +187,6 @@ def _read_managed_config(
         raise PolicyTrustError("config is not policy-manager compatible") from exc
 
 
-def _write_new_or_match_file(
-    dir_fd: int,
-    name: str,
-    content: bytes,
-    *,
-    expected_uid: int,
-    expected_gid: int,
-    mode: int,
-) -> None:
-    try:
-        existing = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        existing = None
-    except OSError as exc:
-        raise PolicyTrustError(f"trust file unavailable: {name}") from exc
-
-    if existing is not None:
-        current = _read_exact_file(
-            dir_fd,
-            name,
-            expected_uid=expected_uid,
-            expected_gid=expected_gid,
-            mode=mode,
-            exact_size=len(content),
-        )
-        if current != content:
-            raise PolicyTrustError(f"immutable trust file mismatch: {name}")
-        return
-
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    try:
-        fd = os.open(name, flags, mode, dir_fd=dir_fd)
-    except OSError as exc:
-        raise PolicyTrustError(f"trust file create failed: {name}") from exc
-    try:
-        os.fchmod(fd, mode)
-        if os.geteuid() == 0:
-            os.fchown(fd, expected_uid, expected_gid)
-        view = memoryview(content)
-        while view:
-            written = os.write(fd, view)
-            view = view[written:]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.fsync(dir_fd)
-
-
 def _write_atomic_new_or_match_file(
     dir_fd: int,
     name: str,
@@ -323,7 +269,7 @@ def _prepare_host_attestation_key_unlocked(
                     format=serialization.PrivateFormat.Raw,
                     encryption_algorithm=serialization.NoEncryption(),
                 )
-                _write_new_or_match_file(
+                _write_atomic_new_or_match_file(
                     dir_fd,
                     "attestation.key",
                     seed,
@@ -373,7 +319,7 @@ def _finalize_root_trust_unlocked(
             mode=0o600,
             exact_size=32,
         )
-        _write_new_or_match_file(
+        _write_atomic_new_or_match_file(
             dir_fd,
             "policy-authority.pub",
             authority_public_key,
@@ -381,7 +327,7 @@ def _finalize_root_trust_unlocked(
             expected_gid=expected_gid,
             mode=0o644,
         )
-        _write_new_or_match_file(
+        _write_atomic_new_or_match_file(
             dir_fd,
             "host-id",
             (host_id + "\n").encode("ascii"),

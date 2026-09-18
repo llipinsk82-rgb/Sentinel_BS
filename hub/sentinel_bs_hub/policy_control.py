@@ -561,6 +561,8 @@ class PolicyControlService:
                 args_summary={
                     "changed_domains": sorted({row.domain for row in audit_diff}),
                     "risk": record.risk if record is not None else "unknown",
+                    "base_config_digest": record.base_config_digest if record is not None else None,
+                    "desired_config_digest": record.desired_config_digest if record is not None else None,
                     "terminal_error": audit_error,
                 },
                 job_id=request_id or review_id,

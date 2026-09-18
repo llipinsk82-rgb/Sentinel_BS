@@ -157,3 +157,10 @@
     else if (dialog) dialog.removeAttribute('open');
   });
 })();
+
+window.addEventListener("beforeunload", (event) => {
+  const dirtyPolicy = document.querySelector("[data-dirty-policy='true']");
+  if (!dirtyPolicy) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
