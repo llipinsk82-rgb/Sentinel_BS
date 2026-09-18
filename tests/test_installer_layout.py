@@ -838,6 +838,41 @@ def test_agent_rollback_rejects_file_rule_symlink_that_old_runtime_would_widen(t
     assert (root / "opt/sentinel-bs/current").resolve().name == "2" * 40
 
 
+def test_agent_rollback_rejects_file_rule_under_replaceable_parent(tmp_path) -> None:
+    root = tmp_path / "root-rollback-mutable-parent"
+    first = _release(tmp_path, "3" * 40)
+    second = _release(tmp_path, "4" * 40)
+    mutable_parent = tmp_path / "agent-owned"
+    mutable_parent.mkdir()
+    mutable_parent.chmod(0o777)
+    managed = mutable_parent / "managed"
+    managed.mkdir()
+    config = tmp_path / "rollback-mutable-agent.yaml"
+    config.write_text(
+        "features:\n  files: true\n"
+        "file_ops:\n  paths:\n"
+        f"    - path: {managed}\n"
+        "      access: rw\n",
+        encoding="utf-8",
+    )
+
+    install_release(
+        first, target_root=root, role="agent", config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    install_release(
+        second, target_root=root, role="agent", config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    with pytest.raises(InstallError, match="file path authorization"):
+        rollback_release(root, "3" * 40, role="agent", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "4" * 40
+
+
 def test_installer_parser_accepts_repeatable_panel_owner_subject() -> None:
     from tools.install import build_parser
     args = build_parser().parse_args([

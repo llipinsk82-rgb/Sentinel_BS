@@ -181,13 +181,48 @@ def _validate_agent_rollback_file_paths(current_release: Path, config_path: Path
     python = current_release / "venv/bin/python"
     if not python.is_file():
         raise InstallError("current release Python missing for agent rollback validation")
-    validator = (
-        "import sys; "
-        "from sentinel_bs_agent.config import ConfigManager; "
-        "snapshot=ConfigManager(sys.argv[1]).load(); "
-        "unsafe=any(rule.path.resolve(strict=False) != rule.path for rule in snapshot.policy.file_rules); "
-        "raise SystemExit(42 if unsafe else 0)"
-    )
+    validator = """
+import os
+import stat
+import sys
+from pathlib import Path
+from sentinel_bs_agent.config import ConfigManager
+
+def stable_parent_chain(path: Path) -> bool:
+    # The legacy parser resolves the configured root at load time.  The
+    # current runtime must therefore refuse rollback when an unprivileged
+    # Agent could replace that directory entry between this preflight and
+    # legacy ConfigManager.load().
+    parent = path.parent
+    while True:
+        try:
+            info = os.stat(parent, follow_symlinks=False)
+        except FileNotFoundError:
+            parent = parent.parent
+            continue
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
+            return False
+        writable = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        root_sticky_dir = (
+            stat.S_ISDIR(info.st_mode)
+            and bool(info.st_mode & stat.S_ISVTX)
+            and info.st_uid == 0
+        )
+        if writable and not root_sticky_dir:
+            return False
+        if parent == parent.parent:
+            return True
+        parent = parent.parent
+
+snapshot = ConfigManager(sys.argv[1]).load()
+unsafe = False
+for rule in snapshot.policy.file_rules:
+    path = rule.path
+    if path.resolve(strict=False) != path or not stable_parent_chain(path):
+        unsafe = True
+        break
+raise SystemExit(42 if unsafe else 0)
+"""
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:

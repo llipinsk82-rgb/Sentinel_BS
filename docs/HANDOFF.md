@@ -977,3 +977,9 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - Full source gate: 445/445 PASS on Python 3.12 and 445/445 PASS on Python 3.13; `pip check` PASS x2; `git diff --check` PASS.
 - Remaining R19 blocker before FINAL re-review: rollback file-rule safety after rollback activation (mutable path/symlink widening on the supported pre-M5B rollback target).
 - Production untouched.
+
+### 2026-09-18 R19 rollback path stability
+- Fixed rollback TOCTOU widening: Agent rollback now rejects managed file roots whose parent chain is not root-owned/non-replaceable, while allowing root-owned sticky ancestors such as `/tmp` only when the managed entry itself sits below a protected parent.
+- Existing lexical/symlink rejection remains in force; a mutable parent (e.g. mode 0777) is now a hard rollback failure before the release pointer changes.
+- Regression: `test_agent_rollback_rejects_file_rule_under_replaceable_parent` proves a path that can be swapped after preflight cannot enter the legacy rollback path.
+- Full source gate: Python 3.12 446/446 PASS; Python 3.13 446/446 PASS; `pip check` PASS x2; `git diff --check` PASS. Production untouched.
