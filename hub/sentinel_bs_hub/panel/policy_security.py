@@ -33,7 +33,7 @@ def _origin(value: str) -> str:
     raw=value.strip(); parsed=urlsplit(raw)
     try: port=parsed.port
     except ValueError as exc: raise ValueError("invalid panel public origin") from exc
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.netloc.endswith(":") or parsed.netloc != parsed.netloc.lower() or any(ord(char) > 127 for char in parsed.hostname) or parsed.path not in {"","/"} or parsed.query or parsed.fragment:
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.netloc.endswith(":") or parsed.netloc != parsed.netloc.lower() or any(ord(char) > 127 for char in parsed.hostname) or "%" in parsed.netloc or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split(".")))) or parsed.path not in {"","/"} or parsed.query or parsed.fragment:
         raise ValueError("invalid panel public origin")
     return raw[:-1] if parsed.path == "/" else raw
 

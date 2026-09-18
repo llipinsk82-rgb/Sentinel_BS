@@ -605,7 +605,7 @@ def test_hub_policy_manager_bootstrap_is_explicit_and_preserved(tmp_path) -> Non
     assert [p.read_bytes() for p in paths] == before
 
 
-@pytest.mark.parametrize("origin", ["https://HUB.blackserv.eu", "https://bücher.example"])
+@pytest.mark.parametrize("origin", ["https://HUB.blackserv.eu", "https://bücher.example", "https://127.1", "https://2130706433", "https://127.000.0.1", "https://%68ub.blackserv.eu"])
 def test_hub_policy_manager_rejects_noncanonical_public_origin(tmp_path, origin) -> None:
     source = _release(tmp_path, "0f" * 20)
     owner = tmp_path / "owners-noncanonical-origin.json"

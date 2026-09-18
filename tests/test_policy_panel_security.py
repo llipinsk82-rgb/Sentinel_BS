@@ -71,6 +71,10 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
 @pytest.mark.parametrize("origin", [
     "https://HUB.example",
     "https://bücher.example",
+    "https://127.1",
+    "https://2130706433",
+    "https://127.000.0.1",
+    "https://%68ub.example",
 ])
 def test_policy_security_rejects_noncanonical_browser_origin(tmp_path, origin) -> None:
     owners, csrf, signing = _files(tmp_path)
