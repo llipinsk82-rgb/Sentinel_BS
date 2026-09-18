@@ -210,9 +210,14 @@ def verify_manifest(
         else:
             raise ReleaseVerificationError(f"unknown entry type: {relative}")
 
+    tracks_directories = any(
+        isinstance(entry, dict) and entry.get("type") == "directory"
+        for entry in expected.values()
+    )
     actual = {
         _safe_relative(path.relative_to(release_root))
         for path in _iter_entries(release_root)
+        if tracks_directories or _entry_type(path) != "directory"
     }
     expected_names = set(expected)
     extras = sorted(

@@ -1,3 +1,4 @@
+import json
 import tarfile
 from pathlib import Path
 
@@ -117,6 +118,28 @@ def test_manifest_rejects_unlisted_empty_directory(tmp_path) -> None:
     write_manifest(root, release_id="1" * 40)
     (root / "rogue-empty-dir").mkdir()
 
+    with pytest.raises(ReleaseVerificationError, match="unlisted"):
+        verify_manifest(root)
+
+
+def test_legacy_v1_manifest_without_directory_entries_ignores_only_directories(tmp_path) -> None:
+    root = _fixture_bundle(tmp_path)
+    manifest_path = write_manifest(root, release_id="8" * 40)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"] = {
+        name: entry
+        for name, entry in manifest["files"].items()
+        if entry["type"] != "directory"
+    }
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    manifest_path.chmod(0o644)
+
+    verify_manifest(root)
+
+    (root / "rogue.txt").write_text("rogue", encoding="utf-8")
     with pytest.raises(ReleaseVerificationError, match="unlisted"):
         verify_manifest(root)
 
