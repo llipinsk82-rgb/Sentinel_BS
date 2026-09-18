@@ -1148,6 +1148,7 @@ def test_agent_rollback_holds_policy_lock_through_service_handoff(tmp_path, monk
     handoff_entered = threading.Event()
     release_handoff = threading.Event()
     monkeypatch.setattr(install_module, "_live_root", lambda _root: True)
+    monkeypatch.setattr(install_module, "_agent_policy_transaction_lock", lambda _root: policy_transaction_lock(root / "etc/sentinel-bs", expected_uid=os.geteuid()))
     def blocking_run(argv):
         if argv == ["systemctl", "try-restart", "sentinel-bs-agent.service"]:
             handoff_entered.set()
