@@ -1116,6 +1116,23 @@ def test_agent_rollback_holds_policy_transaction_lock_through_activation(tmp_pat
     assert current.resolve().name == "9" * 40
 
 
+def test_agent_activation_restarts_privileged_helper_before_agent(monkeypatch) -> None:
+    import tools.install as install_module
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(install_module, "_run", lambda argv: calls.append(list(argv)))
+
+    install_module._activate_services("agent", identity_ready=True)
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "stop", "sentinel-bs-privileged.service"],
+        ["systemctl", "enable", "sentinel-bs-agent.service"],
+        ["systemctl", "restart", "sentinel-bs-agent.service"],
+    ]
+
+
 def test_agent_rollback_holds_policy_lock_through_service_handoff(tmp_path, monkeypatch) -> None:
     import tools.install as install_module
     from sentinel_bs_agent.policy_trust import policy_transaction_lock

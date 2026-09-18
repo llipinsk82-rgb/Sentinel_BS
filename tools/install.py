@@ -660,6 +660,9 @@ def _activate_services(role: str, *, identity_ready: bool) -> None:
         return
 
     _run(["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"])
+    # A socket may already have an old-release helper process resident. Stop it
+    # before restarting the Agent so the next socket activation execs current.
+    _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
     if identity_ready:
         _run(["systemctl", "enable", "sentinel-bs-agent.service"])
         _run(["systemctl", "restart", "sentinel-bs-agent.service"])
