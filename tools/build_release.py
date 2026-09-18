@@ -114,6 +114,18 @@ def wheel_build_command(repo_root: Path, wheelhouse: Path) -> list[str]:
     ]
 
 
+def strip_runtime_bytecode(runtime: Path) -> None:
+    for cache in sorted(runtime.rglob("__pycache__"), key=lambda path: len(path.parts), reverse=True):
+        if cache.is_symlink():
+            cache.unlink()
+        elif cache.is_dir():
+            shutil.rmtree(cache)
+    for pattern in ("*.pyc", "*.pyo"):
+        for bytecode in runtime.rglob(pattern):
+            if bytecode.is_file() or bytecode.is_symlink():
+                bytecode.unlink()
+
+
 def validate_runtime(runtime: Path) -> None:
     python = runtime / "bin/python3.12"
     if not python.is_file():
@@ -149,6 +161,7 @@ def build_release(
         source_root = export_source_snapshot(repo_root, release_id, Path(temp) / "source")
         stage = Path(temp) / final_root.name
         shutil.copytree(runtime, stage / "runtime", symlinks=True)
+        strip_runtime_bytecode(stage / "runtime")
         wheelhouse = stage / "wheelhouse"
         wheelhouse.mkdir(parents=True)
         wheel_env = os.environ.copy()

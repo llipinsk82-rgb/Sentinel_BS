@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import tools.build_release as build_release_module
 from tools.build_release import (
     ensure_source_matches_release,
     export_source_snapshot,
@@ -129,3 +130,49 @@ def test_source_date_epoch_can_target_exact_release_sha(tmp_path) -> None:
     ).strip()
 
     assert source_date_epoch(repo, head) == expected
+
+
+def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    runtime = tmp_path / "runtime"
+    (runtime / "bin").mkdir(parents=True)
+    (runtime / "bin/python3.12").write_text("fixture-runtime\n", encoding="utf-8")
+    cache = runtime / "lib/python3.12/__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "__future__.cpython-312.pyc").write_bytes(b"mutable-bytecode")
+    direct_pyc = runtime / "lib/python3.12/direct.pyc"
+    direct_pyc.write_bytes(b"mutable-direct-bytecode")
+
+    source = tmp_path / "source"
+    (source / "tools").mkdir(parents=True)
+    (source / "deploy/systemd").mkdir(parents=True)
+    (source / "tools/install.py").write_text("# installer\n", encoding="utf-8")
+    (source / "tools/sentinel_bs_release.py").write_text("# verifier\n", encoding="utf-8")
+    (source / "deploy/systemd/sentinel-bs-hub.service").write_text("[Service]\n", encoding="utf-8")
+
+    release_id = "8" * 40
+    monkeypatch.setattr(build_release_module, "ensure_source_matches_release", lambda *_args: None)
+    monkeypatch.setattr(build_release_module, "validate_runtime", lambda *_args: None)
+    monkeypatch.setattr(build_release_module, "export_source_snapshot", lambda *_args: source)
+    monkeypatch.setattr(build_release_module, "wheel_build_command", lambda *_args: ["true"])
+    monkeypatch.setattr(build_release_module, "source_date_epoch", lambda *_args: "0")
+    monkeypatch.setattr(build_release_module, "create_archive", lambda *_args: None)
+
+    output = tmp_path / "out"
+    build_release_module.build_release(
+        repo_root=repo,
+        runtime=runtime,
+        output_dir=output,
+        release_id=release_id,
+    )
+
+    built_runtime = output / f"sentinel-bs-{release_id[:12]}-linux-x86_64/runtime"
+    assert not list(built_runtime.rglob("*.pyc"))
+    assert not list(built_runtime.rglob("__pycache__"))
+
+    from tools.sentinel_bs_release import verify_manifest
+
+    manifest = verify_manifest(output / f"sentinel-bs-{release_id[:12]}-linux-x86_64")
+    assert all(not name.endswith(".pyc") for name in manifest["files"])
+    assert all("__pycache__" not in name for name in manifest["files"])
