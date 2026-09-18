@@ -780,6 +780,10 @@ class SQLiteStorage:
             if row is None:
                 connection.rollback()
                 return None
+            expires_at = datetime.fromisoformat(row["expires_at"])
+            if expires_at < now:
+                connection.rollback()
+                return None
             if row["consumed_at"] is not None:
                 recoverable = (
                     recovery_blob is not None

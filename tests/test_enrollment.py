@@ -433,3 +433,36 @@ def test_trusted_enrollment_recovery_does_not_store_plaintext_credential(tmp_pat
         blob = connection.execute("SELECT recovery_blob FROM enrollment_tokens").fetchone()[0]
     assert result.credential.encode() not in bytes(blob)
     assert token.encode() not in bytes(blob)
+
+
+def test_trusted_enrollment_recovery_expires_with_original_token(tmp_path) -> None:
+    import hashlib
+    from datetime import datetime, timedelta
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    token = service.create_token(ttl_seconds=600)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    kwargs = dict(
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+    service.enroll(token, "os1.blackserv.eu", "0.1.0", **kwargs)
+    with sqlite3.connect(storage.path) as connection:
+        expires_at = datetime.fromisoformat(
+            connection.execute("SELECT expires_at FROM enrollment_tokens").fetchone()[0]
+        )
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    host = storage.list_hosts()[0]
+    assert storage.consume_enrollment_token_and_create_host(
+        token_hash,
+        expires_at + timedelta(seconds=1),
+        host,
+        attestation_public_key=kwargs["attestation_public_key"],
+        attestation_key_id=kwargs["attestation_key_id"],
+        authority_key_id=None,
+        recovery_blob=b"retry-marker",
+    ) is None

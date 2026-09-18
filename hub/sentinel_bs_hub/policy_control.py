@@ -648,11 +648,12 @@ class PolicyControlService:
                 return PolicyApplyOutcome("failed", state.config_digest)
 
             audit_error = "confirmation_invalid"
+            authorization_now = current if now is not None else int(time.time())
             confirmation_digest = self._verify_confirmation(
                 record,
                 confirmation_token,
                 actor_subject=actor_subject,
-                now=current,
+                now=authorization_now,
             )
             request_id = str(uuid4())
             signed = PolicyApplyAuthorizationV1(
@@ -664,8 +665,8 @@ class PolicyControlService:
                 desired_config_digest=record.desired_config_digest,
                 desired_policy_document=desired,
                 base_attestation_digest=record.base_attestation_digest,
-                issued_at=current,
-                expires_at=current + 60,
+                issued_at=authorization_now,
+                expires_at=authorization_now + 60,
                 operator_subject=actor_subject,
                 risk_class=record.risk,
                 confirmation_digest=confirmation_digest,

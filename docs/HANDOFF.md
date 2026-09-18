@@ -967,3 +967,13 @@ Znane nieblokujące warningi: FastAPI/Starlette TestClient emituje 2 upstream de
 Fresh Codex review of exact PR head `bb1c951d2db4c12029fa1f148507c9aeb6c05bc4` found four IMPORTANT audit-recovery gaps. Fixed together: live terminal-audit recovery now preserves bounded `policy_apply_state_unknown`, atomically writes the initiating redacted `policy_apply` audit event with immutable review scope/risk, and the coordinator-exception path uses the same live recovery when terminal audit persistence fails. Startup `applying -> unknown` recovery now joins immutable `policy_reviews` so its audit event retains `changed_domains` and `risk` instead of empty/unknown placeholders. Recovery transition + audit remain one SQLite transaction and roll back together on persistence failure.
 
 Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python 3.12 and 3.13; full source gate 444/444 PASS on Python 3.12 and 444/444 PASS on Python 3.13; `pip check` PASS both; `compileall` PASS both; `git diff --check` PASS. Production untouched. Next mandatory step after commit/push is fresh exact-head Codex whole-branch review; Release Gate stays closed until BLOCKER=0, IMPORTANT=0, RELEASE_READY=yes.
+
+
+### 2026-09-18 — R19 partial closure checkpoint
+- Exact base: `3ba30aafff2f40633bc905eb91dbb4287b76e8be` on `feature/m5b-policy-manager`.
+- Fixed trusted-enrollment recovery lifetime: consumed-token credential recovery now fails closed after the original enrollment token `expires_at`; dedicated expiry regression added.
+- Fixed confirmation timing: production apply refreshes the authorization clock after fresh root attestation, before confirmation verification and authorization issuance, so a confirmation cannot remain accepted merely because attestation consumed its validity window.
+- Focused enrollment + policy-control gate: 31/31 PASS on Python 3.12 and 31/31 PASS on Python 3.13.
+- Full source gate: 445/445 PASS on Python 3.12 and 445/445 PASS on Python 3.13; `pip check` PASS x2; `git diff --check` PASS.
+- Remaining R19 blocker before FINAL re-review: rollback file-rule safety after rollback activation (mutable path/symlink widening on the supported pre-M5B rollback target).
+- Production untouched.
