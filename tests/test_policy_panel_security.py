@@ -70,6 +70,7 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
 
 @pytest.mark.parametrize("origin", [
     "https://HUB.example",
+    "HTTPS://hub.example",
     "https://bücher.example",
     "https://127.1",
     "https://0x7f000001",

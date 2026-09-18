@@ -76,6 +76,7 @@ def _validate_panel_public_origin(value: str) -> None:
         raise InstallError("invalid panel public origin") from exc
     if (
         parsed.scheme != "https"
+        or not raw.startswith("https://")
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
