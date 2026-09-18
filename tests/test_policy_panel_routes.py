@@ -527,6 +527,69 @@ def test_owner_ack_requires_owner_origin_and_csrf_then_unlocks_incident(tmp_path
     ]
 
 
+def test_divergent_conflict_hold_exposes_explicit_owner_resolution(tmp_path):
+    client, backend = _client(tmp_path)
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        editable=False,
+        read_only_reason="Reconciliation conflict requires owner resolution",
+        state="conflict_after_unknown_awaiting_owner_resolution",
+        active_apply_id="apply-conflict-hold",
+    )
+
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    assert page.status_code == 200
+    assert "Resolve reconciliation conflict" in page.text
+    token = _csrf(page.text)
+
+    accepted = client.post(
+        f"/policy/{HOST_ID}/ack",
+        data={
+            "csrf_token": token,
+            "apply_id": "apply-conflict-hold",
+            "domain": "commands",
+        },
+        headers={"Origin": "https://hub.example"},
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    assert backend.ack_calls == [
+        (HOST_ID, "apply-conflict-hold", "cf-access:owner-sub")
+    ]
+
+
+
+def test_owner_can_resolve_divergent_reconciliation_conflict(tmp_path):
+    client, backend = _client(tmp_path)
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        editable=False,
+        read_only_reason="Reconciliation conflict requires owner resolution",
+        state="conflict_after_unknown_awaiting_owner_resolution",
+        active_apply_id="apply-divergent",
+    )
+
+    page = client.get(f"/policy/{HOST_ID}/commands")
+    assert page.status_code == 200
+    assert "Resolve reconciliation conflict" in page.text
+    token = _csrf(page.text)
+
+    accepted = client.post(
+        f"/policy/{HOST_ID}/ack",
+        data={
+            "csrf_token": token,
+            "apply_id": "apply-divergent",
+            "domain": "commands",
+        },
+        headers={"Origin": "https://hub.example"},
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    assert accepted.headers["location"].endswith(f"/policy/{HOST_ID}/commands")
+    assert backend.ack_calls == [
+        (HOST_ID, "apply-divergent", "cf-access:owner-sub")
+    ]
+
 def test_review_returns_422_for_rollback_incompatible_policy(tmp_path):
     from sentinel_bs_hub.policy_control import PolicyRollbackCompatibilityError
 

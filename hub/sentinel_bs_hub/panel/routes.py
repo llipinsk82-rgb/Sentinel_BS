@@ -41,7 +41,7 @@ _TEMPLATES = Jinja2Templates(
     directory=_PANEL_DIR / "templates",
     context_processors=[_template_context],
 )
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -392,7 +392,10 @@ def build_panel_app(
             and owner
             and (
                 snapshot.editable
-                or snapshot.state == "applied_after_unknown_awaiting_owner_ack"
+                or snapshot.state in {
+                    "applied_after_unknown_awaiting_owner_ack",
+                    "conflict_after_unknown_awaiting_owner_resolution",
+                }
             )
         ):
             csrf_token = issue_csrf_token(security, _request_subject(request))
@@ -433,7 +436,10 @@ def build_panel_app(
                 raise HTTPException(status_code=400, detail="invalid policy domain")
             snapshot = await backend.snapshot(host_id)
             if (
-                snapshot.state != "applied_after_unknown_awaiting_owner_ack"
+                snapshot.state not in {
+                    "applied_after_unknown_awaiting_owner_ack",
+                    "conflict_after_unknown_awaiting_owner_resolution",
+                }
                 or snapshot.active_apply_id != apply_id
             ):
                 raise HTTPException(status_code=409, detail="policy acknowledgement unavailable")

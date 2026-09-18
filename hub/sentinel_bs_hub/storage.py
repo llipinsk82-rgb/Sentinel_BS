@@ -167,7 +167,8 @@ class SQLiteStorage:
                 WHERE status IN (
                     'applying',
                     'unknown',
-                    'applied_after_unknown_awaiting_owner_ack'
+                    'applied_after_unknown_awaiting_owner_ack',
+                    'conflict_after_unknown_awaiting_owner_resolution'
                 );
                 CREATE TABLE IF NOT EXISTS policy_apply_transitions (
                     transition_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -358,7 +359,12 @@ class SQLiteStorage:
                 """
                 SELECT * FROM policy_applies
                 WHERE host_id=?
-                  AND status IN ('applying', 'unknown', 'applied_after_unknown_awaiting_owner_ack')
+                  AND status IN (
+                      'applying',
+                      'unknown',
+                      'applied_after_unknown_awaiting_owner_ack',
+                      'conflict_after_unknown_awaiting_owner_resolution'
+                  )
                 ORDER BY created_at DESC, apply_id DESC
                 LIMIT 1
                 """,
@@ -407,6 +413,7 @@ class SQLiteStorage:
             "unknown",
             "not_applied",
             "applied_after_unknown_awaiting_owner_ack",
+            "conflict_after_unknown_awaiting_owner_resolution",
         }
         if status not in allowed:
             raise ValueError("invalid policy apply status")
@@ -689,7 +696,7 @@ class SQLiteStorage:
         elif observed_digest == row["expected_config_digest"]:
             status = "not_applied"
         else:
-            status = "conflict"
+            status = "conflict_after_unknown_awaiting_owner_resolution"
         connection.execute(
             "UPDATE policy_applies SET status=? WHERE apply_id=?",
             (status, apply_id),

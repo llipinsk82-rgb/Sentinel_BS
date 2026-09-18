@@ -4,7 +4,7 @@
 <header class="page-header"><div><p class="eyebrow">Trace</p><h1>Audit</h1></div></header>
 <form class="filters" method="get" action="{{ panel_base }}/audit">
   <label>Host<select name="host_id"><option value="">All</option>{% for host in hosts %}<option value="{{ host.host_id }}"{% if selected_host == host.host_id %} selected{% endif %}>{{ host.label or host.hostname }}</option>{% endfor %}</select></label>
-  <label>Operation<select name="operation"><option value="">All</option>{% for value in ['exec','script_run','read','edit','service','git','policy_apply','policy_reconcile_unknown','policy_acknowledge_reconciled'] %}<option value="{{ value }}"{% if selected_operation == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+  <label>Operation<select name="operation"><option value="">All</option>{% for value in ['exec','script_run','read','edit','service','git','policy_apply','policy_reconcile_unknown','policy_acknowledge_reconciled','policy_resolve_reconciled_conflict'] %}<option value="{{ value }}"{% if selected_operation == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
   <label>Limit<input type="number" name="limit" min="1" max="500" value="{{ limit }}"></label>
   <button type="submit">Filter</button>
 </form>

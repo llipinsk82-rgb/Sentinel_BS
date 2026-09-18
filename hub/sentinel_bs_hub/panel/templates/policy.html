@@ -22,12 +22,16 @@
   <span>{{ snapshot.read_only_reason }}</span>
 </div>
 {% endif %}
-{% if snapshot.state == 'applied_after_unknown_awaiting_owner_ack' and snapshot.active_apply_id and csrf_token %}
+{% if snapshot.state in ['applied_after_unknown_awaiting_owner_ack', 'conflict_after_unknown_awaiting_owner_resolution'] and snapshot.active_apply_id and csrf_token %}
 <form method="post" action="{{ panel_base }}/policy/{{ snapshot.host_id }}/ack" class="policy-ack-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="apply_id" value="{{ snapshot.active_apply_id }}">
   <input type="hidden" name="domain" value="{{ domain }}">
+  {% if snapshot.state == 'conflict_after_unknown_awaiting_owner_resolution' %}
+  <button type="submit" class="button-primary">Resolve reconciliation conflict</button>
+  {% else %}
   <button type="submit" class="button-primary">Acknowledge reconciled apply</button>
+  {% endif %}
 </form>
 {% endif %}
 

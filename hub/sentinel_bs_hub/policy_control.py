@@ -400,15 +400,40 @@ class PolicyControlService:
                 "SELECT desired_config_digest, status FROM policy_applies WHERE apply_id=? AND host_id=?",
                 (apply_id, host_id),
             ).fetchone()
-            if row is None or row["status"] != "applied_after_unknown_awaiting_owner_ack":
+            if row is None:
+                connection.rollback()
+                return False
+            from_status = str(row["status"])
+            if from_status == "applied_after_unknown_awaiting_owner_ack":
+                terminal_status = "applied"
+                audit_operation = "policy_acknowledge_reconciled"
+                observed_digest = str(row["desired_config_digest"])
+            elif from_status == "conflict_after_unknown_awaiting_owner_resolution":
+                reconciliation = connection.execute(
+                    """
+                    SELECT observed_config_digest
+                    FROM policy_apply_transitions
+                    WHERE apply_id=? AND to_status='conflict_after_unknown_awaiting_owner_resolution'
+                    ORDER BY transition_id DESC
+                    LIMIT 1
+                    """,
+                    (apply_id,),
+                ).fetchone()
+                if reconciliation is None or reconciliation["observed_config_digest"] is None:
+                    connection.rollback()
+                    return False
+                terminal_status = "conflict"
+                audit_operation = "policy_resolve_reconciled_conflict"
+                observed_digest = str(reconciliation["observed_config_digest"])
+            else:
                 connection.rollback()
                 return False
             cursor = connection.execute(
                 """
-                UPDATE policy_applies SET status='applied'
-                WHERE apply_id=? AND host_id=? AND status='applied_after_unknown_awaiting_owner_ack'
+                UPDATE policy_applies SET status=?
+                WHERE apply_id=? AND host_id=? AND status=?
                 """,
-                (apply_id, host_id),
+                (terminal_status, apply_id, host_id, from_status),
             )
             if cursor.rowcount != 1:
                 connection.rollback()
@@ -418,9 +443,15 @@ class PolicyControlService:
                 """
                 INSERT INTO policy_apply_transitions
                     (apply_id, from_status, to_status, observed_config_digest, created_at)
-                VALUES (?, 'applied_after_unknown_awaiting_owner_ack', 'applied', ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (apply_id, row["desired_config_digest"], transitioned_at.isoformat()),
+                (
+                    apply_id,
+                    from_status,
+                    terminal_status,
+                    observed_digest,
+                    transitioned_at.isoformat(),
+                ),
             )
             if self.audit is not None:
                 self.audit.append_in_transaction(
@@ -429,10 +460,10 @@ class PolicyControlService:
                         timestamp=transitioned_at.isoformat(),
                         actor=actor_subject,
                         host_id=host_id,
-                        operation="policy_acknowledge_reconciled",
-                        args_summary={"observed_config_digest": row["desired_config_digest"]},
+                        operation=audit_operation,
+                        args_summary={"observed_config_digest": observed_digest},
                         job_id=apply_id,
-                        result="applied",
+                        result=terminal_status,
                         duration_ms=0,
                         correlation_id=apply_id,
                     ),

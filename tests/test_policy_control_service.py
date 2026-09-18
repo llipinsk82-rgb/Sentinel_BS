@@ -627,7 +627,7 @@ async def test_unknown_reconciliation_writes_redacted_durable_audit_for_all_outc
     cases = [
         ("00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-000000000911", "a" * 64, observed, "applied_after_unknown_awaiting_owner_ack"),
         ("00000000-0000-0000-0000-0000000000a2", "00000000-0000-0000-0000-000000000912", observed, "c" * 64, "not_applied"),
-        ("00000000-0000-0000-0000-0000000000a3", "00000000-0000-0000-0000-000000000913", "d" * 64, "e" * 64, "conflict"),
+        ("00000000-0000-0000-0000-0000000000a3", "00000000-0000-0000-0000-000000000913", "d" * 64, "e" * 64, "conflict_after_unknown_awaiting_owner_resolution"),
     ]
     for i, (host_id, apply_id, expected, desired, _) in enumerate(cases):
         storage.create_policy_apply(
@@ -974,3 +974,142 @@ def test_owner_ack_audit_failure_rolls_back_status_and_transition(tmp_path, monk
         service.acknowledge_reconciled_apply(host_id, apply_id, "cf-access:owner")
     assert storage.get_policy_apply(apply_id).status == "applied_after_unknown_awaiting_owner_ack"
     assert storage.list_policy_apply_transitions(apply_id) == []
+
+def test_divergent_reconciliation_owner_resolution_is_audited_and_unlocks(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "conflict-resolution.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    host_id = "00000000-0000-0000-0000-000000000651"
+    apply_id = "00000000-0000-0000-0000-000000000652"
+    actor = "cf-access:owner-resolver-r24"
+    now = datetime.now(UTC)
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-000000000653",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="cf-access:original-owner",
+        status="unknown",
+        created_at=now,
+    )
+    assert storage.reconcile_unknown_policy_apply(apply_id, "c" * 64) == (
+        "conflict_after_unknown_awaiting_owner_resolution"
+    )
+
+    assert service.acknowledge_reconciled_apply(host_id, apply_id, actor)
+    assert storage.get_policy_apply(apply_id).status == "conflict"
+    assert storage.get_active_policy_apply_for_host(host_id) is None
+    transitions = storage.list_policy_apply_transitions(apply_id)
+    assert transitions[-1].from_status == "conflict_after_unknown_awaiting_owner_resolution"
+    assert transitions[-1].to_status == "conflict"
+    assert transitions[-1].observed_config_digest == "c" * 64
+    events = audit.recent(
+        host_id=host_id, operation="policy_resolve_reconciled_conflict", limit=10
+    )
+    assert len(events) == 1
+    assert events[0].actor == actor
+    assert events[0].job_id == apply_id
+    assert events[0].result == "conflict"
+    assert events[0].args_summary == {"observed_config_digest": "c" * 64}
+
+
+def test_divergent_conflict_resolution_audit_failure_preserves_safety_hold(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "conflict-resolution-fail.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    host_id = "00000000-0000-0000-0000-000000000661"
+    apply_id = "00000000-0000-0000-0000-000000000662"
+    now = datetime.now(UTC)
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-000000000663",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="cf-access:original-owner",
+        status="unknown",
+        created_at=now,
+    )
+    assert storage.reconcile_unknown_policy_apply(apply_id, "c" * 64) == (
+        "conflict_after_unknown_awaiting_owner_resolution"
+    )
+    baseline = storage.list_policy_apply_transitions(apply_id)
+
+    def fail_append(*args, **kwargs):
+        raise RuntimeError("audit write failed")
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_append)
+    with pytest.raises(RuntimeError, match="audit write failed"):
+        service.acknowledge_reconciled_apply(
+            host_id, apply_id, "cf-access:owner-resolver-r24"
+        )
+
+    assert storage.get_policy_apply(apply_id).status == (
+        "conflict_after_unknown_awaiting_owner_resolution"
+    )
+    assert storage.get_active_policy_apply_for_host(host_id) is not None
+    assert storage.list_policy_apply_transitions(apply_id) == baseline
+
+
+def test_divergent_conflict_owner_resolution_audits_actor_and_unlocks(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "conflict-resolution.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+    host_id = "00000000-0000-0000-0000-000000000651"
+    apply_id = "00000000-0000-0000-0000-000000000652"
+    actor = "cf-access:owner-resolver-r24"
+    observed = "c" * 64
+    storage.create_policy_apply(
+        apply_id=apply_id,
+        review_id="00000000-0000-0000-0000-000000000653",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="cf-access:original-owner",
+        status="unknown",
+        created_at=datetime.now(UTC),
+    )
+    assert storage.reconcile_unknown_policy_apply(apply_id, observed) == (
+        "conflict_after_unknown_awaiting_owner_resolution"
+    )
+
+    assert service.acknowledge_reconciled_apply(host_id, apply_id, actor)
+    assert storage.get_policy_apply(apply_id).status == "conflict"
+    assert storage.get_active_policy_apply_for_host(host_id) is None
+    transitions = storage.list_policy_apply_transitions(apply_id)
+    assert transitions[-1].from_status == "conflict_after_unknown_awaiting_owner_resolution"
+    assert transitions[-1].to_status == "conflict"
+    assert transitions[-1].observed_config_digest == observed
+    events = audit.recent(
+        host_id=host_id, operation="policy_resolve_reconciled_conflict", limit=10
+    )
+    assert len(events) == 1
+    assert events[0].actor == actor
+    assert events[0].job_id == apply_id
+    assert events[0].result == "conflict"
+    assert events[0].args_summary == {"observed_config_digest": observed}

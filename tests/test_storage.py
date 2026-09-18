@@ -127,7 +127,11 @@ def test_policy_apply_restart_recovery_and_explicit_unknown_reconciliation(tmp_p
     add("apply-2", "unknown")
     assert storage.reconcile_unknown_policy_apply("apply-2", "a" * 64) == "not_applied"
     add("apply-3", "unknown")
-    assert storage.reconcile_unknown_policy_apply("apply-3", "c" * 64) == "conflict"
+    assert storage.reconcile_unknown_policy_apply("apply-3", "c" * 64) == "conflict_after_unknown_awaiting_owner_resolution"
+    active_conflict = storage.get_active_policy_apply_for_host("host-1")
+    assert active_conflict is not None
+    assert active_conflict.apply_id == "apply-3"
+    assert active_conflict.status == "conflict_after_unknown_awaiting_owner_resolution"
 
 
 def test_policy_apply_allows_only_one_active_mutation_per_host(tmp_path) -> None:
@@ -484,3 +488,37 @@ def test_live_audit_recovery_preserves_uncertainty_and_audits_review_scope(tmp_p
         "desired_config_digest": "b" * 64,
         "terminal_error": "audit_persistence_failure",
     }
+
+
+def test_divergent_reconciliation_blocks_second_apply_until_owner_resolution(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 18, 12, 30, tzinfo=UTC)
+    storage.create_policy_apply(
+        apply_id="apply-divergent",
+        review_id="review-divergent",
+        host_id="host-divergent",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-a",
+        status="unknown",
+        created_at=now,
+    )
+    assert storage.reconcile_unknown_policy_apply(
+        "apply-divergent", "c" * 64, reconciled_at=now
+    ) == "conflict_after_unknown_awaiting_owner_resolution"
+    active = storage.get_active_policy_apply_for_host("host-divergent")
+    assert active is not None
+    assert active.status == "conflict_after_unknown_awaiting_owner_resolution"
+
+    with pytest.raises(ActivePolicyApplyConflict):
+        storage.create_policy_apply(
+            apply_id="apply-second",
+            review_id="review-second",
+            host_id="host-divergent",
+            expected_config_digest="c" * 64,
+            desired_config_digest="d" * 64,
+            actor_subject="owner-a",
+            status="applying",
+            created_at=now,
+        )
