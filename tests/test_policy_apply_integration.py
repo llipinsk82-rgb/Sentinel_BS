@@ -76,6 +76,24 @@ async def test_unknown_helper_reason_is_preserved_by_coordinator():
 
 
 @pytest.mark.asyncio
+async def test_post_apply_attestation_failure_is_tagged_for_live_reconciliation():
+    attest, signed, env, trust, _ = fixture()
+
+    class PostAttestationUnavailableSessions(Sessions):
+        async def request_policy_state(self, host, challenge, timeout=15):
+            raise TimeoutError("transient root attestation outage")
+
+    coord = PolicyApplyCoordinator(
+        Storage(trust), PostAttestationUnavailableSessions(attest, signed)
+    )
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "unknown"
+    assert out.retry_reconciliation is True
+    assert out.uncertainty_reason is None
+
+
+@pytest.mark.asyncio
 async def test_post_apply_attestation_accepts_agent_30_seconds_behind():
     attest, signed, env, trust, _ = fixture()
 

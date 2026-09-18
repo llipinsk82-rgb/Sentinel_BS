@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -39,6 +40,7 @@ from .storage import ActivePolicyApplyConflict, SQLiteStorage
 
 _HIGH_RISK_RW_ROOTS = frozenset({"/", "/boot", "/etc", "/usr", "/var", "/root", "/home"})
 _POLICY_CLOCK_SKEW_SECONDS = 30
+_POLICY_LIVE_RECONCILE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
 def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> str:
     """Return the highest deterministic risk introduced by desired vs base."""
@@ -92,6 +94,7 @@ class PolicyApplyOutcome:
     status: str
     observed_config_digest: str | None
     uncertainty_reason: str | None = None
+    retry_reconciliation: bool = False
 
 class PolicyApplyCoordinator:
     """Transport orchestration only; durable review/audit state belongs to Task 10."""
@@ -143,7 +146,11 @@ class PolicyApplyCoordinator:
                 response.attestation, PolicyStateAttestationSignedV1,
             )
         except (SessionUnavailable, TimeoutError, SignatureValidationError, ValueError):
-            return PolicyApplyOutcome("unknown", result.observed_config_digest)
+            return PolicyApplyOutcome(
+                "unknown",
+                result.observed_config_digest,
+                retry_reconciliation=True,
+            )
         if (
             response.challenge_id != challenge.challenge_id
             or attested.host_id != host_id
@@ -370,6 +377,18 @@ class PolicyControlService:
             attestation_digest=hashlib.sha256(canonical_bytes(attested)).hexdigest(),
             attested_at=attested.issued_at,
         )
+
+    async def _retry_generic_unknown_reconciliation(
+        self, host_id: str
+    ) -> list[tuple[str, str]]:
+        for attempt in range(len(_POLICY_LIVE_RECONCILE_RETRY_DELAYS) + 1):
+            try:
+                return await self.reconcile_unknown_for_host(host_id)
+            except (PolicyControlUnavailable, SessionUnavailable, TimeoutError):
+                if attempt >= len(_POLICY_LIVE_RECONCILE_RETRY_DELAYS):
+                    return []
+                await asyncio.sleep(_POLICY_LIVE_RECONCILE_RETRY_DELAYS[attempt])
+        return []
 
     async def reconcile_unknown_for_host(
         self, host_id: str, *, now: int | None = None
@@ -735,6 +754,8 @@ class PolicyControlService:
                         ),
                     )
                 raise
+            if final_status == "unknown" and outcome.retry_reconciliation:
+                await self._retry_generic_unknown_reconciliation(host_id)
             return PolicyApplyOutcome(
                 final_status,
                 outcome.observed_config_digest,

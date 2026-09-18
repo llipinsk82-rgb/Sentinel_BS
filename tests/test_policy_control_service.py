@@ -821,3 +821,84 @@ async def test_policy_apply_audit_failure_rolls_back_terminal_status(tmp_path, m
     assert events[0].result == "unknown"
     assert events[0].args_summary["changed_domains"] == ["capabilities"]
     assert events[0].args_summary["risk"] == "expands_access"
+
+
+@pytest.mark.asyncio
+async def test_generic_unknown_apply_retries_live_reconciliation_without_reconnect(tmp_path, monkeypatch) -> None:
+    import sentinel_bs_hub.policy_control as policy_module
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import (
+        PolicyApplyOutcome,
+        PolicyControlService,
+        PolicyControlUnavailable,
+        VerifiedPolicyState,
+    )
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-000000000451"
+    actor = "cf-access:owner-r23"
+    storage = SQLiteStorage(tmp_path / "live-reconcile.db")
+    storage.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    desired = PolicyDocumentV1.model_validate(
+        {**base.model_dump(mode="json"), "features": {"heartbeat": True}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(base),
+        config_document=current,
+        policy_document=base,
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        # Models the exact R23 finding: the helper/Agent outcome is no longer
+        # authoritative because the coordinator's post-apply attestation failed.
+        return PolicyApplyOutcome("unknown", None, retry_reconciliation=True)
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    monkeypatch.setattr(policy_module, "_POLICY_LIVE_RECONCILE_RETRY_DELAYS", (0.0,), raising=False)
+    calls = 0
+    resolved_apply_id: str | None = None
+
+    async def flaky_live_reconcile(candidate_host_id: str, *, now: int | None = None):
+        nonlocal calls, resolved_apply_id
+        calls += 1
+        assert candidate_host_id == host_id
+        if calls == 1:
+            raise PolicyControlUnavailable("transient attestation failure")
+        pending = storage.list_unknown_policy_applies(host_id)
+        assert len(pending) == 1
+        resolved_apply_id = pending[0].apply_id
+        status = storage.reconcile_unknown_policy_apply(
+            resolved_apply_id,
+            review.desired_config_digest,
+        )
+        return [(resolved_apply_id, status)]
+
+    monkeypatch.setattr(service, "reconcile_unknown_for_host", flaky_live_reconcile)
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        confirmation_token=review.confirmation_token,
+        now=now,
+    )
+
+    assert outcome.status == "unknown"
+    assert calls == 2
+    assert resolved_apply_id is not None
+    assert storage.get_policy_apply(resolved_apply_id).status == "applied_after_unknown_awaiting_owner_ack"
