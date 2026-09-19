@@ -1233,3 +1233,25 @@ Evidence before commit: focused storage/policy-service gate 31/31 PASS on Python
 - Plus does not expose the required full custom MCP write surface. Pro can use developer mode only for read/fetch MCP, so Pro is also insufficient for Sentinel_BS daily admin parity.
 - Sentinel_BS itself remains CUTOVER_READY. No auth bypass, token bridge, second proxy, or read-only downgrade will be introduced to work around the product entitlement gate.
 - Exact native cutover procedure is committed in `docs/superpowers/plans/2026-09-19-m6-native-chatgpt-cutover.md`: connect `https://hub.blackserv.eu/mcp`, scan exact 10 tools, run the daily matrix, stop SentinelX for the acceptance window, repeat the matrix, verify local break-glass, then retire SentinelX only after full PASS.
+
+## M6 Plus/Work cutover path — Operations Console (2026-09-19)
+
+A supported fallback path now exists for ChatGPT Plus without native custom-MCP write entitlement:
+
+`ChatGPT Work / Cloud Browser -> https://hub.blackserv.eu/panel/operations -> Sentinel_BS Hub -> existing MCPToolService/broker -> Agent`
+
+Implementation/deploy checkpoint:
+- feature commit `f7428c79f8e404682bc4c0c86b8148b77d228619`
+- deterministic A/B release archive SHA256 `5bdf1d92e4fe30c3f9b1276e69c85b59a141cab63141f6986773baf038c59c45`
+- CT103 Hub deployed on exact release `f7428c79f8e404682bc4c0c86b8148b77d228619`
+- `hub.env` SHA256 unchanged across rollout: `47f11a0ebc68a99df85c6bf0ed7bc93c70b28ba4c5e2e550886ba17e3fd382ca`
+- Hub active, `NRestarts=0`, fleet `4/4 ONLINE`
+- break-glass `check` and exact `verify-release` PASS
+- release runtime bytecode count remains zero
+- `/panel/operations` is fail-closed behind Cloudflare Access; unauthenticated public request returns HTTP 403
+- Policy Manager remains OFF/read-only and is not required by Operations Console
+- panel Operations reuses the same `MCPToolService`, broker, Agent policy and audit path; it does not add a root shell or bypass Agent policy
+- mutation requests require authenticated panel subject + HMAC CSRF + explicit `CONFIRM`; audit actor is `panel:<subject>`
+- Operations surface covers the existing daily matrix: hosts_list, host_capabilities, host_read, host_exec, host_script_run, host_edit, host_service, host_git, job_get, audit_recent
+
+Final SentinelX retirement criterion may now be satisfied either by native ChatGPT full custom MCP, or by a successful ChatGPT Work Cloud Browser acceptance using this Operations Console with SentinelX unavailable for the test window.
