@@ -12,7 +12,8 @@
 
 ## Global Constraints
 
-- Native full MCP write/modify acceptance requires a ChatGPT plan/surface that officially supports custom MCP write actions; as of 2026-09-19 this is Business, Enterprise or Edu on web.
+- Native full MCP write/modify acceptance requires a ChatGPT plan/surface that officially supports custom MCP write actions; as of 2026-09-19 the minimum eligible tier is Business (Business, Enterprise or Edu on web).
+- Official OpenAI product check on 2026-09-19: full MCP write/modify is not available on Plus; Pro developer mode is limited to read/fetch MCP. Business admins/owners can enable Developer Mode and create/publish a custom MCP app.
 - Do not weaken or bypass Sentinel_BS authentication to satisfy ChatGPT product limitations.
 - Public MCP surface must remain exactly 10 tools: `audit_recent`, `host_capabilities`, `host_edit`, `host_exec`, `host_git`, `host_read`, `host_script_run`, `host_service`, `hosts_list`, `job_get`.
 - Exact deployed Sentinel_BS source release at this checkpoint: `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c`.
