@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import subprocess
-import tarfile
 import zipfile
 
 
@@ -21,16 +20,14 @@ def test_built_wheel_contains_panel_templates_and_static_assets(tmp_path) -> Non
     )
 
     source = tmp_path / "source"
-    source.mkdir()
-    archive = tmp_path / "source.tar"
-    with archive.open("wb") as output:
-        subprocess.run(
-            ["git", "-C", str(ROOT), "archive", "HEAD"],
-            check=True,
-            stdout=output,
-        )
-    with tarfile.open(archive, "r:") as tar:
-        tar.extractall(source, filter="data")
+    shutil.copytree(
+        ROOT,
+        source,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", "__pycache__", "*.pyc", ".pytest_cache",
+            "build", "dist", "*.egg-info",
+        ),
+    )
 
     wheel_dir = tmp_path / "wheelhouse"
     wheel_dir.mkdir()
@@ -62,6 +59,7 @@ def test_built_wheel_contains_panel_templates_and_static_assets(tmp_path) -> Non
         "sentinel_bs_hub/panel/templates/host_detail.html",
         "sentinel_bs_hub/panel/templates/jobs.html",
         "sentinel_bs_hub/panel/templates/audit.html",
+        "sentinel_bs_hub/panel/templates/operations.html",
         "sentinel_bs_hub/panel/templates/partials/jobs_table.html",
         "sentinel_bs_hub/panel/templates/partials/audit_table.html",
         "sentinel_bs_hub/panel/static/htmx.min.js",

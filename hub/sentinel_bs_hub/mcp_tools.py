@@ -20,6 +20,11 @@ class MCPToolService:
         self.jobs = jobs
         self.actor = actor
 
+    def with_actor(self, actor: str) -> "MCPToolService":
+        if not isinstance(actor, str) or not actor or len(actor) > 320:
+            raise MCPToolError("invalid_actor")
+        return type(self)(self.storage, self.registry, self.jobs, actor=actor)
+
     @staticmethod
     def _require_scope(required: str) -> None:
         principal = get_oauth_principal()

@@ -16,6 +16,7 @@
       <a href="{{ panel_base }}/">Hosts</a>
       <a href="{{ panel_base }}/jobs">Jobs</a>
       <a href="{{ panel_base }}/audit">Audit</a>
+      {% if operations_enabled %}<a href="{{ panel_base }}/operations">Operations</a>{% endif %}
     </nav>
   </aside>
   <main class="content">

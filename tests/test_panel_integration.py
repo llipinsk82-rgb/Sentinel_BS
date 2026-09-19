@@ -29,11 +29,13 @@ async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> No
 
     async with httpx.AsyncClient(transport=transport, base_url="http://hub") as client:
         panel = await client.get("/panel/")
+        operations = await client.get("/panel/operations")
         health = await client.get("/healthz")
         hosts = await client.get("/api/hosts")
 
     assert panel.status_code == 200
     assert "Dashboard" in panel.text
+    assert operations.status_code == 404
     assert health.status_code == 200
     assert health.json()["ok"] is True
     assert hosts.status_code == 200
@@ -60,16 +62,24 @@ async def test_panel_cloudflare_auth_is_scoped_to_panel_mount(tmp_path) -> None:
 
     async with httpx.AsyncClient(transport=transport, base_url="http://hub") as client:
         denied = await client.get("/panel/")
+        denied_operations = await client.get("/panel/operations")
         allowed = await client.get(
             "/panel/",
+            headers={"cf-access-jwt-assertion": "panel-token"},
+        )
+        allowed_operations = await client.get(
+            "/panel/operations",
             headers={"cf-access-jwt-assertion": "panel-token"},
         )
         health = await client.get("/healthz")
 
     assert denied.status_code == 403
     assert denied.json() == {"detail": "forbidden"}
+    assert denied_operations.status_code == 403
     assert allowed.status_code == 200
-    assert verifier.tokens == ["panel-token"]
+    assert allowed_operations.status_code == 200
+    assert "Operations" in allowed_operations.text
+    assert verifier.tokens == ["panel-token", "panel-token"]
     assert health.status_code == 200
 
 

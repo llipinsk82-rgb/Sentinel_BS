@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import re
+
+from fastapi.testclient import TestClient
+
+from sentinel_bs_hub.panel.routes import build_panel_app
+
+
+class EmptyRegistry:
+    def public_hosts(self):
+        return [{
+            "host_id": "host-alpha",
+            "hostname": "alpha.blackserv.eu",
+            "label": "Alpha",
+            "status": "online",
+            "capabilities": ["exec", "read", "edit", "service", "git", "script_run"],
+            "config_revision": 1,
+        }]
+
+
+class EmptyJobs:
+    def list_recent(self, *, host_id=None, limit=50):
+        return []
+
+
+class EmptyAudit:
+    def recent(self, *, host_id=None, operation=None, limit=100):
+        return []
+
+
+class RecordingOperations:
+    def __init__(self, *, actor="mcp:internal", calls=None):
+        self.actor = actor
+        self.calls = [] if calls is None else calls
+
+    def with_actor(self, actor):
+        return RecordingOperations(actor=actor, calls=self.calls)
+
+    def hosts_list(self):
+        self.calls.append((self.actor, "hosts_list", {}))
+        return [{"host_id": "host-alpha", "status": "online"}]
+
+    def host_capabilities(self, host_id):
+        self.calls.append((self.actor, "host_capabilities", {"host_id": host_id}))
+        return {"host_id": host_id, "capabilities": ["exec"]}
+
+    async def host_exec(self, host_id, argv, **kwargs):
+        self.calls.append((self.actor, "host_exec", {"host_id": host_id, "argv": argv, **kwargs}))
+        return {"job_id": "job-exec", "status": "succeeded", "actor": self.actor}
+
+    async def host_script_run(self, host_id, interpreter, content, **kwargs):
+        self.calls.append((self.actor, "host_script_run", {"host_id": host_id, "interpreter": interpreter, "content": content, **kwargs}))
+        return {"job_id": "job-script", "status": "succeeded", "actor": self.actor}
+
+    async def host_read(self, host_id, path, **kwargs):
+        self.calls.append((self.actor, "host_read", {"host_id": host_id, "path": path, **kwargs}))
+        return {"job_id": "job-read", "status": "succeeded", "stdout": "ok", "actor": self.actor}
+
+    async def host_edit(self, host_id, path, operation, content, **kwargs):
+        self.calls.append((self.actor, "host_edit", {"host_id": host_id, "path": path, "operation": operation, "content": content, **kwargs}))
+        return {"job_id": "job-edit", "status": "succeeded", "actor": self.actor}
+
+    async def host_service(self, host_id, service, action, **kwargs):
+        self.calls.append((self.actor, "host_service", {"host_id": host_id, "service": service, "action": action, **kwargs}))
+        return {"job_id": "job-service", "status": "succeeded", "actor": self.actor}
+
+    async def host_git(self, host_id, operation, path, **kwargs):
+        self.calls.append((self.actor, "host_git", {"host_id": host_id, "operation": operation, "path": path, **kwargs}))
+        return {"job_id": "job-git", "status": "succeeded", "actor": self.actor}
+
+    def job_get(self, job_id):
+        self.calls.append((self.actor, "job_get", {"job_id": job_id}))
+        return {"found": True, "job_id": job_id, "status": "succeeded"}
+
+    def audit_recent(self, **kwargs):
+        self.calls.append((self.actor, "audit_recent", kwargs))
+        return [{"actor": self.actor, "operation": "host_exec"}]
+
+
+class SubjectMiddleware:
+    def __init__(self, app, subject):
+        self.app = app
+        self.subject = subject
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            scope["sentinel_bs.panel_subject"] = self.subject
+        await self.app(scope, receive, send)
+
+
+def _client(*, subject: str | None, operations=None):
+    app = build_panel_app(
+        registry=EmptyRegistry(),
+        jobs=EmptyJobs(),
+        audit=EmptyAudit(),
+        storage=None,
+        operations_service=operations,
+    )
+    if subject is not None:
+        app = SubjectMiddleware(app, subject)
+    return TestClient(app)
+
+
+def _csrf(html: str) -> str:
+    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
+    assert match is not None
+    return match.group(1)
+
+
+def test_operations_is_fail_closed_without_backend_or_authenticated_subject():
+    assert _client(subject="owner", operations=None).get("/operations").status_code == 404
+    assert _client(subject=None, operations=RecordingOperations()).get("/operations").status_code == 403
+
+
+def test_operations_page_exposes_exact_daily_tool_matrix_and_csrf():
+    response = _client(subject="owner-sub", operations=RecordingOperations()).get("/operations")
+    assert response.status_code == 200
+    assert _csrf(response.text)
+    for tool in (
+        "hosts_list", "host_capabilities", "host_read", "host_exec", "host_script_run",
+        "host_edit", "host_service", "host_git", "job_get", "audit_recent",
+    ):
+        assert f'value="{tool}"' in response.text
+    assert "CONFIRM" in response.text
+
+
+def test_operations_mutation_requires_valid_csrf_and_explicit_confirmation():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    common = {
+        "host_id": "host-alpha",
+        "operation": "host_exec",
+        "payload_json": '{"argv":["hostname"]}',
+    }
+    bad_csrf = client.post("/operations/run", data={**common, "csrf_token": "bad", "confirmation": "CONFIRM"})
+    assert bad_csrf.status_code == 403
+    missing_confirmation = client.post("/operations/run", data={**common, "csrf_token": token})
+    assert missing_confirmation.status_code == 400
+    assert operations.calls == []
+
+
+def test_operations_dispatches_with_panel_actor_and_renders_result():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_exec",
+            "payload_json": '{"argv":["hostname"],"operation_key":"work-1"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 200
+    assert "job-exec" in response.text
+    assert operations.calls == [
+        ("panel:owner-sub", "host_exec", {"host_id": "host-alpha", "argv": ["hostname"], "operation_key": "work-1"})
+    ]
+
+
+def test_operations_rejects_unknown_operation_and_non_object_payload():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    unknown = client.post("/operations/run", data={"csrf_token": token, "operation": "drop_database", "payload_json": "{}"})
+    assert unknown.status_code == 400
+    bad_payload = client.post("/operations/run", data={"csrf_token": token, "operation": "hosts_list", "payload_json": "[]"})
+    assert bad_payload.status_code == 400
+    bad_argv = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_exec",
+            "payload_json": '{"argv":"hostname"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert bad_argv.status_code == 400
+    assert operations.calls == []
+
+
+def test_operations_dispatches_complete_daily_matrix():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    cases = [
+        ("hosts_list", "", {}, False),
+        ("host_capabilities", "host-alpha", {}, False),
+        ("host_read", "host-alpha", {"path": "/etc/os-release"}, False),
+        ("host_exec", "host-alpha", {"argv": ["hostname"]}, True),
+        ("host_script_run", "host-alpha", {"interpreter": "python3", "content": "print('ok')"}, True),
+        ("host_edit", "host-alpha", {"path": "/opt/test", "operation": "write", "content": "ok"}, True),
+        ("host_service", "host-alpha", {"service": "sentinel-agent", "action": "is-active"}, True),
+        ("host_git", "host-alpha", {"operation": "status", "path": "/opt/repo"}, True),
+        ("job_get", "", {"job_id": "job-1"}, False),
+        ("audit_recent", "host-alpha", {"limit": 5}, False),
+    ]
+    for operation, host_id, payload, mutating in cases:
+        token = _csrf(client.get("/operations").text)
+        data = {
+            "csrf_token": token,
+            "host_id": host_id,
+            "operation": operation,
+            "payload_json": __import__("json").dumps(payload),
+        }
+        if mutating:
+            data["confirmation"] = "CONFIRM"
+        response = client.post("/operations/run", data=data)
+        assert response.status_code == 200, (operation, response.text)
+    assert [item[1] for item in operations.calls] == [item[0] for item in cases]
+    assert all(item[0] == "panel:owner-sub" for item in operations.calls)

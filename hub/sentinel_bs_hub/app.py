@@ -203,6 +203,7 @@ def create_app(
         if policy_service is not None
         else None
     )
+    mcp_tools = MCPToolService(storage, registry, jobs)
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,
@@ -210,6 +211,9 @@ def create_app(
         storage=storage,
         policy_security=resolved_policy_security,
         policy_backend=policy_backend,
+        operations_service=(
+            mcp_tools if resolved_panel_auth_settings.mode == "cloudflare-access" else None
+        ),
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -217,7 +221,6 @@ def create_app(
             resolved_panel_auth_settings,
             verifier=panel_access_verifier,
         )
-    mcp_tools = MCPToolService(storage, registry, jobs)
     mcp_server = build_mcp_server(
         mcp_tools,
         allowed_hosts=mcp_allowed_hosts,

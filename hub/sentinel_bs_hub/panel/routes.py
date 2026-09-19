@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from pathlib import Path
 from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
@@ -22,6 +23,15 @@ from .policy_security import (
     issue_csrf_token,
     verify_csrf_request,
 )
+from .operations import (
+    MUTATING_OPERATIONS,
+    OPERATIONS,
+    PanelOperationsError,
+    dispatch_operation,
+    issue_operations_csrf,
+    parse_payload,
+    verify_operations_csrf,
+)
 from .policy_views import (
     POLICY_DOMAINS,
     PolicyApplyView,
@@ -33,8 +43,11 @@ from .views import build_audit_rows, build_dashboard_view, build_host_view, buil
 _PANEL_DIR = Path(__file__).resolve().parent
 
 
-def _template_context(request: Request) -> dict[str, str]:
-    return {"panel_base": request.scope.get("root_path", "").rstrip("/")}
+def _template_context(request: Request) -> dict[str, object]:
+    return {
+        "panel_base": request.scope.get("root_path", "").rstrip("/"),
+        "operations_enabled": getattr(request.app.state, "operations_service", None) is not None,
+    }
 
 
 _TEMPLATES = Jinja2Templates(
@@ -225,6 +238,7 @@ def build_panel_app(
     storage,
     policy_security: PolicyManagerSecuritySettings | None = None,
     policy_backend: PolicyPanelBackend | None = None,
+    operations_service=None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -233,6 +247,8 @@ def build_panel_app(
     app.state.storage = storage
     app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
     app.state.policy_backend = policy_backend
+    app.state.operations_service = operations_service
+    app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
     app.mount("/static", StaticFiles(directory=_PANEL_DIR / "static"), name="static")
 
     @app.middleware("http")
@@ -317,6 +333,83 @@ def build_panel_app(
             request,
             "audit.html",
             {"rows": rows, "hosts": hosts, "selected_host": host_id, "selected_operation": operation, "limit": limit},
+        )
+
+
+    @app.get("/operations", response_class=HTMLResponse)
+    async def operations_page(request: Request):
+        service = app.state.operations_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        hosts = registry.public_hosts()
+        token = issue_operations_csrf(app.state.operations_csrf_secret, subject)
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "operations.html",
+            {
+                "hosts": hosts,
+                "operations": OPERATIONS,
+                "mutating_operations": MUTATING_OPERATIONS,
+                "csrf_token": token,
+                "result": None,
+                "selected_host": "",
+                "selected_operation": "hosts_list",
+                "payload_json": "{}",
+            },
+        )
+
+    @app.post("/operations/run", response_class=HTMLResponse)
+    async def operations_run(request: Request):
+        service = app.state.operations_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        fields = await _urlencoded_fields(request)
+        token = _one_field(fields, "csrf_token")
+        try:
+            verify_operations_csrf(app.state.operations_csrf_secret, subject, token)
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        operation = _one_field(fields, "operation")
+        host_id = _one_field(fields, "host_id", required=False) if "host_id" in fields else ""
+        raw_payload = _one_field(fields, "payload_json", required=False) if "payload_json" in fields else "{}"
+        if operation in MUTATING_OPERATIONS:
+            confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
+            if confirmation != "CONFIRM":
+                raise HTTPException(status_code=400, detail="confirmation required")
+        try:
+            payload = parse_payload(raw_payload)
+            result = await dispatch_operation(
+                service,
+                actor=f"panel:{subject}",
+                operation=operation,
+                host_id=host_id,
+                payload=payload,
+            )
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=400, detail="invalid operation") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="operation rejected") from exc
+        hosts = registry.public_hosts()
+        next_token = issue_operations_csrf(app.state.operations_csrf_secret, subject)
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "operations.html",
+            {
+                "hosts": hosts,
+                "operations": OPERATIONS,
+                "mutating_operations": MUTATING_OPERATIONS,
+                "csrf_token": next_token,
+                "result": result,
+                "selected_host": host_id,
+                "selected_operation": operation,
+                "payload_json": raw_payload,
+            },
         )
 
     @app.get("/policy")

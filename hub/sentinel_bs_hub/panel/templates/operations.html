@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Operations · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">Chat Control</p><h1>Operations</h1></div>
+</header>
+<section class="panel-card">
+  <p>Ta strona korzysta z tego samego brokera, polityk i audytu co MCP. Mutacje wymagają wpisania <code>CONFIRM</code>.</p>
+  <form method="post" action="{{ panel_base }}/operations/run" class="filters operations-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label><span>Host</span>
+      <select name="host_id">
+        <option value="">— none / all —</option>
+        {% for host in hosts %}
+          {% set hid = host.host_id %}
+          <option value="{{ hid }}"{% if selected_host == hid %} selected{% endif %}>{{ host.label or host.hostname or hid }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label><span>Operation</span>
+      <select name="operation">
+        {% for operation in operations %}
+          <option value="{{ operation }}"{% if selected_operation == operation %} selected{% endif %}>{{ operation }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="operations-payload"><span>Payload JSON</span>
+      <textarea name="payload_json" rows="12" spellcheck="false">{{ payload_json }}</textarea>
+    </label>
+    <label><span>Mutation confirmation</span>
+      <input type="text" name="confirmation" autocomplete="off" placeholder="CONFIRM">
+    </label>
+    <button type="submit">Run operation</button>
+  </form>
+</section>
+{% if result is not none %}
+<section class="panel-card">
+  <h2>Result</h2>
+  <pre id="operation-result" class="mono">{{ result | tojson(indent=2) }}</pre>
+</section>
+{% endif %}
+{% endblock %}
