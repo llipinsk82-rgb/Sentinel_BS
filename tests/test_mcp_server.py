@@ -84,6 +84,22 @@ async def test_registered_tools_delegate_to_service() -> None:
 
 
 @pytest.mark.asyncio
+async def test_host_service_parameter_does_not_shadow_service_backend() -> None:
+    server = build_mcp_server(DummyService())
+    result = await server.call_tool(
+        "host_service",
+        {
+            "host_id": "host-1",
+            "service": "sentinel-bs-agent.service",
+            "action": "status",
+            "operation_key": "svc-status-1",
+        },
+    )
+    _content, structured = result
+    assert structured == {"job_id": "job-service"}
+
+
+@pytest.mark.asyncio
 async def test_tool_descriptions_document_scope_boundary() -> None:
     server = build_mcp_server(DummyService())
     tools = {tool.name: tool for tool in await server.list_tools()}

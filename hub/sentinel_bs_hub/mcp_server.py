@@ -109,6 +109,8 @@ def build_mcp_server(
             operation_key=operation_key,
         )
 
+    tool_service = service
+
     @mcp.tool()
     async def host_service(
         host_id: str,
@@ -118,7 +120,7 @@ def build_mcp_server(
         operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted service action job to a host."""
-        return await service.host_service(
+        return await tool_service.host_service(
             host_id,
             service,
             action,
