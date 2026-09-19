@@ -1,4 +1,4 @@
-# M7 HANDOFF — Product Finish Line / M7.2 SOURCE GREEN, LIVE ACCEPTANCE PENDING — 2026-09-19
+# M7 HANDOFF — Product Finish Line / M7.2 LIVE DISABLED GREEN, OWNER AUTH BLOCKER — 2026-09-19
 
 ## Objective / owner acceptance
 
@@ -13,11 +13,11 @@
 - Repo: `llipinsk82-rgb/Sentinel_BS`.
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
 - Branch: `feature/m5b-policy-manager`.
-- Local committed HEAD = `3fa5ba2b9b9025c6c6837cac9a937f5453950242` (HANDOFF checkpoint on top of M7.1).
-- `origin/feature/m5b-policy-manager` remains `6f5ea77df23c95d78441ff244b346389e2d5f256`; local is ahead by the HANDOFF checkpoint plus current dirty M7.2 work.
-- `origin/main` = `8165195f4e6fe072238a8fb27ff5a328ad2a2650`.
-- Draft PR #1 is OPEN, draft=true, head SHA `6f5ea77...`, base `main` at `8165195...`; PR body is stale and still describes an older release checkpoint. GitHub reports `mergeable=false`; exact reason was NOT investigated in this handoff.
-- Important commits: `501cda7` = M7 finish-line spec/plan; `6f5ea77` = M7.1 canonical operator profile metadata; `2e848f0` = Work-ready Operations UI currently deployed on Hub; `54f6ae0` = last verified deployed agent release.
+- M7.2 source implementation commit = `c0fdd5a03c2f8f56cfeca95c9990e916e1752910` (`feat(policy): add authoritative config v2`).
+- GitHub confirms Draft PR #1 head = exact `c0fdd5a...`, base `main` = `8165195f4e6fe072238a8fb27ff5a328ad2a2650`, draft=true, mergeable=true after PR metadata refresh.
+- `origin/feature/m5b-policy-manager` was successfully pushed from `6f5ea77...` to `c0fdd5a...`. A later non-root `ls-remote` failed only because that shell cannot resolve root-only SSH alias `github-sentinel-bs`; GitHub PR head is the authoritative remote confirmation.
+- Tracked worktree is clean after the M7.2 source commit. Intentionally preserved untracked `.sentinel-edit-backups/` plus original `.bak.*` safe-edit recovery files remain; DO NOT reset/clean/delete them yet.
+- Important commits: `501cda7` = M7 finish-line spec/plan; `6f5ea77` = M7.1; `c0fdd5a` = M7.2 source implementation.
 
 ## M7.1 — DONE / PUSHED
 
@@ -28,10 +28,10 @@
 - Final M7.1 canonical root full gate: Python 3.12 = `564/564 PASS`; Python 3.13 = `564/564 PASS`; pip check PASS; compileall PASS; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remained.
 - Earlier transient failures caused by running root-trust tests non-root and source file mode drift were diagnosed as test/worktree environment issues; canonical root gate above is authoritative.
 
-## M7.2 — SOURCE GREEN / LIVE ACCEPTANCE PENDING — DO NOT RESET OR CLEAN
+## M7.2 — SOURCE + DISABLED-LIVE GREEN / OWNER AUTH BLOCKER — DO NOT RESET OR CLEAN
 
 - Current task: `M7.2 — Policy Manager v2: authoritative config editor, review/apply/rollback`.
-- Worktree remains intentionally DIRTY until the verified M7.2 source slice is committed. Preserve `.sentinel-edit-backups/` and the original `.bak.*` recovery files; do not reset/clean/checkout them away.
+- M7.2 source slice is committed/pushed at `c0fdd5a...`; tracked files are clean. Preserve `.sentinel-edit-backups/` and original `.bak.*` recovery files until live acceptance is closed; do not reset/clean/checkout them away.
 - Full root-attested `AgentConfigV1` is now the editable authority in Policy Manager v2. The panel exposes structured Commands, Paths, Services, Capabilities, Limits, Playbooks and Security plus expert Advanced YAML.
 - Structured Playbooks/Security and Advanced YAML both validate through the same strict `AgentConfigV1` model and produce the same canonical digest. Advanced YAML uses SafeLoader, rejects duplicate mapping keys, is bounded to 1 MiB, and fails closed on invalid model/runtime values.
 - `PolicyApplyAuthorizationV2` signs the complete `desired_config_document`. Agent root apply verifies V2 first and retains V1 fallback for legacy review flows; V2 uses the existing authority/host/time/signature/CAS/replay/digest/atomic-write fail-closed path.
@@ -42,51 +42,52 @@
 - Runtime evidence: after root V2 write, `ConfigManager.load()` accepts the resulting full config, publishes it as policy-manager compatible, and its digest matches the signed desired config.
 - Final fresh source gate after self-review fixes: Python 3.12 root full suite = `585/585 PASS`; Python 3.13 root full suite = `585/585 PASS`; `pip check` PASS on both; `compileall` PASS on both; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
 - Additional JS parser gate with `node --check` could not run because Node is not installed on the current executor. This is an environment/tooling limitation, not a source PASS; panel route/template/JS contract tests are GREEN.
-- M7.2 is NOT yet project-complete: source is GREEN, but commit/push and the planned disabled-mode live smoke + controlled reversible restrictive production drill are still pending.
+- M7.2 is NOT yet project-complete: source commit/push and disabled-mode live smoke are GREEN, but the controlled reversible restrictive production drill is blocked on the verified Cloudflare Access owner `user_uuid/sub`.
 
-## Production / deploy state — LAST VERIFIED, NOT CHANGED BY M7.1/M7.2
+## Production / deploy state — FRESH M7.2 DISABLED-MODE ACCEPTANCE
 
-- M7.1 and M7.2 source work have NOT been deployed in this continuation.
-- Last verified live Hub CT103 release: `2e848f02e57916471a4cf91eed8a0dd555ddf08a` (Work-ready Operations console).
-- Last verified live agent release on Proxmox/os1/os2/Franek: `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c`.
-- Last verified fleet state before M7 coding: 4/4 ONLINE; Hub active/NRestarts=0; exact 10 MCP tools; Operations protected by Cloudflare Access and unauthenticated `/panel/operations` returned 403; break-glass/verify-release PASS.
-- Policy Manager production remains OFF/read-only. Do not enable production mutation before commit/push plus disabled-mode smoke and a controlled reversible restrictive pilot with verified rollback.
-- Fresh fleet/Hub health at this exact checkpoint has not yet been re-verified; the production facts above are explicitly LAST VERIFIED, not a new health claim.
+- Deterministic deploy input built from a clean detached worktree at exact `c0fdd5a...` using portable Python 3.12.14. Artifact: `/tmp/sentinel-bs-m72-artifact/sentinel-bs-c0fdd5a03c2f-linux-x86_64.tar.gz`, SHA-256 `2d3a2b0ab630f760f70c95b3cd56e5eb1dd3329952e15228be227a0acee2487e`, size `49,435,726` bytes; extracted manifest release id exact `c0fdd5a...`, `4,775` entries.
+- CT103 predeploy rollback target `2e848f02e57916471a4cf91eed8a0dd555ddf08a` passed break-glass verification before deploy. Consistent SQLite backup + full `/etc/sentinel-bs` backup were created in CT103 at `/var/lib/sentinel-bs/backups/m72-pre-c0fdd5a/` and copied to Proxmox `/opt/bs-sandbox/backups/sentinel-bs-m72-pre-c0fdd5a/`. Host/CT hashes match: hub.db `8cb8de7ab212a14d72f363149dbc195032d0746f7640b4e232a9cd38c015afe8`; etc archive `6ec9898bf7e3878d4c85c01f387cada8caf2b7b580dcc91f47602d342851b3e0`.
+- Hub CT103 is now exact live release `c0fdd5a...`, installed while explicitly preserving existing Hub/panel/MCP parameters and forcing `SENTINEL_BS_POLICY_MANAGER_MODE=off`. Hub is `active/running`, `NRestarts=0`; `/healthz` = protocol v1 PASS from Proxmox and localhost; unauthenticated `/panel/`, `/panel/operations`, and Policy routes remain `403` under Cloudflare Access.
+- M7.2 DB migrations are live: `policy_reviews` contains `base_config_json`/`desired_config_json`; `policy_applies` contains `authorization_expires_at`. Fresh DB state after deploy shows blackserv/os1/os2/franek all `online` with advancing heartbeats; Hub journal shows all four WebSocket agents reconnected cleanly.
+- Diagnostic side effect: manual Python health probes were initially run without `PYTHONDONTWRITEBYTECODE=1`, generating runtime `__pycache__`/`.pyc` extras in installed immutable releases; strict break-glass verification correctly failed. Only generated bytecode caches were removed from exact old/new release trees; no tracked release file was touched. Fresh break-glass `verify-release` now PASS for both `2e848f0...` and `c0fdd5a...`, and `check --role hub` PASS at `c0fdd5a...`. Keep the documented `python -B` / `PYTHONDONTWRITEBYTECODE=1` invariant for all future release diagnostics.
+- os1 is the controlled pilot host. Before upgrade it was exact `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c`, Agent/socket active, `NRestarts=0`, root trust present. Rollback `54f6ae...` verified PASS and root-only backup was created at `/var/backups/sentinel-bs-m72-pre-c0fdd5a/`; backup archive SHA-256 `eaa54501573d7d478c47cfbee6c5ea846b099c36f7daef32d31b11995be84d88`.
+- os1 was upgraded to exact `c0fdd5a...` without replacing config/identity/trust. `/etc/sentinel-bs/config.yaml` SHA-256 remained exactly `6da5233201d05a51aba024a71120893ec52739f2c70c87af8df73b1ee588874b`; Agent + privileged socket active, `NRestarts=0`; current `c0fdd5a...` and rollback `54f6ae...` both break-glass verify PASS.
+- Fresh os1 privileged-socket attestation-only acceptance PASS with no policy mutation. Verified host_id `d7f253f3-08ff-4820-bb8e-7b35035c5a37`, canonical config digest `31dbe36c94bc6944695c8ee74efa92f78fcf00979840b6b1f0aecac324a6f6eb`, policy digest `93ba516308daf9550c4edc072b09edd705ae457768a03da226bf8525cd456db5`.
+- Policy Manager remains OFF. No M7.2 live config mutation has occurred.
 
 ## Asana / Codex — VERIFIED
 
 - Asana project: `Sentinel_BS — CTO Control Loop`, project GID `1218541828246152`.
 - M7.1 task GID `1218654246151184` is COMPLETE with pushed SHA `6f5ea77...` and dual-runtime 564/564 evidence.
-- M7.2 task GID `1218654304397724` remains CURRENT/incomplete. Comments now record V2 root apply, Hub full-config review/signing, structured+Advanced editor, backup/rollback and dual-runtime regression evidence. Add the final 585/585 source-gate evidence after this HANDOFF update.
-- Codex CLI was checked locally and on VM101 and is not currently available in PATH; prior GitHub Codex review reported quota exhausted. No fresh M7.2 Codex verdict exists. Do not block progress waiting for it; re-request after push when available.
+- M7.2 task GID `1218654304397724` remains CURRENT/incomplete. Asana comments record source gate 585/585 x2, pushed `c0fdd5a...`, backup/rollback, disabled-mode Hub deployment and the owner-auth blocker. Do not mark DONE before the reversible live mutation + rollback drill passes.
+- Draft PR #1 metadata is refreshed to `M7 — Sentinel_BS Product Finish Line`, exact head `c0fdd5a...`, base `8165195...`, mergeable=true, still draft.
+- A fresh top-level `@codex` independent whole-branch review request was posted for exact `c0fdd5a...` after push. No fresh Codex verdict has been received at this checkpoint; it is parallel review, not a blocker.
 
 ## Known problems / RED FLAGS
 
-- RED FLAG: production Policy Manager remains OFF/read-only and no M7.2 live mutation drill has been executed yet.
-- RED FLAG: current worktree contains verified but still uncommitted M7.2 code plus safe-editor recovery backups. Preserve them until commit/push is confirmed.
-- PR #1 body is stale relative to M7 and its remote head still predates this M7.2 slice until push succeeds.
-- Codex fresh review is unavailable at this checkpoint.
-- Node is absent on the current executor, so an extra standalone JS syntax-parser gate is NOT_VERIFIED; do not misreport it as PASS.
+- REAL BLOCKER: first production Policy Manager enable requires the verified Cloudflare Access owner `user_uuid/sub`. Live `panel-owner-subjects.json` and `panel-csrf.secret` are intentionally absent; `policy-signing.seed` exists. Do not fabricate an owner subject, sniff/reuse JWT/cookie, disable auth, expose a debug bypass, or write policy config directly.
+- Minimal owner unblock remains unchanged: while authenticated to `hub.blackserv.eu`, open `/cdn-cgi/access/get-identity` and provide only `user_uuid` (Cloudflare Access user ID / JWT `sub`). Do NOT provide `CF_Authorization`, JWT, cookie, or any token.
+- Policy Manager must remain OFF until that exact owner subject is bootstrapped through the reviewed installer. No live M7.2 policy mutation has occurred.
+- The prepared restrictive pilot remains `max_timeout_seconds 120 -> 119` on os1, followed by verified hot publication/root attestation and a fresh-review rollback to the exact original config/digest. Stop on unknown/conflict/unhealthy state.
+- Node is absent on the current executor, so standalone `node --check` remains NOT_VERIFIED; route/template/JS contract tests are GREEN.
+- Safe-editor `.bak.*` and `.sentinel-edit-backups/` recovery files remain intentionally preserved.
 
 ## NOT_VERIFIED / UNKNOWN
 
-- M7.2 commit SHA and remote push: NOT YET DONE at this checkpoint.
-- M7.2 disabled-mode production smoke: NOT RUN.
-- M7.2 controlled reversible restrictive live config apply + hot publication + rollback: NOT RUN.
-- Fresh fleet/Hub health at exact checkpoint: UNKNOWN; use the last verified state above until a new guard is executed.
-- Exact reason GitHub marks Draft PR #1 `mergeable=false`: UNKNOWN.
-- Fresh Codex M7 review verdict: UNKNOWN / reviewer unavailable.
-- Standalone Node/JS parser check: NOT RUN because Node is absent; route/template/behavior tests are GREEN.
+- Controlled reversible M7.2 live config apply + hot publication + rollback: BLOCKED / NOT RUN because owner `user_uuid/sub` is not available.
+- Fresh authenticated browser visual smoke of the M7.2 Policy editor after enable: NOT RUN; PM is intentionally OFF.
+- Fresh Codex verdict for exact `c0fdd5a...`: request posted, result not yet received at this checkpoint.
+- Standalone Node/JS parser check: NOT RUN because Node is absent.
 
 ## EXACT NEXT STEP
 
-1. Re-read `git status`/diff; preserve all `.bak.*` and `.sentinel-edit-backups/` files and never reset/clean the worktree.
-2. Add final M7.2 source-gate evidence to Asana.
-3. Commit the verified M7.2 source slice, then push `feature/m5b-policy-manager`. If SSH alias resolution still blocks push, record the exact blocker; do not rewrite remotes or invent credentials.
-4. After push, refresh Draft PR #1 narrative/head and request Codex review if the reviewer/quota is available.
-5. Re-verify production health in read-only mode and execute the M7.2 disabled-mode smoke. Keep Policy Manager mutation OFF.
-6. Only after the disabled smoke is clean, perform the planned controlled reversible restrictive pilot: create review -> apply -> verify hot publication/root attestation -> rollback review -> apply rollback -> verify original digest/state. Take/verify rollback evidence before mutation and stop on any uncertainty.
-7. If the live pilot is fully GREEN, update HANDOFF/Asana with exact evidence, mark M7.2 DONE, and continue to M7.3. If any step is unknown/conflict/unhealthy, leave PM OFF and diagnose before continuing.
+1. Keep CT103 Hub and os1 pilot on exact `c0fdd5a...`; keep `SENTINEL_BS_POLICY_MANAGER_MODE=off` and preserve verified rollback targets/backups.
+2. Owner supplies only Cloudflare Access `/cdn-cgi/access/get-identity` -> `user_uuid` value. Never paste the Access JWT/cookie/token.
+3. Bootstrap the exact owner allowlist + CSRF material using the reviewed installer and enable Policy Manager while preserving all current Hub/MCP/panel parameters; immediately verify Hub active/NRestarts=0, health, 4/4 online, public auth boundaries and break-glass manifests.
+4. Through the supported authenticated browser Policy UI on os1: Limits `max_timeout_seconds 120 -> 119` -> Review -> Apply. Verify fresh root attestation, desired canonical digest, hot runtime publication, no agent reconnect/regression and exact 10-tool MCP boundary.
+5. Use the M7.2 `Review rollback` path from the applied V2 review; apply rollback; verify exact original config/digest/state and fresh root attestation.
+6. On full GREEN, set PM final production state according to the M7 plan, update Asana/HANDOFF with exact evidence, mark M7.2 DONE and continue M7.3. On any UNKNOWN/CONFLICT/health failure, leave PM OFF and diagnose/rollback before continuing.
 
 
 ---
