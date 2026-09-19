@@ -11,7 +11,9 @@
 - External auth provider is intentionally not invented inside Sentinel_BS. The Hub is now an OAuth resource server; an actual OAuth/OIDC authorization server with refresh-token support must be selected/configured before native ChatGPT connection acceptance. OpenAI docs explicitly note `offline_access`/refresh-token support is needed for persistent OAuth connectivity.
 - M6 Task 2 GREEN in implementation commit `517ecc03c02ad53fe4d311487ae1073b63c89856` (`feat(mcp): enforce scopes and actor attribution`), pushed local=origin feature. `sentinel:read` gates hosts/capabilities/read/job/audit; `sentinel:write` gates exec/script/edit/service/git. Trusted internal MCP remains explicit `mcp:internal`. OAuth actors are derived only from verified subject/client identity, component-bounded/stable, and never contain bearer token/full claims. Exact public MCP surface remains 10 tools.
 - Task 2 TDD evidence: RED 4 failed / 20 passed; targeted GREEN 25/25 PASS on Python 3.12 and 25/25 on 3.13. Fresh full source gate: Python 3.12 `524/524` PASS; Python 3.13 `524/524` PASS; pip check, compileall and diff-check PASS.
-- NEXT: M6 Task 3 — retry-safe mutation jobs + reconnect resume / idempotency.
+- M6 Task 3 GREEN in implementation commit `d7f0792d1e510135b7027cc7b861c8b8b59da9bc` (`feat(mcp): make mutation retries idempotent`), pushed local=origin feature. Mutation tools accept optional bounded `operation_key`; JobStore persists only the key plus canonical request SHA-256, bound to actor/host/operation. Same key+same request returns the original job without redispatch; mismatched payload fails closed with `idempotency_conflict`; a fresh JobBroker instance on the same DB resolves the original job without duplicate Agent send. Read-only tools are not deduplicated.
+- Task 3 TDD evidence: RED 6 failed / 25 passed; targeted GREEN 31/31 PASS on Python 3.12 and 31/31 on 3.13. Fresh full source gate: Python 3.12 `529/529` PASS; Python 3.13 `529/529` PASS; pip check, compileall and diff-check PASS.
+- NEXT: M6 Task 4 — independent break-glass path without SentinelX.
 
 ---
 
