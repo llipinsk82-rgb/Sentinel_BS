@@ -14,7 +14,7 @@
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
 - Branch: `feature/m5b-policy-manager`.
 - M7.2 source implementation commit = `c0fdd5a03c2f8f56cfeca95c9990e916e1752910` (`feat(policy): add authoritative config v2`).
-- GitHub confirms Draft PR #1 head = exact `c0fdd5a...`, base `main` = `8165195f4e6fe072238a8fb27ff5a328ad2a2650`, draft=true, mergeable=true after PR metadata refresh.
+- Draft PR #1 remains open/draft on `feature/m5b-policy-manager`; exact source implementation is `c0fdd5a...` and later branch commits are HANDOFF/docs checkpoints only. Base `main` remains `8165195f4e6fe072238a8fb27ff5a328ad2a2650`. GitHub currently reports `mergeable=false` after the docs checkpoint; exact reason/recalculation state is NOT investigated because M7.2 live acceptance, not merge, is current.
 - `origin/feature/m5b-policy-manager` was successfully pushed from `6f5ea77...` to `c0fdd5a...`. A later non-root `ls-remote` failed only because that shell cannot resolve root-only SSH alias `github-sentinel-bs`; GitHub PR head is the authoritative remote confirmation.
 - Tracked worktree is clean after the M7.2 source commit. Intentionally preserved untracked `.sentinel-edit-backups/` plus original `.bak.*` safe-edit recovery files remain; DO NOT reset/clean/delete them yet.
 - Important commits: `501cda7` = M7 finish-line spec/plan; `6f5ea77` = M7.1; `c0fdd5a` = M7.2 source implementation.
