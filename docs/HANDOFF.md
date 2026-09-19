@@ -56,6 +56,7 @@
 - os1 final: Agent active/running, privileged socket active, `NRestarts=0`, current `e151397...` check/verify PASS, rollback `156d77e...` verify PASS.
 - Fresh root attestation PASS: host id `d7f253f3-08ff-4820-bb8e-7b35035c5a37`; config digest `31dbe36c94bc6944695c8ee74efa92f78fcf00979840b6b1f0aecac324a6f6eb`; policy digest `93ba516308daf9550c4edc072b09edd705ae457768a03da226bf8525cd456db5`; runtime ConfigManager digest exactly matches signed attestation.
 - Proxmox/os2/Franek were not mass-upgraded in this M7.2 pilot; they remain connected/ONLINE. M7.2 disabled-mode acceptance intentionally targets Hub + os1 before owner-authenticated policy mutation.
+- Operational targeting rule: SentinelX currently connects directly to Proxmox host `blackserv` (`host_e174a7a41f23328d`), not CT103. Never infer Hub production state from an implicit/local SentinelX target. Verify CT103 explicitly via `pct exec 103 -- ...`; otherwise Proxmox's separate `/opt/sentinel-bs/current` / service state can create a false Hub regression signal. os1 remains verified through the pinned `sentinel-bs-os1` SSH alias.
 
 ## Asana / Codex
 
