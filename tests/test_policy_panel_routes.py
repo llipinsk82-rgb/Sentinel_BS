@@ -20,7 +20,7 @@ from sentinel_bs_hub.panel.policy_views import (
     PolicyReviewView,
 )
 from sentinel_bs_hub.panel.routes import build_panel_app
-from sentinel_bs_shared.policy_control import PolicyDocumentV1
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
 
 
 HOST_ID = "host-alpha"
@@ -113,6 +113,26 @@ class _Backend:
             read_only_reason=reason,
             state="ready",
         )
+        self.snapshot_value = replace(
+            self.snapshot_value,
+            config=AgentConfigV1.model_validate(
+                {
+                    **self.snapshot_value.policy.model_dump(mode="json"),
+                    "agent": {"label": "Alpha"},
+                    "playbooks": {
+                        "health": {
+                            "description": "Inspect host health.",
+                            "when": "Health is requested.",
+                            "steps": ["Run hostname."],
+                        }
+                    },
+                    "security": {
+                        "trusted_fetch_hosts": ["github.com"],
+                        "file_url_timeout_seconds": 15,
+                    },
+                }
+            ),
+        )
         self.review_value = PolicyReviewView(
             review_id="00000000-0000-0000-0000-000000000111",
             host_id=HOST_ID,
@@ -120,6 +140,7 @@ class _Backend:
             desired_config_digest=DESIRED_DIGEST,
             risk="high_risk",
             confirmation_token="fixture-confirmation-token",
+            rollback_available=True,
             diff=(
                 PolicyDiffRow(
                     domain="commands",
@@ -132,6 +153,8 @@ class _Backend:
         )
         self.apply_value = PolicyApplyView(status="conflict", observed_config_digest="c" * 64)
         self.review_calls = []
+        self.review_config_calls = []
+        self.rollback_review_calls = []
         self.apply_calls = []
         self.ack_calls = []
 
@@ -141,6 +164,14 @@ class _Backend:
 
     async def review(self, host_id: str, desired: PolicyDocumentV1, actor: str) -> PolicyReviewView:
         self.review_calls.append((host_id, desired, actor))
+        return self.review_value
+
+    async def review_config(self, host_id: str, desired: AgentConfigV1, actor: str) -> PolicyReviewView:
+        self.review_config_calls.append((host_id, desired, actor))
+        return self.review_value
+
+    async def review_rollback(self, host_id: str, source_review_id: str, actor: str) -> PolicyReviewView:
+        self.rollback_review_calls.append((host_id, source_review_id, actor))
         return self.review_value
 
     async def get_review(self, review_id: str) -> PolicyReviewView | None:
@@ -366,6 +397,9 @@ def test_owner_editor_exposes_structured_controls_for_every_policy_domain(tmp_pa
         "services": ("data-policy-service-name", "data-policy-service-unit", 'data-policy-add="service"'),
         "capabilities": ("data-policy-feature", "exec", "heartbeat"),
         "limits": ("data-policy-limit", "max_parallel_jobs", "max_timeout_seconds"),
+        "playbooks": ("data-policy-playbook-name", "data-policy-playbook-steps", 'data-policy-add="playbook"'),
+        "security": ("data-policy-trusted-fetch-hosts", "data-policy-security-timeout"),
+        "advanced": ("data-policy-advanced-yaml", "playbooks:", "security:"),
     }
     for domain, markers in expectations.items():
         response = client.get(f"/policy/{HOST_ID}/{domain}")
@@ -617,3 +651,301 @@ def test_review_returns_422_for_rollback_incompatible_policy(tmp_path):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "policy not compatible with supported rollback target"
+
+
+@pytest.mark.asyncio
+async def test_hub_backend_snapshot_exposes_full_root_attested_config_document():
+    from sentinel_bs_shared.policy_control import AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "Alpha"},
+            "allowed_commands": ["hostname"],
+            "features": {"exec": True, "heartbeat": True},
+            "playbooks": {
+                "inspect_host_health": {
+                    "description": "Inspect host health.",
+                    "when": "Health diagnostics are requested.",
+                    "steps": ["Run uptime."],
+                }
+            },
+            "security": {"trusted_fetch_hosts": [], "file_url_timeout_seconds": 15},
+        }
+    )
+
+    class _Storage:
+        def get_active_policy_apply_for_host(self, host_id: str):
+            assert host_id == HOST_ID
+            return None
+
+    class _Service:
+        storage = _Storage()
+
+        async def attest(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(
+                config_document=config,
+                policy_document=config.policy_document(),
+                config_digest=DIGEST,
+            )
+
+    snapshot = await HubPolicyPanelBackend(_Service(), _Registry()).snapshot(HOST_ID)
+
+    assert snapshot.config is config
+    assert snapshot.policy == config.policy_document()
+    assert "inspect_host_health" in snapshot.config.playbooks
+    assert snapshot.config.security.file_url_timeout_seconds == 15
+
+
+def test_policy_manager_v2_domains_include_full_config_surfaces():
+    from sentinel_bs_hub.panel.policy_views import POLICY_DOMAINS
+
+    assert "playbooks" in POLICY_DOMAINS
+    assert "security" in POLICY_DOMAINS
+    assert "advanced" in POLICY_DOMAINS
+
+
+def test_advanced_yaml_renders_and_reviews_full_authoritative_config(tmp_path):
+    import yaml
+
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/advanced")
+
+    assert page.status_code == 200
+    assert 'data-policy-advanced-yaml' in page.text
+    assert "playbooks:" in page.text
+    assert "security:" in page.text
+    token = _csrf(page.text)
+    desired = backend.snapshot_value.config.model_copy(
+        update={
+            "security": backend.snapshot_value.config.security.model_copy(
+                update={"trusted_fetch_hosts": ("github.com", "pypi.org")}
+            )
+        }
+    )
+    raw_yaml = yaml.safe_dump(
+        desired.model_dump(mode="json"),
+        sort_keys=True,
+        allow_unicode=True,
+    )
+
+    review = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={"csrf_token": token, "desired_config_yaml": raw_yaml},
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert review.status_code == 200
+    assert backend.review_config_calls
+    assert backend.review_config_calls[0][1] == desired
+    assert backend.review_config_calls[0][2] == "cf-access:owner-sub"
+
+
+def test_advanced_yaml_rejects_invalid_full_config(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/advanced")
+    token = _csrf(page.text)
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": token,
+            "desired_config_yaml": "agent:\n  label: Alpha\nunknown_field: true\n",
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "invalid config"
+
+
+def test_structured_playbooks_and_security_review_full_config(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/security")
+    token = _csrf(page.text)
+    desired = backend.snapshot_value.config.model_copy(
+        update={
+            "security": backend.snapshot_value.config.security.model_copy(
+                update={"trusted_fetch_hosts": ("github.com", "pypi.org")}
+            )
+        }
+    )
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": token,
+            "desired_config_json": desired.model_dump_json(exclude_none=False),
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 200
+    assert backend.review_config_calls
+    assert backend.review_config_calls[0][1] == desired
+    assert backend.review_config_calls[0][2] == "cf-access:owner-sub"
+
+
+def test_policy_editor_js_serializes_playbooks_and_security_into_full_config() -> None:
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "hub"
+        / "sentinel_bs_hub"
+        / "panel"
+        / "static"
+        / "panel.js"
+    ).read_text(encoding="utf-8")
+
+    assert 'textarea[name="desired_config_json"]' in script
+    assert "data-policy-playbook-name" in script
+    assert "data-policy-playbook-steps" in script
+    assert "data-policy-trusted-fetch-hosts" in script
+    assert "data-policy-security-timeout" in script
+    assert "draft.playbooks" in script
+    assert "draft.security.trusted_fetch_hosts" in script
+
+
+def test_applied_full_config_review_exposes_rollback_review_action(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/advanced")
+    token = _csrf(page.text)
+    backend.apply_value = PolicyApplyView(status="applied", observed_config_digest="d" * 64)
+
+    applied = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": token,
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert applied.status_code == 200
+    assert "Review rollback" in applied.text
+    assert f'hx-post="/policy/{HOST_ID}/rollback/review"' in applied.text
+    assert f'name="source_review_id" value="{backend.review_value.review_id}"' in applied.text
+
+
+def test_rollback_review_requires_owner_csrf_origin_and_uses_backend(tmp_path):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/advanced")
+    token = _csrf(page.text)
+
+    response = client.post(
+        f"/policy/{HOST_ID}/rollback/review",
+        data={
+            "csrf_token": token,
+            "source_review_id": backend.review_value.review_id,
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 200
+    assert backend.rollback_review_calls == [
+        (HOST_ID, backend.review_value.review_id, "cf-access:owner-sub")
+    ]
+    assert "Review policy changes" in response.text
+
+    rejected = client.post(
+        f"/policy/{HOST_ID}/rollback/review",
+        data={
+            "csrf_token": token,
+            "source_review_id": backend.review_value.review_id,
+        },
+        headers={"Origin": "https://evil.example"},
+    )
+    assert rejected.status_code == 403
+
+
+def test_structured_and_advanced_yaml_full_config_have_same_canonical_digest(tmp_path):
+    import yaml
+    from sentinel_bs_shared.policy_control import sha256_digest
+
+    client, backend = _client(tmp_path)
+    desired = backend.snapshot_value.config.model_copy(
+        update={
+            "security": backend.snapshot_value.config.security.model_copy(
+                update={"trusted_fetch_hosts": ("github.com", "pypi.org")}
+            )
+        }
+    )
+
+    structured_page = client.get(f"/policy/{HOST_ID}/security")
+    structured = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": _csrf(structured_page.text),
+            "desired_config_json": desired.model_dump_json(exclude_none=False),
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert structured.status_code == 200
+    structured_config = backend.review_config_calls[-1][1]
+
+    advanced_page = client.get(f"/policy/{HOST_ID}/advanced")
+    advanced = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": _csrf(advanced_page.text),
+            "desired_config_yaml": yaml.safe_dump(
+                desired.model_dump(mode="json", exclude_none=False),
+                sort_keys=True,
+                allow_unicode=True,
+            ),
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert advanced.status_code == 200
+    advanced_config = backend.review_config_calls[-1][1]
+
+    assert structured_config == advanced_config == desired
+    assert sha256_digest(structured_config) == sha256_digest(advanced_config)
+
+
+@pytest.mark.parametrize(
+    "raw_yaml",
+    [
+        "agent:\n  label: Alpha\nsecurity:\n  trusted_fetch_hosts: [github.com]\nsecurity:\n  trusted_fetch_hosts: [pypi.org]\n",
+        "agent:\n  label: Alpha\nservices:\n  demo:\n    unit: demo.service\n    actions: [explode]\n    privileged: false\n",
+    ],
+)
+def test_advanced_yaml_fails_closed_on_duplicate_keys_and_runtime_invalid_values(tmp_path, raw_yaml):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/advanced")
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": _csrf(page.text),
+            "desired_config_yaml": raw_yaml,
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "invalid config"
+
+
+def test_applied_legacy_review_does_not_offer_unavailable_rollback(tmp_path):
+    client, backend = _client(tmp_path)
+    backend.review_value = replace(backend.review_value, rollback_available=False)
+    backend.apply_value = PolicyApplyView(status="applied", observed_config_digest="d" * 64)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+
+    response = client.post(
+        f"/policy/{HOST_ID}/apply",
+        data={
+            "csrf_token": _csrf(page.text),
+            "review_id": backend.review_value.review_id,
+            "confirmation": "confirmed",
+            "confirmation_token": backend.review_value.confirmation_token,
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 200
+    assert "Review rollback" not in response.text

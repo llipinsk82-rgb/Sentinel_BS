@@ -265,6 +265,66 @@ class PolicyApplyAuthorizationV1(_StrictModel):
         return self
 
 
+class PolicyApplyAuthorizationV2(_StrictModel):
+    version: Literal["policy-apply-authorization-v2"] = "policy-apply-authorization-v2"
+    request_id: str
+    review_id: str
+    host_id: str
+    authority_key_id: str
+    expected_config_digest: str
+    desired_config_digest: str
+    desired_config_document: AgentConfigV1
+    base_attestation_digest: str
+    issued_at: StrictInt = Field(gt=0)
+    expires_at: StrictInt = Field(gt=0)
+    operator_subject: str
+    risk_class: Literal["no_expansion", "expands_access", "high_risk"]
+    confirmation_digest: str | None = None
+
+    @field_validator("request_id", "review_id", "host_id", mode="before")
+    @classmethod
+    def validate_uuid(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+    @field_validator("authority_key_id", mode="before")
+    @classmethod
+    def validate_key_id(cls, value: object) -> str:
+        return _key_id(value)
+
+    @field_validator(
+        "expected_config_digest",
+        "desired_config_digest",
+        "base_attestation_digest",
+        mode="before",
+    )
+    @classmethod
+    def validate_digest(cls, value: object) -> str:
+        return _digest(value)
+
+    @field_validator("confirmation_digest", mode="before")
+    @classmethod
+    def validate_optional_digest(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return _digest(value)
+
+    @field_validator("operator_subject", mode="before")
+    @classmethod
+    def normalize_subject(cls, value: object) -> str:
+        return _subject(value)
+
+    @model_validator(mode="after")
+    def validate_authorization_contract(self) -> "PolicyApplyAuthorizationV2":
+        if not self.issued_at < self.expires_at <= self.issued_at + 60:
+            raise ValueError("authorization expiry must be within 60 seconds")
+        if self.risk_class == "no_expansion":
+            if self.confirmation_digest is not None:
+                raise ValueError("confirmation digest must be absent")
+        elif self.confirmation_digest is None:
+            raise ValueError("confirmation digest is required")
+        return self
+
+
 def _b64u_encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 

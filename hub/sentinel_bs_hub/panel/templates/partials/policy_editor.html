@@ -6,7 +6,11 @@
         hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/review"
         hx-target="#policy-review" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if domain in ('playbooks', 'security') %}
+    <textarea name="desired_config_json" class="policy-json" hidden>{{ desired_config_json }}</textarea>
+    {% else %}
     <textarea name="desired_policy_json" class="policy-json" hidden>{{ desired_policy_json }}</textarea>
+    {% endif %}
   {% else %}
   <section class="policy-editor policy-editor-readonly" data-policy-editor="{{ domain }}">
   {% endif %}
@@ -90,6 +94,53 @@
     </div>
     {% else %}
     <dl class="policy-limits"><div><dt>Max timeout</dt><dd>{{ snapshot.policy.limits.max_timeout_seconds }} s</dd></div><div><dt>Max output</dt><dd>{{ snapshot.policy.limits.max_output_bytes }} B</dd></div><div><dt>Max read</dt><dd>{{ snapshot.policy.limits.max_read_bytes }} B</dd></div><div><dt>Max write</dt><dd>{{ snapshot.policy.limits.max_write_bytes }} B</dd></div><div><dt>Parallel jobs</dt><dd>{{ snapshot.policy.limits.max_parallel_jobs }}</dd></div><div><dt>Job cache</dt><dd>{{ snapshot.policy.limits.job_cache_size }}</dd></div></dl>
+    {% endif %}
+
+  {% elif domain == 'playbooks' %}
+    <div class="policy-section-head"><div><h2>Playbooks</h2><p class="muted">Model/operator procedures bound to the authoritative host config.</p></div></div>
+    {% if snapshot.config is none %}
+      <p class="policy-empty">Full authoritative config is unavailable for this host.</p>
+    {% elif snapshot.editable %}
+      <div class="policy-rule-list" data-policy-rows="playbooks">
+        {% for name, playbook in snapshot.config.playbooks.items() %}
+        <article class="policy-rule policy-rule-edit" data-policy-row="playbook">
+          <label><span>Name</span><input type="text" data-policy-playbook-name value="{{ name }}" required></label>
+          <label><span>Description</span><input type="text" data-policy-playbook-description value="{{ playbook.description }}" required></label>
+          <label><span>When</span><input type="text" data-policy-playbook-when value="{{ playbook.when }}" required></label>
+          <label><span>Steps</span><textarea data-policy-playbook-steps required>{{ playbook.steps|join('\n') }}</textarea></label>
+          <label><span>Requires</span><input type="text" data-policy-playbook-requires value="{{ playbook.requires|join(', ') }}" placeholder="comma separated"></label>
+          <label><span>Notes</span><textarea data-policy-playbook-notes>{{ playbook.notes|join('\n') }}</textarea></label>
+          <button type="button" class="button-secondary" data-policy-remove>Remove</button>
+        </article>
+        {% endfor %}
+      </div>
+      <button type="button" class="button-secondary policy-add" data-policy-add="playbook">Add playbook</button>
+      <template data-policy-template="playbook"><article class="policy-rule policy-rule-edit" data-policy-row="playbook"><label><span>Name</span><input type="text" data-policy-playbook-name required></label><label><span>Description</span><input type="text" data-policy-playbook-description required></label><label><span>When</span><input type="text" data-policy-playbook-when required></label><label><span>Steps</span><textarea data-policy-playbook-steps required></textarea></label><label><span>Requires</span><input type="text" data-policy-playbook-requires placeholder="comma separated"></label><label><span>Notes</span><textarea data-policy-playbook-notes></textarea></label><button type="button" class="button-secondary" data-policy-remove>Remove</button></article></template>
+    {% elif snapshot.config.playbooks %}
+      <div class="policy-rule-list">{% for name, playbook in snapshot.config.playbooks.items() %}<article class="policy-rule"><div class="policy-rule-main"><strong>{{ name }}</strong></div><div class="policy-rule-meta">{{ playbook.description }}</div><div class="policy-rule-meta">When: {{ playbook.when }}</div></article>{% endfor %}</div>
+    {% else %}<p class="policy-empty">No playbooks are configured for this host.</p>{% endif %}
+
+  {% elif domain == 'security' %}
+    <div class="policy-section-head"><div><h2>Security</h2><p class="muted">Bounded fetch and file URL settings from the authoritative host config.</p></div></div>
+    {% if snapshot.config is none %}
+      <p class="policy-empty">Full authoritative config is unavailable for this host.</p>
+    {% elif snapshot.editable %}
+      <div class="policy-limit-form">
+        <label><span>Trusted fetch hosts</span><input type="text" data-policy-trusted-fetch-hosts value="{{ snapshot.config.security.trusted_fetch_hosts|join(', ') }}" placeholder="github.com, pypi.org"></label>
+        <label><span>File URL timeout (s)</span><input type="number" min="1" max="60" data-policy-security-timeout value="{{ snapshot.config.security.file_url_timeout_seconds }}" required></label>
+      </div>
+    {% else %}
+      <dl class="policy-limits"><div><dt>Trusted fetch hosts</dt><dd>{% if snapshot.config.security.trusted_fetch_hosts %}{{ snapshot.config.security.trusted_fetch_hosts|join(', ') }}{% else %}None{% endif %}</dd></div><div><dt>File URL timeout</dt><dd>{{ snapshot.config.security.file_url_timeout_seconds }} s</dd></div></dl>
+    {% endif %}
+
+  {% elif domain == 'advanced' %}
+    <div class="policy-section-head"><div><h2>Advanced YAML</h2><p class="muted">Expert full-document editor. The same strict AgentConfig model, digest, review and risk gates apply.</p></div></div>
+    {% if snapshot.config is none %}
+      <p class="policy-empty">Full authoritative config is unavailable for this host.</p>
+    {% elif snapshot.editable %}
+      <label class="policy-advanced"><span>Authoritative config YAML</span><textarea name="desired_config_yaml" data-policy-advanced-yaml spellcheck="false" required>{{ desired_config_yaml }}</textarea></label>
+    {% else %}
+      <pre class="policy-advanced-readonly"><code>{{ desired_config_yaml }}</code></pre>
     {% endif %}
   {% endif %}
 

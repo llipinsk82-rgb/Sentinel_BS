@@ -3,6 +3,13 @@
   {% if apply_state.status == 'applied' %}
     <strong id="policy-version" class="mono" data-policy-version hx-swap-oob="outerHTML">Policy version {{ apply_state.observed_config_digest[:8] }}</strong>
     <div class="policy-banner policy-banner-success" role="status"><strong>Applied</strong><span>Fresh root attestation matches the reviewed policy.</span></div>
+    {% if review.rollback_available %}
+    <form class="policy-review-actions" hx-post="{{ panel_base }}/policy/{{ review.host_id }}/rollback/review" hx-target="#policy-review" hx-swap="innerHTML">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="source_review_id" value="{{ review.review_id }}">
+      <button type="submit" class="button-secondary">Review rollback</button>
+    </form>
+    {% endif %}
   {% elif apply_state.status == 'conflict' %}
     <div class="policy-banner policy-banner-error" role="alert"><strong>Policy changed since review</strong><span>Your reviewed draft is preserved. Compare it with the current policy before trying again.</span></div>
     <button type="button" class="button-primary" disabled>Apply policy</button>

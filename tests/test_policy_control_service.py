@@ -1230,3 +1230,405 @@ def test_divergent_conflict_owner_resolution_audits_actor_and_unlocks(tmp_path) 
     assert events[0].job_id == apply_id
     assert events[0].result == "conflict"
     assert events[0].args_summary == {"observed_config_digest": observed}
+
+
+@pytest.mark.asyncio
+async def test_review_config_persists_full_document_and_new_domain_diff(monkeypatch) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_shared.policy_control import AgentConfigV1, canonical_bytes, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-0000000007a2"
+    actor = "cf-access:owner"
+    current = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": ["hostname"],
+            "features": {"exec": True, "heartbeat": True},
+        }
+    )
+    desired = AgentConfigV1.model_validate(
+        {
+            **current.model_dump(mode="json"),
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+            "security": {
+                "trusted_fetch_hosts": ["github.com"],
+                "file_url_timeout_seconds": 15,
+            },
+        }
+    )
+    current_policy = current.policy_document()
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current_policy),
+        config_document=current,
+        policy_document=current_policy,
+        attestation_digest="a" * 64,
+        attested_at=2_000_000_000,
+    )
+    captured: dict[str, object] = {}
+
+    class Storage:
+        def create_policy_review(self, **kwargs):
+            captured.update(kwargs)
+            return None
+
+    service = PolicyControlService(Storage(), object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+
+    review = await service.review_config(host_id, desired, actor, now=2_000_000_000)
+
+    assert captured["base_config_json"] == canonical_bytes(current).decode("utf-8")
+    assert captured["desired_config_json"] == canonical_bytes(desired).decode("utf-8")
+    assert captured["desired_policy_json"] == canonical_bytes(desired.policy_document()).decode("utf-8")
+    assert captured["desired_config_digest"] == sha256_digest(desired)
+    assert {row.domain for row in review.diff} >= {"playbooks", "security"}
+    assert review.risk == "expands_access"
+    assert review.confirmation_token is not None
+
+
+@pytest.mark.asyncio
+async def test_apply_full_config_review_signs_v2_authorization(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import (
+        PolicyApplyOutcome,
+        PolicyControlService,
+        VerifiedPolicyState,
+    )
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV2
+
+    host_id = "00000000-0000-0000-0000-0000000007c0"
+    actor = "cf-access:owner"
+    current = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": ["hostname"],
+            "features": {"exec": True, "heartbeat": True},
+        }
+    )
+    desired = AgentConfigV1.model_validate(
+        {
+            **current.model_dump(mode="json"),
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+        }
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="a" * 64,
+        attested_at=2_000_000_000,
+    )
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    authority = Ed25519PrivateKey.generate()
+    service = PolicyControlService(storage, object(), authority)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=2_000_000_000)
+    captured: dict[str, object] = {}
+
+    async def fake_apply(candidate_host_id, envelope, signed, *, timeout=15.0, now=None):
+        captured["signed"] = signed
+        captured["envelope"] = envelope
+        return PolicyApplyOutcome("applied", sha256_digest(desired))
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        now=2_000_000_000,
+    )
+
+    assert outcome.status == "applied"
+    signed = captured["signed"]
+    assert isinstance(signed, PolicyApplyAuthorizationV2)
+    assert signed.desired_config_document == desired
+    assert signed.desired_config_digest == sha256_digest(desired)
+
+
+@pytest.mark.asyncio
+async def test_review_rollback_uses_immutable_base_config_and_fresh_risk(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-0000000007d0"
+    actor = "cf-access:owner"
+    original = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": ["hostname", "uptime"],
+            "features": {"exec": True, "heartbeat": True},
+        }
+    )
+    restricted = AgentConfigV1.model_validate(
+        {
+            **original.model_dump(mode="json"),
+            "allowed_commands": ["hostname"],
+        }
+    )
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+    current = {"config": original}
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        config = current["config"]
+        return VerifiedPolicyState(
+            host_id=candidate_host_id,
+            config_digest=sha256_digest(config),
+            policy_digest=sha256_digest(config.policy_document()),
+            config_document=config,
+            policy_document=config.policy_document(),
+            attestation_digest="a" * 64,
+            attested_at=2_000_000_000,
+        )
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    source = await service.review_config(host_id, restricted, actor, now=2_000_000_000)
+    storage.create_policy_apply(
+        apply_id="00000000-0000-0000-0000-0000000007d1",
+        review_id=source.review_id,
+        host_id=host_id,
+        expected_config_digest=sha256_digest(original),
+        desired_config_digest=sha256_digest(restricted),
+        actor_subject=actor,
+        status="applied",
+        created_at=datetime.fromtimestamp(2_000_000_001, tz=UTC),
+    )
+    current["config"] = restricted
+
+    rollback = await service.review_rollback(
+        host_id,
+        source.review_id,
+        actor,
+        now=2_000_000_010,
+    )
+
+    rollback_record = storage.get_policy_review(rollback.review_id)
+    assert rollback_record is not None
+    assert rollback.desired_config_digest == sha256_digest(original)
+    assert rollback.risk == "expands_access"
+    assert rollback.confirmation_token is not None
+    assert rollback_record.desired_config_json is not None
+    assert AgentConfigV1.model_validate_json(rollback_record.desired_config_json) == original
+
+
+@pytest.mark.asyncio
+async def test_full_config_stale_review_conflicts_before_v2_dispatch(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-0000000007e0"
+    actor = "cf-access:owner"
+    base = AgentConfigV1.model_validate({"agent": {"label": "os2"}, "features": {"heartbeat": True}})
+    desired = AgentConfigV1.model_validate(
+        {
+            **base.model_dump(mode="json"),
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+        }
+    )
+    changed = AgentConfigV1.model_validate(
+        {**base.model_dump(mode="json"), "security": {"trusted_fetch_hosts": ["github.com"]}}
+    )
+    current = {"config": base}
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        config = current["config"]
+        return VerifiedPolicyState(
+            host_id=candidate_host_id,
+            config_digest=sha256_digest(config),
+            policy_digest=sha256_digest(config.policy_document()),
+            config_document=config,
+            policy_document=config.policy_document(),
+            attestation_digest="a" * 64,
+            attested_at=2_000_000_000,
+        )
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=2_000_000_000)
+    current["config"] = changed
+
+    async def forbidden_dispatch(*args, **kwargs):
+        raise AssertionError("stale V2 review must conflict before coordinator dispatch")
+
+    monkeypatch.setattr(service.coordinator, "apply", forbidden_dispatch)
+    outcome = await service.apply(host_id, review.review_id, actor, now=2_000_000_010)
+
+    assert outcome.status == "conflict"
+    assert outcome.observed_config_digest == sha256_digest(changed)
+
+
+@pytest.mark.asyncio
+async def test_full_config_unknown_reconciles_from_fresh_attestation_without_replay(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-0000000007f0"
+    actor = "cf-access:owner"
+    base = AgentConfigV1.model_validate({"agent": {"label": "os2"}, "features": {"heartbeat": True}})
+    desired = AgentConfigV1.model_validate(
+        {
+            **base.model_dump(mode="json"),
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+        }
+    )
+    current = {"config": base}
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        config = current["config"]
+        return VerifiedPolicyState(
+            host_id=candidate_host_id,
+            config_digest=sha256_digest(config),
+            policy_digest=sha256_digest(config.policy_document()),
+            config_document=config,
+            policy_document=config.policy_document(),
+            attestation_digest="a" * 64,
+            attested_at=2_000_000_000,
+        )
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=2_000_000_000)
+    dispatches = 0
+
+    async def unknown_once(*args, **kwargs):
+        nonlocal dispatches
+        dispatches += 1
+        return PolicyApplyOutcome("unknown", None, "policy_apply_state_unknown")
+
+    monkeypatch.setattr(service.coordinator, "apply", unknown_once)
+    outcome = await service.apply(host_id, review.review_id, actor, now=2_000_000_001)
+    assert outcome.status == "unknown"
+    assert dispatches == 1
+
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    current["config"] = desired
+
+    quarantined = await service.reconcile_unknown_for_host(host_id, now=2_000_000_010)
+    assert quarantined == [(active.apply_id, "unknown")]
+    assert dispatches == 1
+
+    reconciled = await service.reconcile_unknown_for_host(host_id, now=2_000_000_100)
+    assert reconciled == [(active.apply_id, "applied_after_unknown_awaiting_owner_ack")]
+    assert dispatches == 1
+
+
+@pytest.mark.asyncio
+async def test_full_config_v2_accepts_privileged_unrestricted_command_while_legacy_v1_stays_restricted(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV2
+
+    host_id = "00000000-0000-0000-0000-0000000008a0"
+    actor = "cf-access:owner"
+    current = AgentConfigV1.model_validate({"agent": {"label": "os2"}})
+    desired = AgentConfigV1.model_validate(
+        {
+            **current.model_dump(mode="json"),
+            "allowed_commands": [
+                {
+                    "command": "systemctl",
+                    "allowed_subcommands": None,
+                    "privileged": True,
+                }
+            ],
+            "features": {"exec": True},
+        }
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="a" * 64,
+        attested_at=2_000_000_000,
+    )
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=2_000_000_000)
+    assert review.risk == "high_risk"
+    assert review.confirmation_token is not None
+
+    captured = {}
+
+    async def fake_apply(candidate_host_id, envelope, signed, *, timeout=15.0, now=None):
+        captured["signed"] = signed
+        return PolicyApplyOutcome("applied", sha256_digest(desired))
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        confirmation_token=review.confirmation_token,
+        now=2_000_000_001,
+    )
+
+    assert outcome.status == "applied"
+    assert isinstance(captured["signed"], PolicyApplyAuthorizationV2)
+    assert captured["signed"].desired_config_document == desired

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sentinel_bs_shared.policy_control import PolicyDocumentV1
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
 
 from ..policy_control import (
     PolicyControlService,
@@ -65,10 +65,11 @@ class HubPolicyPanelBackend:
             read_only_reason=active_reason,
             state=active_apply.status if active_apply is not None else "ready",
             active_apply_id=getattr(active_apply, "apply_id", None),
+            config=getattr(state, "config_document", None),
         )
 
     @staticmethod
-    def _review_view(result) -> PolicyReviewView:
+    def _review_view(result, *, rollback_available: bool = False) -> PolicyReviewView:
         return PolicyReviewView(
             review_id=result.review_id,
             host_id=result.host_id,
@@ -86,6 +87,7 @@ class HubPolicyPanelBackend:
                 for row in result.diff
             ),
             confirmation_token=result.confirmation_token,
+            rollback_available=rollback_available,
         )
 
     async def review(
@@ -97,9 +99,35 @@ class HubPolicyPanelBackend:
         result = await self.service.review(host_id, desired, actor)
         return self._review_view(result)
 
+    async def review_config(
+        self,
+        host_id: str,
+        desired: AgentConfigV1,
+        actor: str,
+    ) -> PolicyReviewView:
+        result = await self.service.review_config(host_id, desired, actor)
+        return self._review_view(result, rollback_available=True)
+
+    async def review_rollback(
+        self,
+        host_id: str,
+        source_review_id: str,
+        actor: str,
+    ) -> PolicyReviewView:
+        result = await self.service.review_rollback(host_id, source_review_id, actor)
+        return self._review_view(result, rollback_available=True)
+
     async def get_review(self, review_id: str) -> PolicyReviewView | None:
         result = self.service.get_review(review_id)
-        return None if result is None else self._review_view(result)
+        if result is None:
+            return None
+        record = self.service.storage.get_policy_review(review_id)
+        return self._review_view(
+            result,
+            rollback_available=(
+                record is not None and getattr(record, "base_config_json", None) is not None
+            ),
+        )
 
     async def apply(
         self,

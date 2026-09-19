@@ -6,17 +6,18 @@ from pathlib import Path
 from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
-from sentinel_bs_shared.policy_control import PolicyDocumentV1
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
 
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
-from ..policy_control import PolicyRollbackCompatibilityError
+from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from .policy_security import (
     PolicyManagerSecuritySettings,
     PolicySecurityError,
@@ -67,6 +68,53 @@ _SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 logger = logging.getLogger(__name__)
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(loader, node, deep=False):
+    loader.flatten_mapping(node)
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key: {key!r}",
+                    key_node.start_mark,
+                )
+        except TypeError as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found unhashable mapping key",
+                key_node.start_mark,
+            ) from exc
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def _parse_agent_config_yaml(raw: str) -> AgentConfigV1:
+    if len(raw.encode("utf-8")) > 1024 * 1024:
+        raise ValueError("config too large")
+    try:
+        decoded = yaml.load(raw, Loader=_UniqueKeySafeLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError("invalid config yaml") from exc
+    try:
+        return AgentConfigV1.model_validate({} if decoded is None else decoded)
+    except (ValidationError, ValueError, TypeError) as exc:
+        raise ValueError("invalid config") from exc
 
 
 def _with_security_headers(response):
@@ -480,6 +528,7 @@ def build_panel_app(
                     editable=False,
                     read_only_reason="Your account has read-only access",
                     state="read_only",
+                    config=snapshot.config,
                 )
 
         csrf_token = None
@@ -500,6 +549,20 @@ def build_panel_app(
             if snapshot.policy is not None
             else ""
         )
+        desired_config_json = (
+            snapshot.config.model_dump_json(exclude_none=False)
+            if snapshot.config is not None
+            else ""
+        )
+        desired_config_yaml = (
+            yaml.safe_dump(
+                snapshot.config.model_dump(mode="json", exclude_none=False),
+                sort_keys=True,
+                allow_unicode=True,
+            )
+            if snapshot.config is not None
+            else ""
+        )
         return _TEMPLATES.TemplateResponse(
             request,
             "policy.html",
@@ -510,6 +573,8 @@ def build_panel_app(
                 "domains": POLICY_DOMAINS,
                 "csrf_token": csrf_token,
                 "desired_policy_json": desired_policy_json,
+                "desired_config_json": desired_config_json,
+                "desired_config_yaml": desired_config_yaml,
                 "policy_enabled": security.mode == "enabled",
             },
         )
@@ -563,18 +628,64 @@ def build_panel_app(
                 )
             fields = await _urlencoded_fields(request)
             actor = _mutation_actor(request, fields, app.state.policy_security)
-            raw_policy = _one_field(fields, "desired_policy_json")
+            full_config_yaml = "desired_config_yaml" in fields
+            full_config_json = "desired_config_json" in fields
+            full_config_review = full_config_yaml or full_config_json
             try:
-                desired = PolicyDocumentV1.model_validate_json(raw_policy)
+                if full_config_yaml:
+                    raw_config = _one_field(fields, "desired_config_yaml")
+                    desired_config = _parse_agent_config_yaml(raw_config)
+                elif full_config_json:
+                    raw_config = _one_field(fields, "desired_config_json")
+                    desired_config = AgentConfigV1.model_validate_json(raw_config)
+                else:
+                    raw_policy = _one_field(fields, "desired_policy_json")
+                    desired = PolicyDocumentV1.model_validate_json(raw_policy)
             except (ValidationError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail="invalid policy") from exc
+                detail = "invalid config" if full_config_review else "invalid policy"
+                raise HTTPException(status_code=422, detail=detail) from exc
             try:
-                review = await backend.review(host_id, desired, actor)
+                if full_config_review:
+                    review = await backend.review_config(host_id, desired_config, actor)
+                else:
+                    review = await backend.review(host_id, desired, actor)
             except PolicyRollbackCompatibilityError as exc:
                 raise HTTPException(
                     status_code=422,
                     detail="policy not compatible with supported rollback target",
                 ) from exc
+            token = issue_csrf_token(app.state.policy_security, _request_subject(request))
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "partials/policy_review.html",
+                {
+                    "review": review,
+                    "apply_state": None,
+                    "csrf_token": token,
+                },
+            )
+
+        @app.post("/policy/{host_id}/rollback/review", response_class=HTMLResponse)
+        async def policy_rollback_review(request: Request, host_id: str):
+            hosts = registry.public_hosts()
+            if _find_host(hosts, host_id) is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            backend = app.state.policy_backend
+            if backend is None:
+                raise HTTPException(status_code=503, detail="policy backend unavailable")
+            snapshot = await backend.snapshot(host_id)
+            if not snapshot.editable:
+                raise HTTPException(
+                    status_code=409,
+                    detail=snapshot.read_only_reason or "policy mutation unavailable",
+                )
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            source_review_id = _one_field(fields, "source_review_id")
+            try:
+                review = await backend.review_rollback(host_id, source_review_id, actor)
+            except PolicyControlUnavailable as exc:
+                raise HTTPException(status_code=409, detail="policy rollback unavailable") from exc
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
             return _TEMPLATES.TemplateResponse(
                 request,

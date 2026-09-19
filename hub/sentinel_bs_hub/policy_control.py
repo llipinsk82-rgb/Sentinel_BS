@@ -15,9 +15,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from pydantic import ValidationError
 
 from sentinel_bs_shared.policy_crypto import (
     PolicyApplyAuthorizationV1,
+    PolicyApplyAuthorizationV2,
     PolicyConfirmationBindingV1,
     PolicyStateAttestationSignedV1,
     SignatureEnvelopeV1,
@@ -103,7 +105,7 @@ class PolicyApplyCoordinator:
         self.storage=storage; self.sessions=sessions
 
     async def apply(self, host_id: str, authorization: SignatureEnvelopeV1,
-                    signed: PolicyApplyAuthorizationV1, *, timeout: float=15.0,
+                    signed: PolicyApplyAuthorizationV1 | PolicyApplyAuthorizationV2, *, timeout: float=15.0,
                     now: int | None=None) -> PolicyApplyOutcome:
         if signed.host_id != host_id:
             return PolicyApplyOutcome("failed", None)
@@ -285,6 +287,66 @@ def semantic_policy_diff(
     new_limits = desired.limits.model_dump(mode="json")
     compare_maps("limits", old_limits, new_limits)
     return tuple(rows)
+
+
+def semantic_config_diff(
+    base: AgentConfigV1,
+    desired: AgentConfigV1,
+) -> tuple[PolicyDiffItem, ...]:
+    rows = list(semantic_policy_diff(base.policy_document(), desired.policy_document()))
+
+    def compare_maps(domain: str, old: dict[str, object], new: dict[str, object]) -> None:
+        for key in sorted(set(old) | set(new)):
+            before = old.get(key)
+            after = new.get(key)
+            if before == after:
+                continue
+            if before is None:
+                action = "add"
+            elif after is None:
+                action = "remove"
+            else:
+                action = "change"
+            rows.append(
+                PolicyDiffItem(
+                    domain=domain,
+                    action=action,
+                    key=key,
+                    before=_render_value(before),
+                    after=_render_value(after),
+                )
+            )
+
+    compare_maps("playbooks", dict(base.playbooks), dict(desired.playbooks))
+    compare_maps(
+        "security",
+        base.security.model_dump(mode="json"),
+        desired.security.model_dump(mode="json"),
+    )
+    if base.agent != desired.agent:
+        rows.append(
+            PolicyDiffItem(
+                domain="advanced",
+                action="change",
+                key="agent",
+                before=_render_value(base.agent),
+                after=_render_value(desired.agent),
+            )
+        )
+    return tuple(rows)
+
+
+def classify_config_risk(base: AgentConfigV1, desired: AgentConfigV1) -> str:
+    risk = classify_policy_risk(base.policy_document(), desired.policy_document())
+    expands_security = (
+        not set(desired.security.trusted_fetch_hosts)
+        <= set(base.security.trusted_fetch_hosts)
+        or desired.security.file_url_timeout_seconds
+        > base.security.file_url_timeout_seconds
+    )
+    if risk == "no_expansion" and expands_security:
+        return "expands_access"
+    return risk
 
 
 def _diff_json(diff: tuple[PolicyDiffItem, ...]) -> str:
@@ -484,6 +546,10 @@ class PolicyControlService:
         if not pending:
             return []
         state = await self.attest(host_id, now=now)
+        reconciled_at = datetime.fromtimestamp(
+            int(time.time()) if now is None else int(now),
+            tz=UTC,
+        )
         reconciled: list[tuple[str, str]] = []
         for record in pending:
             connection = self.storage.connect()
@@ -493,6 +559,7 @@ class PolicyControlService:
                     connection,
                     record.apply_id,
                     state.config_digest,
+                    reconciled_at=reconciled_at,
                 )
                 if transitioned and self.audit is not None:
                     self.audit.append_in_transaction(
@@ -587,6 +654,96 @@ class PolicyControlService:
             risk=risk,
             diff=diff,
             confirmation_token=confirmation_token,
+        )
+
+    async def review_config(
+        self,
+        host_id: str,
+        desired: AgentConfigV1,
+        actor_subject: str,
+        *,
+        now: int | None = None,
+    ) -> PolicyReviewResult:
+        desired_policy = desired.policy_document()
+        current = int(time.time()) if now is None else int(now)
+        state = await self.attest(host_id, now=current)
+        diff = semantic_config_diff(state.config_document, desired)
+        risk = classify_config_risk(state.config_document, desired)
+        review_id = str(uuid4())
+        desired_config_digest = sha256_digest(desired)
+
+        confirmation_token: str | None = None
+        confirmation_digest: str | None = None
+        confirmation_expires_at: datetime | None = None
+        if risk != "no_expansion":
+            binding = PolicyConfirmationBindingV1(
+                review_id=review_id,
+                host_id=host_id,
+                operator_subject=actor_subject,
+                expected_config_digest=state.config_digest,
+                desired_config_digest=desired_config_digest,
+                risk_class=risk,
+                expires_at=current + 300,
+            )
+            envelope = sign_model(
+                self.authority_private_key,
+                binding,
+                key_id=self.authority_key_id,
+            )
+            confirmation_token = envelope.model_dump_json()
+            confirmation_digest = hashlib.sha256(canonical_bytes(binding)).hexdigest()
+            confirmation_expires_at = datetime.fromtimestamp(binding.expires_at, tz=UTC)
+
+        self.storage.create_policy_review(
+            host_id=host_id,
+            review_id=review_id,
+            base_attestation_digest=state.attestation_digest,
+            base_config_digest=state.config_digest,
+            desired_policy_json=canonical_bytes(desired_policy).decode("utf-8"),
+            desired_policy_digest=sha256_digest(desired_policy),
+            base_config_json=canonical_bytes(state.config_document).decode("utf-8"),
+            desired_config_json=canonical_bytes(desired).decode("utf-8"),
+            desired_config_digest=desired_config_digest,
+            diff_json=_diff_json(diff),
+            risk=risk,
+            actor_subject=actor_subject,
+            confirmation_digest=confirmation_digest,
+            confirmation_expires_at=confirmation_expires_at,
+            created_at=datetime.fromtimestamp(current, tz=UTC),
+        )
+        return PolicyReviewResult(
+            review_id=review_id,
+            host_id=host_id,
+            base_config_digest=state.config_digest,
+            desired_config_digest=desired_config_digest,
+            risk=risk,
+            diff=diff,
+            confirmation_token=confirmation_token,
+        )
+
+    async def review_rollback(
+        self,
+        host_id: str,
+        source_review_id: str,
+        actor_subject: str,
+        *,
+        now: int | None = None,
+    ) -> PolicyReviewResult:
+        source = self.storage.get_policy_review(source_review_id)
+        if source is None or source.host_id != host_id or source.base_config_json is None:
+            raise PolicyControlUnavailable("policy rollback backup unavailable")
+        applied = self.storage.get_latest_policy_apply_for_review(source_review_id)
+        if applied is None or applied.host_id != host_id or applied.status != "applied":
+            raise PolicyControlUnavailable("policy rollback source is not applied")
+        try:
+            rollback_config = AgentConfigV1.model_validate_json(source.base_config_json)
+        except (ValidationError, ValueError) as exc:
+            raise PolicyControlUnavailable("policy rollback backup invalid") from exc
+        return await self.review_config(
+            host_id,
+            rollback_config,
+            actor_subject,
+            now=now,
         )
 
     def get_review(self, review_id: str) -> PolicyReviewResult | None:
@@ -745,17 +902,24 @@ class PolicyControlService:
                 return PolicyApplyOutcome("conflict", state.config_digest)
 
             audit_error = "review_invalid"
-            desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
-            _require_legacy_rollback_compatible_policy(desired)
-            desired_config = AgentConfigV1.model_validate(
-                {
-                    **desired.model_dump(mode="json"),
-                    "agent": state.config_document.agent.model_dump(mode="json"),
-                }
-            )
-            diff = semantic_policy_diff(state.policy_document, desired)
+            desired_config_json = getattr(record, "desired_config_json", None)
+            if desired_config_json is not None:
+                desired_config = AgentConfigV1.model_validate_json(desired_config_json)
+                desired = desired_config.policy_document()
+                diff = semantic_config_diff(state.config_document, desired_config)
+                risk = classify_config_risk(state.config_document, desired_config)
+            else:
+                desired = PolicyDocumentV1.model_validate_json(record.desired_policy_json)
+                _require_legacy_rollback_compatible_policy(desired)
+                desired_config = AgentConfigV1.model_validate(
+                    {
+                        **desired.model_dump(mode="json"),
+                        "agent": state.config_document.agent.model_dump(mode="json"),
+                    }
+                )
+                diff = semantic_policy_diff(state.policy_document, desired)
+                risk = classify_policy_risk(state.policy_document, desired)
             audit_diff = diff
-            risk = classify_policy_risk(state.policy_document, desired)
             if (
                 sha256_digest(desired) != record.desired_policy_digest
                 or sha256_digest(desired_config) != record.desired_config_digest
@@ -775,21 +939,30 @@ class PolicyControlService:
                 now=authorization_now,
             )
             request_id = str(uuid4())
-            signed = PolicyApplyAuthorizationV1(
-                request_id=request_id,
-                review_id=record.review_id,
-                host_id=host_id,
-                authority_key_id=self.authority_key_id,
-                expected_config_digest=record.base_config_digest,
-                desired_config_digest=record.desired_config_digest,
-                desired_policy_document=desired,
-                base_attestation_digest=record.base_attestation_digest,
-                issued_at=authorization_now,
-                expires_at=authorization_now + 60,
-                operator_subject=actor_subject,
-                risk_class=record.risk,
-                confirmation_digest=confirmation_digest,
-            )
+            authorization_common = {
+                "request_id": request_id,
+                "review_id": record.review_id,
+                "host_id": host_id,
+                "authority_key_id": self.authority_key_id,
+                "expected_config_digest": record.base_config_digest,
+                "desired_config_digest": record.desired_config_digest,
+                "base_attestation_digest": record.base_attestation_digest,
+                "issued_at": authorization_now,
+                "expires_at": authorization_now + 60,
+                "operator_subject": actor_subject,
+                "risk_class": record.risk,
+                "confirmation_digest": confirmation_digest,
+            }
+            if desired_config_json is not None:
+                signed = PolicyApplyAuthorizationV2(
+                    **authorization_common,
+                    desired_config_document=desired_config,
+                )
+            else:
+                signed = PolicyApplyAuthorizationV1(
+                    **authorization_common,
+                    desired_policy_document=desired,
+                )
             envelope = sign_model(
                 self.authority_private_key,
                 signed,
@@ -805,6 +978,7 @@ class PolicyControlService:
                     actor_subject=actor_subject,
                     status="applying",
                     created_at=datetime.fromtimestamp(current, tz=UTC),
+                    authorization_expires_at=datetime.fromtimestamp(signed.expires_at, tz=UTC),
                 )
             except ActivePolicyApplyConflict:
                 audit_result = "conflict"

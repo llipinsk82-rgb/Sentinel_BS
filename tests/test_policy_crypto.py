@@ -191,3 +191,42 @@ def test_signature_envelope_rejects_non_64_byte_signature() -> None:
             payload_b64u="AA",
             signature_b64u="AA",
         )
+
+
+def test_apply_authorization_v2_binds_full_desired_config() -> None:
+    policy_crypto = import_module("sentinel_bs_shared.policy_crypto")
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    desired = policy_control.AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": ["hostname"],
+            "features": {"exec": True, "heartbeat": True},
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+            "security": {"trusted_fetch_hosts": ["github.com"]},
+        }
+    )
+    model = policy_crypto.PolicyApplyAuthorizationV2(
+        request_id="00000000-0000-0000-0000-000000000020",
+        review_id="00000000-0000-0000-0000-000000000021",
+        host_id="00000000-0000-0000-0000-000000000022",
+        authority_key_id="ed25519-sha256:" + "aa" * 32,
+        expected_config_digest="11" * 32,
+        desired_config_digest=policy_control.sha256_digest(desired),
+        desired_config_document=desired,
+        base_attestation_digest="33" * 32,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+        operator_subject="owner-sub",
+        risk_class="no_expansion",
+    )
+
+    assert model.version == "policy-apply-authorization-v2"
+    assert model.desired_config_document == desired
+    assert model.desired_config_document.playbooks["health"].steps == ("Run hostname.",)
+    assert model.desired_config_document.security.trusted_fetch_hosts == ("github.com",)

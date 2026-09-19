@@ -27,9 +27,11 @@
   };
 
   const csvValues = (value) => value.split(',').map((item) => item.trim()).filter(Boolean);
+  const lineValues = (value) => value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
 
   const syncPolicyDraft = (form) => {
-    const holder = form.querySelector('textarea[name="desired_policy_json"]');
+    const holder = form.querySelector('textarea[name="desired_config_json"]') ||
+      form.querySelector('textarea[name="desired_policy_json"]');
     if (!holder) return;
     const draft = JSON.parse(holder.value);
     const domain = form.getAttribute('data-policy-editor');
@@ -74,6 +76,35 @@
       form.querySelectorAll('[data-policy-limit]').forEach((input) => {
         draft.limits[input.getAttribute('data-policy-limit')] = Number.parseInt(input.value, 10);
       });
+    } else if (domain === 'playbooks') {
+      const playbooks = Object.create(null);
+      const seenPlaybookNames = new Set();
+      form.querySelectorAll('[data-policy-row="playbook"]').forEach((row) => {
+        const name = row.querySelector('[data-policy-playbook-name]').value;
+        if (seenPlaybookNames.has(name)) throw new Error('Duplicate playbook name');
+        seenPlaybookNames.add(name);
+        Object.defineProperty(playbooks, name, {
+          value: {
+            description: row.querySelector('[data-policy-playbook-description]').value,
+            when: row.querySelector('[data-policy-playbook-when]').value,
+            steps: lineValues(row.querySelector('[data-policy-playbook-steps]').value),
+            requires: csvValues(row.querySelector('[data-policy-playbook-requires]').value),
+            notes: lineValues(row.querySelector('[data-policy-playbook-notes]').value),
+          },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      });
+      draft.playbooks = playbooks;
+    } else if (domain === 'security') {
+      draft.security.trusted_fetch_hosts = csvValues(
+        form.querySelector('[data-policy-trusted-fetch-hosts]').value
+      );
+      draft.security.file_url_timeout_seconds = Number.parseInt(
+        form.querySelector('[data-policy-security-timeout]').value,
+        10
+      );
     }
     holder.value = JSON.stringify(draft);
   };
@@ -96,7 +127,7 @@
     if (!form) return;
     const kind = button.getAttribute('data-policy-add');
     const template = form.querySelector(`[data-policy-template="${kind}"]`);
-    const containers = { command: 'commands', path: 'paths', service: 'services' };
+    const containers = { command: 'commands', path: 'paths', service: 'services', playbook: 'playbooks' };
     const target = form.querySelector(`[data-policy-rows="${containers[kind] || ''}"]`);
     if (!template || !target) return;
     target.appendChild(template.content.cloneNode(true));
@@ -128,15 +159,18 @@
       }
     }
   });
-  const clearServiceNameValidity = (target) => {
-    if (target.matches && target.matches('[data-policy-service-name]')) target.setCustomValidity('');
+  const clearUniqueNameValidity = (target) => {
+    if (
+      target.matches &&
+      target.matches('[data-policy-service-name], [data-policy-playbook-name]')
+    ) target.setCustomValidity('');
   };
   document.body.addEventListener('input', (event) => {
-    clearServiceNameValidity(event.target);
+    clearUniqueNameValidity(event.target);
     markPolicyDirty(event.target);
   });
   document.body.addEventListener('change', (event) => {
-    clearServiceNameValidity(event.target);
+    clearUniqueNameValidity(event.target);
     markPolicyDirty(event.target);
   });
   document.body.addEventListener('submit', (event) => {
@@ -146,12 +180,16 @@
       syncPolicyDraft(form);
     } catch (error) {
       event.preventDefault();
-      const duplicate = error instanceof Error && error.message === 'Duplicate service name';
-      if (duplicate) {
-        const names = Array.from(form.querySelectorAll('[data-policy-service-name]'));
+      const duplicateService = error instanceof Error && error.message === 'Duplicate service name';
+      const duplicatePlaybook = error instanceof Error && error.message === 'Duplicate playbook name';
+      if (duplicateService || duplicatePlaybook) {
+        const selector = duplicateService ? '[data-policy-service-name]' : '[data-policy-playbook-name]';
+        const names = Array.from(form.querySelectorAll(selector));
         const seen = new Set();
         const repeated = names.find((input) => seen.has(input.value) || !seen.add(input.value));
-        if (repeated) repeated.setCustomValidity('Service name must be unique');
+        if (repeated) repeated.setCustomValidity(
+          duplicateService ? 'Service name must be unique' : 'Playbook name must be unique'
+        );
       }
       form.reportValidity();
     }

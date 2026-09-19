@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .models import HostRecord, HostStatus
+
+
+_POLICY_APPLY_CLOCK_SKEW_SECONDS = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +27,8 @@ class PolicyReviewRecord:
     confirmation_digest: str | None
     confirmation_expires_at: datetime | None
     created_at: datetime
+    base_config_json: str | None = None
+    desired_config_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +42,7 @@ class PolicyApplyRecord:
     status: str
     created_at: datetime
     uncertainty_reason: str | None = None
+    authorization_expires_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +149,8 @@ class SQLiteStorage:
                     base_config_digest TEXT NOT NULL,
                     desired_policy_json TEXT NOT NULL,
                     desired_policy_digest TEXT NOT NULL,
+                    base_config_json TEXT,
+                    desired_config_json TEXT,
                     desired_config_digest TEXT NOT NULL,
                     diff_json TEXT NOT NULL,
                     risk TEXT NOT NULL,
@@ -159,7 +167,7 @@ class SQLiteStorage:
                     apply_id TEXT PRIMARY KEY, review_id TEXT NOT NULL, host_id TEXT NOT NULL,
                     expected_config_digest TEXT NOT NULL, desired_config_digest TEXT NOT NULL,
                     actor_subject TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
-                    uncertainty_reason TEXT
+                    uncertainty_reason TEXT, authorization_expires_at TEXT
                 );
                 DROP INDEX IF EXISTS policy_applies_one_active_host;
                 CREATE UNIQUE INDEX policy_applies_one_active_host
@@ -190,16 +198,22 @@ class SQLiteStorage:
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(policy_applies)").fetchall()
             }
-            if "uncertainty_reason" not in apply_columns:
-                connection.execute(
-                    "ALTER TABLE policy_applies ADD COLUMN uncertainty_reason TEXT"
-                )
+            for name, definition in (
+                ("uncertainty_reason", "TEXT"),
+                ("authorization_expires_at", "TEXT"),
+            ):
+                if name not in apply_columns:
+                    connection.execute(
+                        f"ALTER TABLE policy_applies ADD COLUMN {name} {definition}"
+                    )
             review_columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(policy_reviews)").fetchall()
             }
             for name, definition in (
                 ("base_attestation_digest", "TEXT NOT NULL DEFAULT ''"),
+                ("base_config_json", "TEXT"),
+                ("desired_config_json", "TEXT"),
                 ("confirmation_digest", "TEXT"),
                 ("confirmation_expires_at", "TEXT"),
             ):
@@ -235,6 +249,8 @@ class SQLiteStorage:
         base_attestation_digest: str = "",
         confirmation_digest: str | None = None,
         confirmation_expires_at: datetime | None = None,
+        base_config_json: str | None = None,
+        desired_config_json: str | None = None,
     ) -> PolicyReviewRecord:
         record = PolicyReviewRecord(
             review_id=review_id,
@@ -250,16 +266,18 @@ class SQLiteStorage:
             confirmation_digest=confirmation_digest,
             confirmation_expires_at=confirmation_expires_at,
             created_at=created_at,
+            base_config_json=base_config_json,
+            desired_config_json=desired_config_json,
         )
         with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO policy_reviews (
                     review_id, host_id, base_attestation_digest, base_config_digest,
-                    desired_policy_json, desired_policy_digest, desired_config_digest,
-                    diff_json, risk, actor_subject, confirmation_digest,
-                    confirmation_expires_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    desired_policy_json, desired_policy_digest, base_config_json,
+                    desired_config_json, desired_config_digest, diff_json, risk, actor_subject,
+                    confirmation_digest, confirmation_expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     review_id,
@@ -268,6 +286,8 @@ class SQLiteStorage:
                     base_config_digest,
                     desired_policy_json,
                     desired_policy_digest,
+                    base_config_json,
+                    desired_config_json,
                     desired_config_digest,
                     diff_json,
                     risk,
@@ -310,6 +330,16 @@ class SQLiteStorage:
                 else None
             ),
             created_at=datetime.fromisoformat(str(row["created_at"])),
+            base_config_json=(
+                str(row["base_config_json"])
+                if row["base_config_json"] is not None
+                else None
+            ),
+            desired_config_json=(
+                str(row["desired_config_json"])
+                if row["desired_config_json"] is not None
+                else None
+            ),
         )
 
     def review_matches_verified_base(self, review_id: str, verified_digest: str) -> bool:
@@ -318,8 +348,12 @@ class SQLiteStorage:
 
     def create_policy_apply(self, *, apply_id: str, review_id: str, host_id: str, expected_config_digest: str,
                             desired_config_digest: str, actor_subject: str, status: str, created_at: datetime,
-                            uncertainty_reason: str | None = None) -> PolicyApplyRecord:
-        record=PolicyApplyRecord(apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at,uncertainty_reason)
+                            uncertainty_reason: str | None = None,
+                            authorization_expires_at: datetime | None = None) -> PolicyApplyRecord:
+        record=PolicyApplyRecord(
+            apply_id, review_id, host_id, expected_config_digest, desired_config_digest,
+            actor_subject, status, created_at, uncertainty_reason, authorization_expires_at,
+        )
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -327,10 +361,15 @@ class SQLiteStorage:
                 """
                 INSERT INTO policy_applies
                     (apply_id, review_id, host_id, expected_config_digest, desired_config_digest,
-                     actor_subject, status, created_at, uncertainty_reason)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                     actor_subject, status, created_at, uncertainty_reason, authorization_expires_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
                 """,
-                (apply_id,review_id,host_id,expected_config_digest,desired_config_digest,actor_subject,status,created_at.isoformat(),uncertainty_reason),
+                (
+                    apply_id, review_id, host_id, expected_config_digest,
+                    desired_config_digest, actor_subject, status, created_at.isoformat(),
+                    uncertainty_reason,
+                    authorization_expires_at.isoformat() if authorization_expires_at is not None else None,
+                ),
             )
             connection.commit()
         except sqlite3.IntegrityError as exc:
@@ -349,9 +388,35 @@ class SQLiteStorage:
         with self._connect() as connection:
             row=connection.execute("SELECT * FROM policy_applies WHERE apply_id=?",(apply_id,)).fetchone()
         if row is None: return None
-        return PolicyApplyRecord(row['apply_id'],row['review_id'],row['host_id'],row['expected_config_digest'],
-            row['desired_config_digest'],row['actor_subject'],row['status'],datetime.fromisoformat(row['created_at']),
-            row['uncertainty_reason'])
+        return PolicyApplyRecord(
+            row['apply_id'], row['review_id'], row['host_id'], row['expected_config_digest'],
+            row['desired_config_digest'], row['actor_subject'], row['status'],
+            datetime.fromisoformat(row['created_at']), row['uncertainty_reason'],
+            datetime.fromisoformat(row['authorization_expires_at'])
+            if row['authorization_expires_at'] is not None else None,
+        )
+
+    def get_latest_policy_apply_for_review(self, review_id: str) -> PolicyApplyRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM policy_applies
+                WHERE review_id=?
+                ORDER BY created_at DESC, apply_id DESC
+                LIMIT 1
+                """,
+                (review_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return PolicyApplyRecord(
+            row['apply_id'], row['review_id'], row['host_id'],
+            row['expected_config_digest'], row['desired_config_digest'],
+            row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at']),
+            row['uncertainty_reason'],
+            datetime.fromisoformat(row['authorization_expires_at'])
+            if row['authorization_expires_at'] is not None else None,
+        )
 
     def get_active_policy_apply_for_host(self, host_id: str) -> PolicyApplyRecord | None:
         with self._connect() as connection:
@@ -376,7 +441,9 @@ class SQLiteStorage:
             row['apply_id'], row['review_id'], row['host_id'],
             row['expected_config_digest'], row['desired_config_digest'],
             row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at']),
-            row['uncertainty_reason']
+            row['uncertainty_reason'],
+            datetime.fromisoformat(row['authorization_expires_at'])
+            if row['authorization_expires_at'] is not None else None,
         )
 
     def list_unknown_policy_applies(self, host_id: str) -> list[PolicyApplyRecord]:
@@ -390,7 +457,9 @@ class SQLiteStorage:
                 row['apply_id'], row['review_id'], row['host_id'],
                 row['expected_config_digest'], row['desired_config_digest'],
                 row['actor_subject'], row['status'], datetime.fromisoformat(row['created_at']),
-                row['uncertainty_reason']
+                row['uncertainty_reason'],
+                datetime.fromisoformat(row['authorization_expires_at'])
+                if row['authorization_expires_at'] is not None else None,
             )
             for row in rows
         ]
@@ -682,7 +751,8 @@ class SQLiteStorage:
         transitioned_at = reconciled_at or datetime.now(UTC)
         row = connection.execute(
             """
-            SELECT expected_config_digest, desired_config_digest, status, uncertainty_reason
+            SELECT expected_config_digest, desired_config_digest, status,
+                   uncertainty_reason, authorization_expires_at
             FROM policy_applies WHERE apply_id=?
             """,
             (apply_id,),
@@ -690,7 +760,18 @@ class SQLiteStorage:
         if row is None or row["status"] != "unknown":
             raise ValueError("policy apply is not unknown")
         if row["uncertainty_reason"] == "policy_apply_state_unknown":
-            return "unknown", False
+            raw_expires_at = row["authorization_expires_at"]
+            if raw_expires_at is None:
+                return "unknown", False
+            try:
+                authorization_expires_at = datetime.fromisoformat(str(raw_expires_at))
+            except ValueError:
+                return "unknown", False
+            safe_after = authorization_expires_at + timedelta(
+                seconds=_POLICY_APPLY_CLOCK_SKEW_SECONDS
+            )
+            if transitioned_at <= safe_after:
+                return "unknown", False
         if observed_digest == row["desired_config_digest"]:
             status = "applied_after_unknown_awaiting_owner_ack"
         elif observed_digest == row["expected_config_digest"]:

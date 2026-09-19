@@ -1,4 +1,4 @@
-# M7 HANDOFF — Product Finish Line / M7.2 IN PROGRESS — 2026-09-19 19:43 Europe/London
+# M7 HANDOFF — Product Finish Line / M7.2 SOURCE GREEN, LIVE ACCEPTANCE PENDING — 2026-09-19
 
 ## Objective / owner acceptance
 
@@ -13,8 +13,8 @@
 - Repo: `llipinsk82-rgb/Sentinel_BS`.
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
 - Branch: `feature/m5b-policy-manager`.
-- Committed HEAD = `6f5ea77df23c95d78441ff244b346389e2d5f256`.
-- `origin/feature/m5b-policy-manager` = same `6f5ea77df23c95d78441ff244b346389e2d5f256`.
+- Local committed HEAD = `3fa5ba2b9b9025c6c6837cac9a937f5453950242` (HANDOFF checkpoint on top of M7.1).
+- `origin/feature/m5b-policy-manager` remains `6f5ea77df23c95d78441ff244b346389e2d5f256`; local is ahead by the HANDOFF checkpoint plus current dirty M7.2 work.
 - `origin/main` = `8165195f4e6fe072238a8fb27ff5a328ad2a2650`.
 - Draft PR #1 is OPEN, draft=true, head SHA `6f5ea77...`, base `main` at `8165195...`; PR body is stale and still describes an older release checkpoint. GitHub reports `mergeable=false`; exact reason was NOT investigated in this handoff.
 - Important commits: `501cda7` = M7 finish-line spec/plan; `6f5ea77` = M7.1 canonical operator profile metadata; `2e848f0` = Work-ready Operations UI currently deployed on Hub; `54f6ae0` = last verified deployed agent release.
@@ -28,73 +28,65 @@
 - Final M7.1 canonical root full gate: Python 3.12 = `564/564 PASS`; Python 3.13 = `564/564 PASS`; pip check PASS; compileall PASS; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remained.
 - Earlier transient failures caused by running root-trust tests non-root and source file mode drift were diagnosed as test/worktree environment issues; canonical root gate above is authoritative.
 
-## M7.2 — CURRENT DIRTY TDD CHECKPOINT — DO NOT RESET
+## M7.2 — SOURCE GREEN / LIVE ACCEPTANCE PENDING — DO NOT RESET OR CLEAN
 
 - Current task: `M7.2 — Policy Manager v2: authoritative config editor, review/apply/rollback`.
-- Worktree is intentionally DIRTY. Tracked dirty files at handoff:
-  - `docs/HANDOFF.md`
-  - `hub/sentinel_bs_hub/panel/policy_backend.py`
-  - `hub/sentinel_bs_hub/panel/policy_views.py`
-  - `shared/sentinel_bs_shared/policy_crypto.py`
-  - `tests/test_policy_apply_root.py`
-  - `tests/test_policy_crypto.py`
-  - `tests/test_policy_panel_routes.py`
-- Dirty diff before this HANDOFF edit was 7 tracked files, +218/-3; `git diff --check` PASS.
-- There are 8 untracked safe-editor `.bak.*` files under docs/hub/shared/tests. They preserve the current editing checkpoint. DO NOT run `git clean`, reset, checkout, or delete them until the M7.2 slice is understood and committed.
-- Current M7.2 implementation intent already present in dirty worktree:
-  1. Policy panel backend snapshot exposes the full root-attested `AgentConfigV1` as `snapshot.config` in addition to policy projection.
-  2. Policy Manager domain list is expanded with `playbooks`, `security`, `advanced`.
-  3. Draft `PolicyApplyAuthorizationV2` binds a full `desired_config_document: AgentConfigV1`, desired config digest, risk class and confirmation digest contract.
-  4. New tests pin full-config snapshot/domain exposure and signed full-config apply preserving playbooks/security.
-- Focused root TDD state at handoff: 4 selected tests => `3 PASS / 1 FAIL`.
-- Exact active RED: `tests/test_policy_apply_root.py::test_signed_apply_v2_preserves_full_operator_config_metadata`.
-- Exact failure reason: `agent/sentinel_bs_agent/policy_trust.py::apply_signed_policy()` still verifies only `PolicyApplyAuthorizationV1`; a correctly signed `policy-apply-authorization-v2` envelope is rejected as `policy authorization invalid`. This is expected RED, not a production incident.
-- No full Python 3.12/3.13 suite has been run for the current dirty M7.2 slice. Do NOT claim M7.2 GREEN.
+- Worktree remains intentionally DIRTY until the verified M7.2 source slice is committed. Preserve `.sentinel-edit-backups/` and the original `.bak.*` recovery files; do not reset/clean/checkout them away.
+- Full root-attested `AgentConfigV1` is now the editable authority in Policy Manager v2. The panel exposes structured Commands, Paths, Services, Capabilities, Limits, Playbooks and Security plus expert Advanced YAML.
+- Structured Playbooks/Security and Advanced YAML both validate through the same strict `AgentConfigV1` model and produce the same canonical digest. Advanced YAML uses SafeLoader, rejects duplicate mapping keys, is bounded to 1 MiB, and fails closed on invalid model/runtime values.
+- `PolicyApplyAuthorizationV2` signs the complete `desired_config_document`. Agent root apply verifies V2 first and retains V1 fallback for legacy review flows; V2 uses the existing authority/host/time/signature/CAS/replay/digest/atomic-write fail-closed path.
+- Full-config V2 is no longer incorrectly constrained by the legacy V1 rollback-compatibility rule. High-risk unrestricted privileged commands are allowed only through the V2 full-config review path with high-risk confirmation; legacy V1 review/apply remains restricted.
+- Hub review storage now persists immutable `base_config_json` and `desired_config_json`. Semantic diff covers policy domains plus Playbooks, Security and advanced agent metadata; security expansion participates in risk classification.
+- Rollback is not a blind restore: an actually-applied V2 review exposes `Review rollback`; rollback creates a fresh review of the immutable base config and therefore reuses current root attestation, semantic diff/risk, explicit confirmation, signed V2 authorization, CAS, audit and normal apply. Legacy reviews without immutable base config do not advertise rollback.
+- Stale full-config reviews conflict before coordinator dispatch. Unknown outcomes are never replayed automatically. `policy_apply_state_unknown` remains quarantined until the signed authorization expiry + 30 s clock-skew window; after that, a fresh root attestation may resolve to applied-after-unknown awaiting owner ACK, not-applied, or divergent conflict. Legacy unknown rows without an expiry remain fail-closed/unknown.
+- Runtime evidence: after root V2 write, `ConfigManager.load()` accepts the resulting full config, publishes it as policy-manager compatible, and its digest matches the signed desired config.
+- Final fresh source gate after self-review fixes: Python 3.12 root full suite = `585/585 PASS`; Python 3.13 root full suite = `585/585 PASS`; `pip check` PASS on both; `compileall` PASS on both; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
+- Additional JS parser gate with `node --check` could not run because Node is not installed on the current executor. This is an environment/tooling limitation, not a source PASS; panel route/template/JS contract tests are GREEN.
+- M7.2 is NOT yet project-complete: source is GREEN, but commit/push and the planned disabled-mode live smoke + controlled reversible restrictive production drill are still pending.
 
 ## Production / deploy state — LAST VERIFIED, NOT CHANGED BY M7.1/M7.2
 
-- M7.1 and the dirty M7.2 work were NOT deployed.
+- M7.1 and M7.2 source work have NOT been deployed in this continuation.
 - Last verified live Hub CT103 release: `2e848f02e57916471a4cf91eed8a0dd555ddf08a` (Work-ready Operations console).
 - Last verified live agent release on Proxmox/os1/os2/Franek: `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c`.
 - Last verified fleet state before M7 coding: 4/4 ONLINE; Hub active/NRestarts=0; exact 10 MCP tools; Operations protected by Cloudflare Access and unauthenticated `/panel/operations` returned 403; break-glass/verify-release PASS.
-- Policy Manager production remains OFF/read-only. Do not enable production mutation until M7.2 is complete and the planned controlled reversible drill passes.
-- A fresh production guard attempted during this handoff could not be performed through the currently exposed SentinelX shell because that execution environment had neither `pct` nor the previous SSH aliases. This is NOT evidence of a production outage. Therefore production facts above are explicitly LAST VERIFIED, not freshly re-verified at handoff time.
+- Policy Manager production remains OFF/read-only. Do not enable production mutation before commit/push plus disabled-mode smoke and a controlled reversible restrictive pilot with verified rollback.
+- Fresh fleet/Hub health at this exact checkpoint has not yet been re-verified; the production facts above are explicitly LAST VERIFIED, not a new health claim.
 
 ## Asana / Codex — VERIFIED
 
 - Asana project: `Sentinel_BS — CTO Control Loop`, project GID `1218541828246152`.
-- M7.1 task GID `1218654246151184`; Asana search still returned `completed=false` even though code M7.1 is DONE/pushed. Attempts to update via connector returned `Resource not found`, so this board inconsistency remains to fix.
-- M7.2 task GID `1218654304397724`, incomplete; its description correctly defines authoritative config editor/review/apply/rollback finish-line.
-- Codex review was requested in parallel on PR #1, but GitHub Codex reported code-review quota exhausted. No fresh M7 Codex verdict exists. Do not wait idle for it; re-request when quota returns.
+- M7.1 task GID `1218654246151184` is COMPLETE with pushed SHA `6f5ea77...` and dual-runtime 564/564 evidence.
+- M7.2 task GID `1218654304397724` remains CURRENT/incomplete. Comments now record V2 root apply, Hub full-config review/signing, structured+Advanced editor, backup/rollback and dual-runtime regression evidence. Add the final 585/585 source-gate evidence after this HANDOFF update.
+- Codex CLI was checked locally and on VM101 and is not currently available in PATH; prior GitHub Codex review reported quota exhausted. No fresh M7.2 Codex verdict exists. Do not block progress waiting for it; re-request after push when available.
 
 ## Known problems / RED FLAGS
 
-- RED FLAG: current dirty M7.2 V2 authorization is only modeled/tested; Agent root apply path still accepts V1 only. Never deploy/commit this slice as complete until V2 apply path is implemented and verified.
-- RED FLAG: Policy Manager v2 structured editor + Advanced full YAML edit/review/apply/rollback UI is NOT complete yet. Only snapshot/domain/V2-auth groundwork is present.
-- RED FLAG: production Policy Manager remains read-only/OFF; no M7.2 live mutation drill has been executed.
-- RED FLAG: worktree contains intentional dirty code plus `.bak.*` recovery files. Preserve them.
-- PR #1 body is stale relative to current M7 objective/head. Fix body later; do not use its old release narrative as current truth.
-- Codex fresh review unavailable because quota is exhausted.
+- RED FLAG: production Policy Manager remains OFF/read-only and no M7.2 live mutation drill has been executed yet.
+- RED FLAG: current worktree contains verified but still uncommitted M7.2 code plus safe-editor recovery backups. Preserve them until commit/push is confirmed.
+- PR #1 body is stale relative to M7 and its remote head still predates this M7.2 slice until push succeeds.
+- Codex fresh review is unavailable at this checkpoint.
+- Node is absent on the current executor, so an extra standalone JS syntax-parser gate is NOT_VERIFIED; do not misreport it as PASS.
 
 ## NOT_VERIFIED / UNKNOWN
 
-- M7.2 full test suite on Python 3.12 or 3.13: NOT RUN for dirty slice.
-- M7.2 deploy/live behavior: NOT DEPLOYED / NOT VERIFIED.
-- Full Policy Manager v2 advanced YAML round-trip, stale revision conflict, semantic diff/risk, backup/apply/hot reload/rollback for full AgentConfig: NOT YET IMPLEMENTED/VERIFIED.
-- Fresh fleet/Hub health at exact handoff timestamp: UNKNOWN; last verified state is recorded above.
+- M7.2 commit SHA and remote push: NOT YET DONE at this checkpoint.
+- M7.2 disabled-mode production smoke: NOT RUN.
+- M7.2 controlled reversible restrictive live config apply + hot publication + rollback: NOT RUN.
+- Fresh fleet/Hub health at exact checkpoint: UNKNOWN; use the last verified state above until a new guard is executed.
 - Exact reason GitHub marks Draft PR #1 `mergeable=false`: UNKNOWN.
-- Fresh Codex M7 review verdict: UNKNOWN / quota exhausted.
+- Fresh Codex M7 review verdict: UNKNOWN / reviewer unavailable.
+- Standalone Node/JS parser check: NOT RUN because Node is absent; route/template/behavior tests are GREEN.
 
-## EXACT NEXT STEP FOR NEW CHAT
+## EXACT NEXT STEP
 
-1. Read this HANDOFF first. Inspect `git status`, current diff and the 8 `.bak.*` files. DO NOT reset/clean/checkout.
-2. Continue the existing RED, do not rewrite M7.2 from scratch.
-3. Implement support in the Agent root apply path for `PolicyApplyAuthorizationV2` so a V2 signed envelope can atomically apply the full `desired_config_document` and preserve playbooks/security metadata, while preserving V1 compatibility for existing rollback/legacy flows. Keep fail-closed signature/digest/CAS/replay semantics.
-4. Re-run the exact four focused root tests used at handoff on Python 3.12, then Python 3.13. Expected next GREEN is 4/4 on both.
-5. Continue M7.2 TDD through Hub review/signing generation of V2, full-config structured+Advanced YAML editor, same strict model validation, stale revision conflict, semantic diff/risk, backup/apply/hot reload/audit/rollback and unknown/conflict recovery.
-6. Before any M7.2 commit: canonical root full suites on Python 3.12 + 3.13, pip check, compileall, `git diff --check`; update HANDOFF with exact evidence.
-7. Commit/push only after GREEN. Then repair Asana M7.1 DONE/M7.2 CURRENT state when connector works, refresh PR #1 narrative, and re-request Codex review when quota allows.
-8. No production deploy/Policy Manager enable until complete source gates and controlled live reversible drill are explicitly GREEN.
+1. Re-read `git status`/diff; preserve all `.bak.*` and `.sentinel-edit-backups/` files and never reset/clean the worktree.
+2. Add final M7.2 source-gate evidence to Asana.
+3. Commit the verified M7.2 source slice, then push `feature/m5b-policy-manager`. If SSH alias resolution still blocks push, record the exact blocker; do not rewrite remotes or invent credentials.
+4. After push, refresh Draft PR #1 narrative/head and request Codex review if the reviewer/quota is available.
+5. Re-verify production health in read-only mode and execute the M7.2 disabled-mode smoke. Keep Policy Manager mutation OFF.
+6. Only after the disabled smoke is clean, perform the planned controlled reversible restrictive pilot: create review -> apply -> verify hot publication/root attestation -> rollback review -> apply rollback -> verify original digest/state. Take/verify rollback evidence before mutation and stop on any uncertainty.
+7. If the live pilot is fully GREEN, update HANDOFF/Asana with exact evidence, mark M7.2 DONE, and continue to M7.3. If any step is unknown/conflict/unhealthy, leave PM OFF and diagnose before continuing.
 
 
 ---

@@ -243,3 +243,60 @@ def test_replay_ledger_prunes_stale_entries_before_hard_limit(tmp_path) -> None:
     next_env, _ = auth(key, updated, next_policy, next_desired)
 
     assert call(next_env, root, config, now=NOW)[0] == "helper_success"
+
+
+def test_signed_apply_v2_preserves_full_operator_config_metadata(tmp_path):
+    from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV2
+
+    root, config, authority, current, _, _ = setup(tmp_path)
+    desired = AgentConfigV1.model_validate(
+        {
+            **current.model_dump(mode="json"),
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+            "security": {
+                "trusted_fetch_hosts": ["github.com"],
+                "file_url_timeout_seconds": 15,
+            },
+        }
+    )
+    authorization = PolicyApplyAuthorizationV2(
+        request_id=str(uuid4()),
+        review_id=str(uuid4()),
+        host_id=HOST_ID,
+        authority_key_id=key_id_for_public_key(authority.public_key()),
+        expected_config_digest=sha256_digest(current),
+        desired_config_digest=sha256_digest(desired),
+        desired_config_document=desired,
+        base_attestation_digest="a" * 64,
+        issued_at=NOW - 1,
+        expires_at=NOW + 30,
+        operator_subject="owner",
+        risk_class="no_expansion",
+    )
+    envelope = sign_model(
+        authority,
+        authorization,
+        key_id=key_id_for_public_key(authority.public_key()),
+    )
+
+    status, digest = call(envelope, root, config)
+
+    assert status == "helper_success"
+    assert digest == sha256_digest(desired)
+    written = AgentConfigV1.model_validate(yaml.safe_load(config.read_text(encoding="utf-8")))
+    assert written == desired
+    assert written.playbooks["health"].steps == ("Run hostname.",)
+    assert written.security.trusted_fetch_hosts == ("github.com",)
+
+    from sentinel_bs_agent.config import ConfigManager
+
+    loaded = ConfigManager(config).load()
+    assert loaded.policy_manager_compatible is True
+    assert loaded.managed_config == desired
+    assert loaded.config_digest == sha256_digest(desired)

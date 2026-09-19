@@ -28,6 +28,7 @@ from sentinel_bs_shared.policy_crypto import (
     verify_signed_model,
     SignatureValidationError,
     PolicyApplyAuthorizationV1,
+    PolicyApplyAuthorizationV2,
 )
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
@@ -752,10 +753,15 @@ def apply_signed_policy(
         trust = load_root_trust(trust_dir, expected_uid=expected_uid, expected_gid=expected_gid)
         try:
             authorization = verify_signed_model(
-                trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
+                trust.authority_public_key, envelope, PolicyApplyAuthorizationV2
             )
-        except SignatureValidationError as exc:
-            raise PolicyTrustError("policy authorization invalid") from exc
+        except SignatureValidationError:
+            try:
+                authorization = verify_signed_model(
+                    trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
+                )
+            except SignatureValidationError as exc:
+                raise PolicyTrustError("policy authorization invalid") from exc
         if authorization.authority_key_id != trust.authority_key_id:
             raise PolicyTrustError("policy authorization key mismatch")
         if authorization.host_id != trust.host_id:
@@ -782,10 +788,13 @@ def apply_signed_policy(
             if current_digest != authorization.expected_config_digest:
                 return "conflict", current_digest
 
-            desired = AgentConfigV1.model_validate({
-                **authorization.desired_policy_document.model_dump(mode="json"),
-                "agent": current.agent.model_dump(mode="json"),
-            })
+            if isinstance(authorization, PolicyApplyAuthorizationV2):
+                desired = authorization.desired_config_document
+            else:
+                desired = AgentConfigV1.model_validate({
+                    **authorization.desired_policy_document.model_dump(mode="json"),
+                    "agent": current.agent.model_dump(mode="json"),
+                })
             desired_digest = sha256_digest(desired)
             if desired_digest != authorization.desired_config_digest:
                 raise PolicyTrustError("desired config digest mismatch")

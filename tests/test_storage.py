@@ -522,3 +522,31 @@ def test_divergent_reconciliation_blocks_second_apply_until_owner_resolution(tmp
             status="applying",
             created_at=now,
         )
+
+
+def test_policy_review_persists_optional_full_config_document(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from sentinel_bs_hub.storage import SQLiteStorage
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    desired_config_json = '{"agent":{"label":"os2"},"allowed_commands":[],"features":{}}'
+
+    storage.create_policy_review(
+        host_id="00000000-0000-0000-0000-0000000007b0",
+        review_id="00000000-0000-0000-0000-0000000007b1",
+        base_attestation_digest="a" * 64,
+        base_config_digest="b" * 64,
+        desired_policy_json="{}",
+        desired_policy_digest="c" * 64,
+        desired_config_json=desired_config_json,
+        desired_config_digest="d" * 64,
+        diff_json="[]",
+        risk="no_expansion",
+        actor_subject="cf-access:owner",
+        created_at=datetime.now(UTC),
+    )
+
+    record = storage.get_policy_review("00000000-0000-0000-0000-0000000007b1")
+    assert record is not None
+    assert record.desired_config_json == desired_config_json
