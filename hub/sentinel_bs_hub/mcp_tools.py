@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any
 
 from .broker import JobDispatchError
@@ -52,12 +53,14 @@ class MCPToolService:
         argv: list[str],
         *,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
+        self._validate_operation_key(operation_key)
         if not argv or not all(isinstance(value, str) and value for value in argv):
             raise MCPToolError("argv must be a non-empty list of strings")
         return await self._submit(
-            host_id, "exec", {"argv": argv}, timeout_seconds=timeout_seconds
+            host_id, "exec", {"argv": argv}, timeout_seconds=timeout_seconds, idempotency_key=operation_key
         )
 
     async def host_script_run(
@@ -67,13 +70,16 @@ class MCPToolService:
         content: str,
         *,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
+        self._validate_operation_key(operation_key)
         return await self._submit(
             host_id,
             "script_run",
             {"interpreter": interpreter, "content": content},
             timeout_seconds=timeout_seconds,
+            idempotency_key=operation_key,
         )
 
     async def host_read(
@@ -99,14 +105,16 @@ class MCPToolService:
         *,
         old: str | None = None,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
+        self._validate_operation_key(operation_key)
         if operation not in {"write", "append", "replace"}:
             raise MCPToolError("edit operation must be write, append, or replace")
         args: dict[str, Any] = {"path": path, "mode": operation, "content": content}
         if old is not None:
             args["old"] = old
-        return await self._submit(host_id, "edit", args, timeout_seconds=timeout_seconds)
+        return await self._submit(host_id, "edit", args, timeout_seconds=timeout_seconds, idempotency_key=operation_key)
 
     async def host_service(
         self,
@@ -115,13 +123,16 @@ class MCPToolService:
         action: str,
         *,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
+        self._validate_operation_key(operation_key)
         return await self._submit(
             host_id,
             "service",
             {"service": service, "action": action},
             timeout_seconds=timeout_seconds,
+            idempotency_key=operation_key,
         )
 
     async def host_git(
@@ -136,8 +147,10 @@ class MCPToolService:
         limit: int = 20,
         ref: str = "HEAD",
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
+        self._validate_operation_key(operation_key)
         args: dict[str, Any] = {"repo_path": path, "action": operation}
         if operation == "diff" and staged:
             args["staged"] = True
@@ -149,7 +162,7 @@ class MCPToolService:
             args["paths"] = paths
         elif operation == "commit" and message is not None:
             args["message"] = message
-        return await self._submit(host_id, "git", args, timeout_seconds=timeout_seconds)
+        return await self._submit(host_id, "git", args, timeout_seconds=timeout_seconds, idempotency_key=operation_key)
 
     def job_get(self, job_id: str) -> dict[str, object]:
         self._require_scope("sentinel:read")
@@ -186,6 +199,13 @@ class MCPToolService:
             for event in events
         ]
 
+    @staticmethod
+    def _validate_operation_key(value: str | None) -> None:
+        if value is None:
+            return
+        if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) is None:
+            raise MCPToolError("invalid_operation_key")
+
     async def _submit(
         self,
         host_id: str,
@@ -193,6 +213,7 @@ class MCPToolService:
         args: dict[str, Any],
         *,
         timeout_seconds: float,
+        idempotency_key: str | None = None,
     ) -> dict[str, object]:
         if self.storage.get_host(host_id) is None:
             raise MCPToolError("unknown_host")
@@ -205,6 +226,7 @@ class MCPToolService:
                 args,
                 actor=self._actor(),
                 timeout_seconds=timeout_seconds,
+                idempotency_key=idempotency_key,
             )
         except JobDispatchError as exc:
             raise MCPToolError(exc.code) from exc

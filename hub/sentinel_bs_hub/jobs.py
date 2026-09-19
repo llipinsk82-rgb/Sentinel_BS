@@ -29,6 +29,10 @@ class JobTransitionError(ValueError):
     pass
 
 
+class JobIdempotencyConflict(ValueError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class JobRecord:
     job_id: str
@@ -105,6 +109,18 @@ class JobStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_host_created ON jobs(host_id, created_at DESC)"
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "idempotency_key" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN idempotency_key TEXT")
+            if "request_digest" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN request_digest TEXT")
+            connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS jobs_idempotency_unique
+                ON jobs(actor, host_id, operation, idempotency_key)
+                WHERE idempotency_key IS NOT NULL
+                """
+            )
 
     def create(
         self,
@@ -157,6 +173,79 @@ class JobStore:
                 ),
             )
         return record
+
+    def lookup_idempotent(
+        self,
+        *,
+        host_id: str,
+        operation: str,
+        actor: str,
+        idempotency_key: str,
+        request_digest: str,
+    ) -> JobRecord | None:
+        with self.storage.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM jobs
+                WHERE actor = ? AND host_id = ? AND operation = ? AND idempotency_key = ?
+                """,
+                (actor, host_id, operation, idempotency_key),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["request_digest"] != request_digest:
+            raise JobIdempotencyConflict("idempotency_conflict")
+        return self._row_to_record(row)
+
+    def create_idempotent(
+        self,
+        *,
+        host_id: str,
+        operation: str,
+        args_summary: dict[str, Any],
+        actor: str,
+        timeout_seconds: float,
+        idempotency_key: str,
+        request_digest: str,
+        correlation_id: str | None = None,
+    ) -> tuple[JobRecord, bool]:
+        if not idempotency_key or not request_digest:
+            raise ValueError("idempotency_key and request_digest are required")
+        now = datetime.now(UTC)
+        record = JobRecord(
+            job_id=str(uuid4()), host_id=host_id, operation=operation,
+            args_summary=args_summary, status=JobStatus.QUEUED,
+            created_at=now, updated_at=now, timeout_seconds=float(timeout_seconds),
+            actor=actor, correlation_id=correlation_id or str(uuid4()),
+        )
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT * FROM jobs WHERE actor = ? AND host_id = ? AND operation = ? AND idempotency_key = ?""",
+                (actor, host_id, operation, idempotency_key),
+            ).fetchone()
+            if row is not None:
+                if row["request_digest"] != request_digest:
+                    raise JobIdempotencyConflict("idempotency_conflict")
+                return self._row_to_record(row), False
+            connection.execute(
+                """
+                INSERT INTO jobs (
+                    job_id, host_id, operation, args_summary_json, status,
+                    created_at, updated_at, timeout_seconds, actor, correlation_id,
+                    exit_code, stdout, stderr, truncated, duration_ms, error_code,
+                    idempotency_key, request_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', 0, NULL, NULL, ?, ?)
+                """,
+                (
+                    record.job_id, record.host_id, record.operation,
+                    json.dumps(record.args_summary, sort_keys=True, separators=(",", ":")),
+                    record.status.value, record.created_at.isoformat(), record.updated_at.isoformat(),
+                    record.timeout_seconds, record.actor, record.correlation_id,
+                    idempotency_key, request_digest,
+                ),
+            )
+        return record, True
 
     def get(self, job_id: str) -> JobRecord | None:
         with self.storage.connect() as connection:

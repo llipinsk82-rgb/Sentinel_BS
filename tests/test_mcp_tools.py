@@ -83,8 +83,8 @@ class FakeJobs:
             correlation_id="corr-1",
         )
 
-    async def submit(self, host_id, operation, args, *, actor, timeout_seconds, correlation_id=None):
-        self.calls.append((host_id, operation, args, actor, timeout_seconds, correlation_id))
+    async def submit(self, host_id, operation, args, *, actor, timeout_seconds, correlation_id=None, idempotency_key=None):
+        self.calls.append((host_id, operation, args, actor, timeout_seconds, correlation_id, idempotency_key))
         return self.record
 
     def get(self, job_id):
@@ -266,3 +266,16 @@ async def test_long_oauth_identity_is_bounded_without_losing_stability() -> None
     assert len(first) <= 160
     assert "x" * 100 not in first
     assert "y" * 100 not in first
+
+
+@pytest.mark.asyncio
+async def test_mutation_operation_key_is_validated_and_forwarded() -> None:
+    service, jobs = _service()
+    await service.host_exec(
+        "host-1", ["echo", "ok"], operation_key="chat-turn_123:exec"
+    )
+    assert jobs.calls[-1][6] == "chat-turn_123:exec"
+
+    for bad in ("", "contains space", "x" * 129, "slash/not/allowed"):
+        with pytest.raises(MCPToolError, match="^invalid_operation_key$"):
+            await service.host_exec("host-1", ["echo", "ok"], operation_key=bad)

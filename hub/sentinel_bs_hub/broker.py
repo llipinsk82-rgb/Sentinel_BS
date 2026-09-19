@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import hashlib
+import json
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -15,7 +17,7 @@ from sentinel_bs_shared.protocol import (
 from sentinel_bs_shared.redaction import redact_text
 
 from .audit import AuditEvent, AuditLog, safe_args_summary
-from .jobs import FINAL_JOB_STATUSES, JobRecord, JobStatus, JobStore
+from .jobs import FINAL_JOB_STATUSES, JobIdempotencyConflict, JobRecord, JobStatus, JobStore
 from .models import HostStatus
 from .sessions import SessionUnavailable
 from .storage import SQLiteStorage
@@ -127,7 +129,22 @@ class JobBroker:
         actor: str,
         timeout_seconds: float,
         correlation_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> JobRecord:
+        request_digest = hashlib.sha256(
+            json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if idempotency_key is not None:
+            try:
+                existing = self.store.lookup_idempotent(
+                    host_id=host_id, operation=operation, actor=actor,
+                    idempotency_key=idempotency_key, request_digest=request_digest,
+                )
+            except JobIdempotencyConflict as exc:
+                raise JobDispatchError("idempotency_conflict") from exc
+            if existing is not None:
+                return existing
+
         host = self.storage.get_host(host_id)
         if host is None:
             raise JobDispatchError("unknown_host")
@@ -140,14 +157,24 @@ class JobBroker:
         if timeout_seconds <= 0:
             raise JobDispatchError("invalid_timeout")
 
-        job = self.store.create(
-            host_id=host_id,
-            operation=operation,
-            args_summary=safe_args_summary(operation, args),
-            actor=actor,
-            timeout_seconds=timeout_seconds,
-            correlation_id=correlation_id,
-        )
+        if idempotency_key is None:
+            job = self.store.create(
+                host_id=host_id, operation=operation,
+                args_summary=safe_args_summary(operation, args), actor=actor,
+                timeout_seconds=timeout_seconds, correlation_id=correlation_id,
+            )
+        else:
+            try:
+                job, created = self.store.create_idempotent(
+                    host_id=host_id, operation=operation,
+                    args_summary=safe_args_summary(operation, args), actor=actor,
+                    timeout_seconds=timeout_seconds, correlation_id=correlation_id,
+                    idempotency_key=idempotency_key, request_digest=request_digest,
+                )
+            except JobIdempotencyConflict as exc:
+                raise JobDispatchError("idempotency_conflict") from exc
+            if not created:
+                return job
         dispatch = Envelope.new(
             MessageType.JOB_DISPATCH,
             host_id=host_id,

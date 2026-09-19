@@ -49,10 +49,11 @@ def build_mcp_server(
         host_id: str,
         argv: list[str],
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted argv command job to a host."""
         return await service.host_exec(
-            host_id, argv, timeout_seconds=timeout_seconds
+            host_id, argv, timeout_seconds=timeout_seconds, operation_key=operation_key
         )
 
     @mcp.tool()
@@ -61,6 +62,7 @@ def build_mcp_server(
         interpreter: str,
         content: str,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted script job to a host."""
         return await service.host_script_run(
@@ -68,6 +70,7 @@ def build_mcp_server(
             interpreter,
             content,
             timeout_seconds=timeout_seconds,
+            operation_key=operation_key,
         )
 
     @mcp.tool()
@@ -93,6 +96,7 @@ def build_mcp_server(
         content: str,
         old: str | None = None,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit a policy-scoped atomic file edit job to a host."""
         return await service.host_edit(
@@ -102,6 +106,7 @@ def build_mcp_server(
             content,
             old=old,
             timeout_seconds=timeout_seconds,
+            operation_key=operation_key,
         )
 
     @mcp.tool()
@@ -110,6 +115,7 @@ def build_mcp_server(
         service: str,
         action: str,
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted service action job to a host."""
         return await service.host_service(
@@ -117,6 +123,7 @@ def build_mcp_server(
             service,
             action,
             timeout_seconds=timeout_seconds,
+            operation_key=operation_key,
         )
 
     @mcp.tool()
@@ -130,6 +137,7 @@ def build_mcp_server(
         limit: int = 20,
         ref: str = "HEAD",
         timeout_seconds: float = 30,
+        operation_key: str | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit a policy-scoped Git job using the safe M2 action subset."""
         return await service.host_git(
@@ -142,6 +150,7 @@ def build_mcp_server(
             limit=limit,
             ref=ref,
             timeout_seconds=timeout_seconds,
+            operation_key=operation_key,
         )
 
     @mcp.tool()

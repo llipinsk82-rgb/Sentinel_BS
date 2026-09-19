@@ -402,3 +402,91 @@ def test_recovery_rolls_back_job_state_when_audit_insert_fails(tmp_path) -> None
     assert unchanged.status is JobStatus.QUEUED
     assert unchanged.error_code is None
     assert fresh.audit.recent(host_id=identity.host_id) == []
+
+
+@pytest.mark.asyncio
+async def test_mutation_idempotency_key_returns_existing_job_without_redispatch(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    first = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "ok"]},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="chat-turn-123",
+    )
+    second = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "ok"]},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="chat-turn-123",
+    )
+
+    assert second.job_id == first.job_id
+    assert len(sessions.sent) == 1
+    assert len(broker.list_recent(host_id=identity.host_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_mutation_idempotency_key_rejects_payload_mismatch(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "one"]},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="chat-turn-123",
+    )
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "two"]},
+            actor="mcp:oauth:user:chatgpt",
+            timeout_seconds=10,
+            idempotency_key="chat-turn-123",
+        )
+
+    assert exc_info.value.code == "idempotency_conflict"
+    assert exc_info.value.retryable is False
+    assert len(sessions.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_idempotency_ledger_survives_new_broker_instance(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    first = await broker.submit(
+        identity.host_id,
+        "service",
+        {"service": "app", "action": "restart"},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="restart-456",
+    )
+    sent_before = len(sessions.sent)
+
+    fresh = JobBroker(storage, sessions, registry=HostRegistry(storage))
+    resumed = await fresh.submit(
+        identity.host_id,
+        "service",
+        {"service": "app", "action": "restart"},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="restart-456",
+    )
+
+    assert resumed.job_id == first.job_id
+    assert fresh.get(first.job_id) is not None
+    assert len(sessions.sent) == sent_before

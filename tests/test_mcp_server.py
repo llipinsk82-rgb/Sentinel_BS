@@ -23,19 +23,19 @@ class DummyService:
     def host_capabilities(self, host_id):
         return {"host_id": host_id}
 
-    async def host_exec(self, host_id, argv, timeout_seconds=30):
-        return {"job_id": "job-exec"}
+    async def host_exec(self, host_id, argv, timeout_seconds=30, operation_key=None):
+        return {"job_id": "job-exec"} if operation_key is None else {"job_id": "job-exec", "operation_key": operation_key}
 
-    async def host_script_run(self, host_id, interpreter, content, timeout_seconds=30):
+    async def host_script_run(self, host_id, interpreter, content, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-script"}
 
     async def host_read(self, host_id, path, max_bytes=None, timeout_seconds=30):
         return {"job_id": "job-read"}
 
-    async def host_edit(self, host_id, path, operation, content, old=None, timeout_seconds=30):
+    async def host_edit(self, host_id, path, operation, content, old=None, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-edit"}
 
-    async def host_service(self, host_id, service, action, timeout_seconds=30):
+    async def host_service(self, host_id, service, action, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-service"}
 
     async def host_git(
@@ -48,7 +48,7 @@ class DummyService:
         staged=False,
         limit=20,
         ref="HEAD",
-        timeout_seconds=30,
+        timeout_seconds=30, operation_key=None,
     ):
         return {"job_id": "job-git"}
 
@@ -92,3 +92,18 @@ async def test_tool_descriptions_document_scope_boundary() -> None:
     assert "sentinel:read" in (tools["host_read"].description or "")
     assert "sentinel:write" in (tools["host_exec"].description or "")
     assert "sentinel:write" in (tools["host_git"].description or "")
+
+
+@pytest.mark.asyncio
+async def test_mutation_tool_accepts_optional_operation_key() -> None:
+    server = build_mcp_server(DummyService())
+    result = await server.call_tool(
+        "host_exec",
+        {
+            "host_id": "host-1",
+            "argv": ["echo", "ok"],
+            "operation_key": "chat-turn-123",
+        },
+    )
+    _content, structured = result
+    assert structured == {"job_id": "job-exec", "operation_key": "chat-turn-123"}
