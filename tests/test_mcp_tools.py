@@ -5,6 +5,7 @@ import pytest
 from sentinel_bs_hub.audit import AuditEvent
 from sentinel_bs_hub.jobs import JobRecord, JobStatus
 from sentinel_bs_hub.mcp_tools import MCPToolService, MCPToolError
+from sentinel_bs_hub.mcp_oauth import OAuthPrincipal, reset_oauth_principal, set_oauth_principal
 from sentinel_bs_hub.models import HostRecord, HostStatus
 
 
@@ -183,3 +184,85 @@ async def test_submit_unknown_host_uses_stable_error_code() -> None:
 
     with pytest.raises(MCPToolError, match="^unknown_host$"):
         await service.host_exec("missing", ["echo", "ok"])
+
+
+class OAuthContext:
+    def __init__(self, *, subject: str, scopes: set[str], client_id: str | None = "chatgpt") -> None:
+        self.principal = OAuthPrincipal(
+            subject=subject,
+            client_id=client_id,
+            issuer="https://auth.example.test/",
+            scopes=frozenset(scopes),
+        )
+        self.token = None
+
+    def __enter__(self):
+        self.token = set_oauth_principal(self.principal)
+        return self.principal
+
+    def __exit__(self, exc_type, exc, tb):
+        assert self.token is not None
+        reset_oauth_principal(self.token)
+
+
+def test_read_scope_allows_read_surfaces_and_denies_no_read_scope() -> None:
+    service, _ = _service()
+    with OAuthContext(subject="user-123", scopes={"sentinel:read"}):
+        assert service.hosts_list()[0]["host_id"] == "host-1"
+        assert service.host_capabilities("host-1")["host_id"] == "host-1"
+        assert service.job_get("job-1")["found"] is True
+        assert service.audit_recent(limit=1)[0]["job_id"] == "job-1"
+
+    with OAuthContext(subject="user-123", scopes={"sentinel:write"}):
+        with pytest.raises(MCPToolError, match="^insufficient_scope$"):
+            service.hosts_list()
+        with pytest.raises(MCPToolError, match="^insufficient_scope$"):
+            service.audit_recent(limit=1)
+
+
+@pytest.mark.asyncio
+async def test_read_scope_allows_host_read_but_denies_mutation_tools() -> None:
+    service, _ = _service()
+    with OAuthContext(subject="user-123", scopes={"sentinel:read"}):
+        assert (await service.host_read("host-1", "/tmp/a"))["job_id"] == "job-1"
+        for call in (
+            lambda: service.host_exec("host-1", ["echo", "ok"]),
+            lambda: service.host_script_run("host-1", "bash", "true"),
+            lambda: service.host_edit("host-1", "/tmp/a", "write", "x"),
+            lambda: service.host_service("host-1", "app", "restart"),
+            lambda: service.host_git("host-1", "status", "/opt/repo"),
+        ):
+            with pytest.raises(MCPToolError, match="^insufficient_scope$"):
+                await call()
+
+
+@pytest.mark.asyncio
+async def test_write_scope_allows_mutation_and_uses_bounded_verified_actor() -> None:
+    service, jobs = _service()
+    secret_token_material = "secret-bearer-must-never-leak"
+    subject = "owner@example.test"
+    with OAuthContext(subject=subject, scopes={"sentinel:write"}, client_id="chatgpt-client"):
+        await service.host_exec("host-1", ["echo", secret_token_material])
+
+    actor = jobs.calls[-1][3]
+    assert actor.startswith("mcp:oauth:")
+    assert subject in actor
+    assert "chatgpt-client" in actor
+    assert secret_token_material not in actor
+    assert len(actor) <= 160
+
+
+@pytest.mark.asyncio
+async def test_long_oauth_identity_is_bounded_without_losing_stability() -> None:
+    service, jobs = _service()
+    long_subject = "user-" + ("x" * 500)
+    with OAuthContext(subject=long_subject, scopes={"sentinel:write"}, client_id="client-" + ("y" * 500)):
+        await service.host_exec("host-1", ["true"])
+        await service.host_exec("host-1", ["true"])
+
+    first = jobs.calls[-2][3]
+    second = jobs.calls[-1][3]
+    assert first == second
+    assert len(first) <= 160
+    assert "x" * 100 not in first
+    assert "y" * 100 not in first

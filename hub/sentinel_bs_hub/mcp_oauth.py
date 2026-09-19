@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -45,6 +47,28 @@ def set_oauth_principal(principal: OAuthPrincipal):
 
 def reset_oauth_principal(token) -> None:
     _oauth_principal.reset(token)
+
+
+def _actor_component(value: str, *, max_length: int = 64) -> str:
+    safe = re.sub(r"[^A-Za-z0-9@._:+-]", "_", value)
+    if len(safe) <= max_length:
+        return safe
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    keep = max_length - len(digest) - 1
+    return f"{safe[:keep]}#{digest}"
+
+
+def actor_from_principal(principal: OAuthPrincipal, *, max_length: int = 160) -> str:
+    if max_length < 48:
+        raise ValueError("max_length too small")
+    subject = _actor_component(principal.subject)
+    client = _actor_component(principal.client_id or "-")
+    actor = f"mcp:oauth:{subject}:{client}"
+    if len(actor) <= max_length:
+        return actor
+    digest = hashlib.sha256(actor.encode("utf-8")).hexdigest()[:16]
+    keep = max_length - len(digest) - 1
+    return f"{actor[:keep]}#{digest}"
 
 
 def principal_from_claims(claims: dict[str, object], *, expected_issuer: str) -> OAuthPrincipal:

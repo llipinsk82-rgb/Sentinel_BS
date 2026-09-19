@@ -81,3 +81,14 @@ async def test_registered_tools_delegate_to_service() -> None:
     content, structured = result
     assert content
     assert structured == {"job_id": "job-exec"}
+
+
+@pytest.mark.asyncio
+async def test_tool_descriptions_document_scope_boundary() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+
+    assert "sentinel:read" in (tools["hosts_list"].description or "")
+    assert "sentinel:read" in (tools["host_read"].description or "")
+    assert "sentinel:write" in (tools["host_exec"].description or "")
+    assert "sentinel:write" in (tools["host_git"].description or "")

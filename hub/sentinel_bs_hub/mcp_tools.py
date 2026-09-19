@@ -5,6 +5,7 @@ from typing import Any
 
 from .broker import JobDispatchError
 from .jobs import JobRecord
+from .mcp_oauth import actor_from_principal, get_oauth_principal
 
 
 class MCPToolError(ValueError):
@@ -18,10 +19,22 @@ class MCPToolService:
         self.jobs = jobs
         self.actor = actor
 
+    @staticmethod
+    def _require_scope(required: str) -> None:
+        principal = get_oauth_principal()
+        if principal is not None and required not in principal.scopes:
+            raise MCPToolError("insufficient_scope")
+
+    def _actor(self) -> str:
+        principal = get_oauth_principal()
+        return self.actor if principal is None else actor_from_principal(principal)
+
     def hosts_list(self) -> list[dict[str, object]]:
+        self._require_scope("sentinel:read")
         return [self._json_safe_dict(item) for item in self.registry.public_hosts()]
 
     def host_capabilities(self, host_id: str) -> dict[str, object]:
+        self._require_scope("sentinel:read")
         host = self.storage.get_host(host_id)
         if host is None:
             raise MCPToolError("unknown host")
@@ -40,6 +53,7 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
         if not argv or not all(isinstance(value, str) and value for value in argv):
             raise MCPToolError("argv must be a non-empty list of strings")
         return await self._submit(
@@ -54,6 +68,7 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
         return await self._submit(
             host_id,
             "script_run",
@@ -69,6 +84,7 @@ class MCPToolService:
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:read")
         args: dict[str, Any] = {"path": path}
         if max_bytes is not None:
             args["max_bytes"] = max_bytes
@@ -84,6 +100,7 @@ class MCPToolService:
         old: str | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
         if operation not in {"write", "append", "replace"}:
             raise MCPToolError("edit operation must be write, append, or replace")
         args: dict[str, Any] = {"path": path, "mode": operation, "content": content}
@@ -99,6 +116,7 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
         return await self._submit(
             host_id,
             "service",
@@ -119,6 +137,7 @@ class MCPToolService:
         ref: str = "HEAD",
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
         args: dict[str, Any] = {"repo_path": path, "action": operation}
         if operation == "diff" and staged:
             args["staged"] = True
@@ -133,6 +152,7 @@ class MCPToolService:
         return await self._submit(host_id, "git", args, timeout_seconds=timeout_seconds)
 
     def job_get(self, job_id: str) -> dict[str, object]:
+        self._require_scope("sentinel:read")
         job = self.jobs.get(job_id)
         if job is None:
             return {"found": False, "job_id": job_id}
@@ -147,6 +167,7 @@ class MCPToolService:
         operation: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, object]]:
+        self._require_scope("sentinel:read")
         events = self.jobs.audit.recent(
             host_id=host_id, operation=operation, limit=limit
         )
@@ -182,7 +203,7 @@ class MCPToolService:
                 host_id,
                 operation,
                 args,
-                actor=self.actor,
+                actor=self._actor(),
                 timeout_seconds=timeout_seconds,
             )
         except JobDispatchError as exc:

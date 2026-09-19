@@ -36,12 +36,12 @@ def build_mcp_server(
 
     @mcp.tool()
     def hosts_list() -> list[dict[str, object]]:
-        """List enrolled hosts and their current public runtime metadata."""
+        """Requires sentinel:read. List enrolled hosts and current public runtime metadata."""
         return service.hosts_list()
 
     @mcp.tool()
     def host_capabilities(host_id: str) -> dict[str, object]:
-        """Return public metadata and advertised capabilities for one host."""
+        """Requires sentinel:read. Return public metadata and advertised capabilities for one host."""
         return service.host_capabilities(host_id)
 
     @mcp.tool()
@@ -50,7 +50,7 @@ def build_mcp_server(
         argv: list[str],
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit an allowlisted argv command job to a host."""
+        """Requires sentinel:write. Submit an allowlisted argv command job to a host."""
         return await service.host_exec(
             host_id, argv, timeout_seconds=timeout_seconds
         )
@@ -62,7 +62,7 @@ def build_mcp_server(
         content: str,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit an allowlisted script job to a host."""
+        """Requires sentinel:write. Submit an allowlisted script job to a host."""
         return await service.host_script_run(
             host_id,
             interpreter,
@@ -77,7 +77,7 @@ def build_mcp_server(
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit a policy-scoped file read job to a host."""
+        """Requires sentinel:read. Submit a policy-scoped file read job to a host."""
         return await service.host_read(
             host_id,
             path,
@@ -94,7 +94,7 @@ def build_mcp_server(
         old: str | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit a policy-scoped atomic file edit job to a host."""
+        """Requires sentinel:write. Submit a policy-scoped atomic file edit job to a host."""
         return await service.host_edit(
             host_id,
             path,
@@ -111,7 +111,7 @@ def build_mcp_server(
         action: str,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit an allowlisted service action job to a host."""
+        """Requires sentinel:write. Submit an allowlisted service action job to a host."""
         return await service.host_service(
             host_id,
             service,
@@ -131,7 +131,7 @@ def build_mcp_server(
         ref: str = "HEAD",
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Submit a policy-scoped Git job using the safe M2 action subset."""
+        """Requires sentinel:write. Submit a policy-scoped Git job using the safe M2 action subset."""
         return await service.host_git(
             host_id,
             operation,
@@ -146,7 +146,7 @@ def build_mcp_server(
 
     @mcp.tool()
     def job_get(job_id: str) -> dict[str, object]:
-        """Return current state and bounded output for a submitted job."""
+        """Requires sentinel:read. Return current state and bounded output for a submitted job."""
         return service.job_get(job_id)
 
     @mcp.tool()
@@ -155,7 +155,7 @@ def build_mcp_server(
         operation: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, object]]:
-        """Return recent redacted audit events with optional filters."""
+        """Requires sentinel:read. Return recent redacted audit events with optional filters."""
         return service.audit_recent(
             host_id=host_id,
             operation=operation,
