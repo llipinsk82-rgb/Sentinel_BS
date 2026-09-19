@@ -24,6 +24,9 @@ def _release(tmp_path: Path, release_id: str) -> Path:
     runtime.chmod(0o755)
     (source / "wheelhouse/sentinel_bs.whl").write_bytes(b"fixture-wheel")
     shutil.copy2(ROOT / "tools/install.py", source / "install.py")
+    shutil.copy2(ROOT / "tools/sentinel_bs_release.py", source / "sentinel_bs_release.py")
+    shutil.copy2(ROOT / "tools/sentinel_bs_breakglass.py", source / "sentinel_bs_breakglass.py")
+    (source / "sentinel_bs_breakglass.py").chmod(0o750)
     for unit in (ROOT / "deploy/systemd").iterdir():
         if unit.is_file():
             shutil.copy2(unit, source / "systemd" / unit.name)

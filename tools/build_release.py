@@ -177,6 +177,11 @@ def build_release(
             raise RuntimeError("installer/systemd assets are not ready")
         shutil.copy2(install_source, stage / "install.py")
         shutil.copy2(source_root / "tools/sentinel_bs_release.py", stage / "sentinel_bs_release.py")
+        breakglass_source = source_root / "tools/sentinel_bs_breakglass.py"
+        if not breakglass_source.is_file():
+            raise RuntimeError("break-glass asset is not ready")
+        shutil.copy2(breakglass_source, stage / "sentinel_bs_breakglass.py")
+        os.chmod(stage / "sentinel_bs_breakglass.py", 0o750)
         shutil.copytree(systemd_source, stage / "systemd", symlinks=True)
         write_manifest(stage, release_id=release_id)
         shutil.move(stage, final_root)

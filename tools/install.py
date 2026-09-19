@@ -464,6 +464,30 @@ def _atomic_current(link: Path, release_dir: Path) -> None:
     os.replace(temp, link)
 
 
+def _install_breakglass_tools(source_release: Path, root: Path) -> None:
+    lib_dir = _under(root, "/usr/local/lib/sentinel-bs-breakglass")
+    sbin_dir = _under(root, "/usr/local/sbin")
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    sbin_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(lib_dir, 0o755)
+    os.chmod(sbin_dir, 0o755)
+    for name, mode in (
+        ("install.py", 0o644),
+        ("sentinel_bs_release.py", 0o644),
+        ("sentinel_bs_breakglass.py", 0o750),
+    ):
+        source = source_release / name
+        if not source.is_file():
+            raise InstallError(f"missing break-glass asset: {name}")
+        _copy_atomic(source, lib_dir / name, mode)
+    command = sbin_dir / "sentinel-bs-breakglass"
+    temp = sbin_dir / f".sentinel-bs-breakglass.new-{os.getpid()}"
+    if temp.exists() or temp.is_symlink():
+        temp.unlink()
+    temp.symlink_to("../lib/sentinel-bs-breakglass/sentinel_bs_breakglass.py")
+    os.replace(temp, command)
+
+
 def _install_units(source_release: Path, root: Path, role: str) -> None:
     units = (
         ["sentinel-bs-hub.service"]
@@ -747,6 +771,7 @@ def install_release(
         raise
 
     try:
+        _install_breakglass_tools(release_dir, root)
         _install_units(release_dir, root, role)
         _prepare_persistent_layout(
             root,

@@ -149,6 +149,7 @@ def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_pat
     (source / "deploy/systemd").mkdir(parents=True)
     (source / "tools/install.py").write_text("# installer\n", encoding="utf-8")
     (source / "tools/sentinel_bs_release.py").write_text("# verifier\n", encoding="utf-8")
+    (source / "tools/sentinel_bs_breakglass.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
     (source / "deploy/systemd/sentinel-bs-hub.service").write_text("[Service]\n", encoding="utf-8")
 
     release_id = "8" * 40
@@ -173,6 +174,10 @@ def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_pat
 
     from tools.sentinel_bs_release import verify_manifest
 
-    manifest = verify_manifest(output / f"sentinel-bs-{release_id[:12]}-linux-x86_64")
+    built_root = output / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    manifest = verify_manifest(built_root)
     assert all(not name.endswith(".pyc") for name in manifest["files"])
     assert all("__pycache__" not in name for name in manifest["files"])
+    assert (built_root / "sentinel_bs_breakglass.py").is_file()
+    assert (built_root / "sentinel_bs_breakglass.py").stat().st_mode & 0o777 == 0o750
+    assert "sentinel_bs_breakglass.py" in manifest["files"]
