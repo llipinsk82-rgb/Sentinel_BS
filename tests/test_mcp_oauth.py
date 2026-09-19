@@ -1,0 +1,331 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from sentinel_bs_hub.app import create_app
+from sentinel_bs_hub import mcp_oauth
+from sentinel_bs_hub.public_auth import PublicAuthSettings
+from sentinel_bs_hub.storage import SQLiteStorage
+
+
+EXPECTED_TOOLS = {
+    "hosts_list",
+    "host_capabilities",
+    "host_exec",
+    "host_script_run",
+    "host_read",
+    "host_edit",
+    "host_service",
+    "host_git",
+    "job_get",
+    "audit_recent",
+}
+
+
+class AcceptingOAuthVerifier:
+    def __init__(self) -> None:
+        self.tokens: list[str] = []
+
+    async def verify(self, token: str) -> dict[str, object]:
+        self.tokens.append(token)
+        return {
+            "iss": "https://auth.example.test",
+            "sub": "owner-123",
+            "client_id": "chatgpt-fixture",
+            "scope": "sentinel:read sentinel:write",
+        }
+
+
+class RejectingOAuthVerifier:
+    async def verify(self, token: str) -> dict[str, object] | None:
+        return None
+
+
+def _settings() -> PublicAuthSettings:
+    return PublicAuthSettings.from_values(
+        mode="oauth",
+        trusted_internal_cidrs="127.0.0.0/8,::1/128,192.168.1.254/32",
+        trusted_proxy_cidrs="192.168.1.100/32",
+        oauth_issuer_url="https://auth.example.test",
+        oauth_resource_url="https://mcp.blackserv.eu/mcp",
+        oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        oauth_scopes="sentinel:read,sentinel:write",
+    )
+
+
+@pytest.mark.asyncio
+async def test_oauth_protected_resource_metadata_is_public_and_secret_free(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(
+        storage=storage,
+        public_auth_settings=_settings(),
+        oauth_verifier=AcceptingOAuthVerifier(),
+    )
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.9", 50000))
+
+    async with httpx.AsyncClient(transport=transport, base_url="https://mcp.blackserv.eu") as client:
+        response = await client.get("/.well-known/oauth-protected-resource/mcp")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "resource": "https://mcp.blackserv.eu/mcp",
+        "authorization_servers": ["https://auth.example.test"],
+        "scopes_supported": ["sentinel:read", "sentinel:write"],
+        "bearer_methods_supported": ["header"],
+    }
+    serialized = response.text.lower()
+    assert "token" not in serialized
+    assert "secret" not in serialized
+    assert "jwks" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_oauth_proxy_without_bearer_gets_rfc9728_challenge(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(
+        storage=storage,
+        public_auth_settings=_settings(),
+        oauth_verifier=AcceptingOAuthVerifier(),
+    )
+    transport = httpx.ASGITransport(app=app, client=("192.168.1.100", 50000))
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="https://mcp.blackserv.eu") as client:
+            response = await client.post(
+                "/mcp",
+                headers={"content-type": "application/json", "accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+
+    assert response.status_code == 401
+    assert response.json() == {"error": "invalid_token"}
+    assert response.headers["www-authenticate"] == (
+        'Bearer resource_metadata="https://mcp.blackserv.eu/.well-known/oauth-protected-resource/mcp"'
+    )
+
+
+@pytest.mark.asyncio
+async def test_oauth_proxy_with_valid_bearer_reaches_exact_ten_tools(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    verifier = AcceptingOAuthVerifier()
+    app = create_app(
+        storage=storage,
+        mcp_allowed_hosts=["mcp.blackserv.eu"],
+        mcp_allowed_origins=[],
+        public_auth_settings=_settings(),
+        oauth_verifier=verifier,
+    )
+    transport = httpx.ASGITransport(app=app, client=("192.168.1.100", 50000))
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="https://mcp.blackserv.eu",
+            headers={"authorization": "Bearer fixture-bearer"},
+        ) as http_client:
+            async with streamable_http_client(
+                "https://mcp.blackserv.eu/mcp", http_client=http_client
+            ) as streams:
+                async with ClientSession(streams[0], streams[1]) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+
+    assert {tool.name for tool in tools.tools} == EXPECTED_TOOLS
+    assert verifier.tokens
+    assert set(verifier.tokens) == {"fixture-bearer"}
+
+
+@pytest.mark.asyncio
+async def test_oauth_rejected_bearer_is_generic_and_does_not_leak_token(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(
+        storage=storage,
+        public_auth_settings=_settings(),
+        oauth_verifier=RejectingOAuthVerifier(),
+    )
+    transport = httpx.ASGITransport(app=app, client=("192.168.1.100", 50000))
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="https://mcp.blackserv.eu") as client:
+            response = await client.post(
+                "/mcp",
+                headers={
+                    "authorization": "Bearer super-sensitive-fixture",
+                    "content-type": "application/json",
+                    "accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+
+    assert response.status_code == 401
+    assert response.json() == {"error": "invalid_token"}
+    assert "super-sensitive-fixture" not in response.text
+    assert "invalid_signature" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_oauth_trusted_internal_peer_still_needs_no_bearer(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    verifier = AcceptingOAuthVerifier()
+    app = create_app(
+        storage=storage,
+        mcp_allowed_hosts=["192.168.1.200:8780"],
+        mcp_allowed_origins=[],
+        public_auth_settings=_settings(),
+        oauth_verifier=verifier,
+    )
+    transport = httpx.ASGITransport(app=app, client=("192.168.1.254", 50000))
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.200:8780") as http_client:
+            async with streamable_http_client(
+                "http://192.168.1.200:8780/mcp", http_client=http_client
+            ) as streams:
+                async with ClientSession(streams[0], streams[1]) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+
+    assert {tool.name for tool in tools.tools} == EXPECTED_TOOLS
+    assert verifier.tokens == []
+
+
+OAUTH_ISSUER = "https://auth.example.test"
+OAUTH_AUDIENCE = "https://mcp.blackserv.eu/mcp"
+OAUTH_NOW = datetime.now(timezone.utc)
+
+
+def _oauth_key(kid: str = "oauth-kid-1"):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
+    jwk.update({"kid": kid, "alg": "RS256", "use": "sig"})
+    return private, jwk
+
+
+def _oauth_token(
+    private,
+    *,
+    kid: str = "oauth-kid-1",
+    issuer: str = OAUTH_ISSUER,
+    audience: str = OAUTH_AUDIENCE,
+    expires: datetime | None = None,
+):
+    return jwt.encode(
+        {
+            "iss": issuer,
+            "sub": "owner-123",
+            "aud": audience,
+            "client_id": "chatgpt-fixture",
+            "scope": "sentinel:read sentinel:write",
+            "iat": OAUTH_NOW - timedelta(seconds=5),
+            "exp": expires or (OAUTH_NOW + timedelta(minutes=5)),
+        },
+        private,
+        algorithm="RS256",
+        headers={"kid": kid},
+    )
+
+
+def _jwt_verifier(jwks: dict[str, object]):
+    async def fetcher():
+        return jwks
+
+    return mcp_oauth.JWTBearerVerifier(
+        issuer_url=OAUTH_ISSUER,
+        audience=OAUTH_AUDIENCE,
+        jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        jwks_fetcher=fetcher,
+    )
+
+
+@pytest.mark.asyncio
+async def test_jwt_bearer_verifier_accepts_valid_issuer_audience_and_signature() -> None:
+    private, jwk = _oauth_key()
+    verifier = _jwt_verifier({"keys": [jwk]})
+
+    claims = await verifier.verify(_oauth_token(private))
+
+    assert claims is not None
+    assert claims["iss"] == OAUTH_ISSUER
+    assert claims["sub"] == "owner-123"
+    assert claims["aud"] == OAUTH_AUDIENCE
+    assert claims["scope"] == "sentinel:read sentinel:write"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issuer", "audience", "expires", "reason"),
+    [
+        ("https://wrong.example.test", OAUTH_AUDIENCE, None, "issuer_mismatch"),
+        (OAUTH_ISSUER, "https://wrong.example.test/mcp", None, "audience_mismatch"),
+        (OAUTH_ISSUER, OAUTH_AUDIENCE, OAUTH_NOW - timedelta(minutes=1), "expired"),
+    ],
+)
+async def test_jwt_bearer_verifier_fails_closed_on_invalid_standard_claims(
+    issuer: str, audience: str, expires: datetime | None, reason: str
+) -> None:
+    private, jwk = _oauth_key()
+    verifier = _jwt_verifier({"keys": [jwk]})
+
+    with pytest.raises(mcp_oauth.OAuthTokenError) as exc:
+        await verifier.verify(
+            _oauth_token(private, issuer=issuer, audience=audience, expires=expires)
+        )
+
+    assert exc.value.reason == reason
+
+
+@pytest.mark.asyncio
+async def test_jwt_bearer_verifier_rejects_bad_signature_without_token_echo() -> None:
+    _, jwk = _oauth_key()
+    attacker, _ = _oauth_key("attacker")
+    verifier = _jwt_verifier({"keys": [jwk]})
+    token = _oauth_token(attacker)
+
+    with pytest.raises(mcp_oauth.OAuthTokenError) as exc:
+        await verifier.verify(token)
+
+    assert exc.value.reason == "invalid_signature"
+    assert token not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_oauth_issuer_spelling_is_preserved_exactly_in_settings_and_verification() -> None:
+    issuer = "https://auth.example.test/"
+    settings = PublicAuthSettings.from_values(
+        mode="oauth",
+        trusted_internal_cidrs="127.0.0.0/8",
+        trusted_proxy_cidrs="192.168.1.100/32",
+        oauth_issuer_url=issuer,
+        oauth_resource_url=OAUTH_AUDIENCE,
+        oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        oauth_scopes="sentinel:read,sentinel:write",
+    )
+    assert settings.oauth_issuer_url == issuer
+
+    private, jwk = _oauth_key()
+
+    async def fetcher():
+        return {"keys": [jwk]}
+
+    verifier = mcp_oauth.JWTBearerVerifier(
+        issuer_url=issuer,
+        audience=OAUTH_AUDIENCE,
+        jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        jwks_fetcher=fetcher,
+    )
+    claims = await verifier.verify(_oauth_token(private, issuer=issuer))
+    assert claims is not None
+    assert claims["iss"] == issuer

@@ -5,6 +5,15 @@ import logging
 from enum import Enum
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from typing import Protocol
+from urllib.parse import urlsplit
+
+from .mcp_oauth import (
+    OAuthTokenError,
+    build_protected_resource_metadata_url,
+    principal_from_claims,
+    reset_oauth_principal,
+    set_oauth_principal,
+)
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -27,6 +36,10 @@ class PublicAuthSettings:
     trusted_proxy_networks: tuple[Network, ...]
     team_domain: str | None = None
     audience: str | None = None
+    oauth_issuer_url: str | None = None
+    oauth_resource_url: str | None = None
+    oauth_jwks_uri: str | None = None
+    oauth_scopes: tuple[str, ...] = ()
 
     @classmethod
     def from_values(
@@ -37,8 +50,12 @@ class PublicAuthSettings:
         trusted_proxy_cidrs: str = "",
         team_domain: str | None = None,
         audience: str | None = None,
+        oauth_issuer_url: str | None = None,
+        oauth_resource_url: str | None = None,
+        oauth_jwks_uri: str | None = None,
+        oauth_scopes: str = "",
     ) -> "PublicAuthSettings":
-        if mode not in {"off", "cloudflare-access"}:
+        if mode not in {"off", "cloudflare-access", "oauth"}:
             raise ValueError(f"unsupported public auth mode: {mode}")
 
         internal = _parse_networks(trusted_internal_cidrs)
@@ -53,14 +70,52 @@ class PublicAuthSettings:
         if mode == "cloudflare-access" and (not normalized_team or not normalized_audience):
             raise ValueError("Cloudflare Access mode requires team domain and audience")
 
+        normalized_oauth_issuer = _https_url(oauth_issuer_url, "OAuth issuer")
+        normalized_oauth_resource = _https_url(oauth_resource_url, "OAuth resource")
+        normalized_oauth_jwks = _https_url(oauth_jwks_uri, "OAuth JWKS URI")
+        normalized_oauth_scopes = tuple(
+            item.strip() for item in oauth_scopes.split(",") if item.strip()
+        )
+        if mode == "oauth" and (
+            not normalized_oauth_issuer
+            or not normalized_oauth_resource
+            or not normalized_oauth_jwks
+        ):
+            raise ValueError("OAuth mode requires issuer, resource URL and JWKS URI")
+
         return cls(
             mode=mode,
             trusted_internal_networks=internal,
             trusted_proxy_networks=proxy,
             team_domain=normalized_team,
             audience=normalized_audience,
+            oauth_issuer_url=normalized_oauth_issuer,
+            oauth_resource_url=normalized_oauth_resource,
+            oauth_jwks_uri=normalized_oauth_jwks,
+            oauth_scopes=normalized_oauth_scopes,
         )
 
+
+
+def _https_url(value: str | None, label: str) -> str | None:
+    if value is None or not value.strip():
+        return None
+    raw = value.strip()
+    parsed = urlsplit(raw)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a valid HTTPS URL") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or port not in {None, 443}
+    ):
+        raise ValueError(f"{label} must be a valid HTTPS URL")
+    return raw
 
 def _parse_networks(value: str) -> tuple[Network, ...]:
     if not value.strip():
@@ -100,6 +155,10 @@ class AccessVerifier(Protocol):
     async def verify(self, token: str) -> dict[str, object]: ...
 
 
+class OAuthVerifier(Protocol):
+    async def verify(self, token: str) -> dict[str, object] | None: ...
+
+
 class MCPPublicAuthMiddleware:
     def __init__(
         self,
@@ -107,10 +166,12 @@ class MCPPublicAuthMiddleware:
         settings: PublicAuthSettings,
         *,
         verifier: AccessVerifier | None = None,
+        oauth_verifier: OAuthVerifier | None = None,
     ) -> None:
         self.app = app
         self.settings = settings
         self.verifier = verifier
+        self.oauth_verifier = oauth_verifier
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -127,6 +188,13 @@ class MCPPublicAuthMiddleware:
 
         if peer_kind is PeerKind.INTERNAL:
             await self.app(scope, receive, send)
+            return
+
+        if self.settings.mode == "oauth":
+            if peer_kind is not PeerKind.PROXY:
+                await self._deny(send, "untrusted_peer")
+                return
+            await self._oauth(scope, receive, send)
             return
 
         if peer_kind is PeerKind.PROXY:
@@ -147,6 +215,57 @@ class MCPPublicAuthMiddleware:
 
 
         await self._deny(send, "untrusted_peer")
+
+    async def _oauth(self, scope: Scope, receive: Receive, send: Send) -> None:
+        auth_header = _single_header(scope, b"authorization")
+        if auth_header is None or not auth_header.startswith("Bearer "):
+            await self._oauth_deny(send, "missing_bearer")
+            return
+        token = auth_header[7:].strip()
+        if not token or self.oauth_verifier is None:
+            await self._oauth_deny(send, "auth_unavailable" if self.oauth_verifier is None else "missing_bearer")
+            return
+        try:
+            claims = await self.oauth_verifier.verify(token)
+            if claims is None:
+                raise OAuthTokenError("invalid_token")
+            assert self.settings.oauth_issuer_url is not None
+            principal = principal_from_claims(
+                claims, expected_issuer=self.settings.oauth_issuer_url
+            )
+        except OAuthTokenError as exc:
+            logger.warning("MCP OAuth denied: %s", exc.reason)
+            await self._oauth_deny(send, exc.reason)
+            return
+        except Exception:
+            logger.warning("MCP OAuth denied: verifier_failure")
+            await self._oauth_deny(send, "verifier_failure")
+            return
+
+        ctx_token = set_oauth_principal(principal)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_oauth_principal(ctx_token)
+
+    async def _oauth_deny(self, send: Send, reason: str) -> None:
+        logger.warning("MCP OAuth denied: %s", reason)
+        body = b'{"error":"invalid_token"}'
+        assert self.settings.oauth_resource_url is not None
+        metadata_url = build_protected_resource_metadata_url(
+            self.settings.oauth_resource_url
+        )
+        challenge = f'Bearer resource_metadata="{metadata_url}"'.encode("ascii")
+        await send({
+            "type": "http.response.start",
+            "status": 401,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"www-authenticate", challenge),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
 
     async def _deny(self, send: Send, reason: str) -> None:
         logger.warning("MCP public auth denied: %s", reason)

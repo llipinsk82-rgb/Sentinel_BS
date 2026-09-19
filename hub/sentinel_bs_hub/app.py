@@ -139,6 +139,7 @@ def create_app(
     mcp_allowed_origins: list[str] | None = None,
     public_auth_settings: PublicAuthSettings | None = None,
     access_verifier: CloudflareAccessVerifier | None = None,
+    oauth_verifier=None,
     panel_auth_settings: PanelAuthSettings | None = None,
     panel_access_verifier: CloudflareAccessVerifier | None = None,
     policy_authority_public_key: bytes | None = None,
@@ -223,11 +224,12 @@ def create_app(
         allowed_origins=mcp_allowed_origins,
     )
     mcp_http_app = mcp_server.streamable_http_app()
-    if public_auth_settings is not None and public_auth_settings.mode == "cloudflare-access":
+    if public_auth_settings is not None and public_auth_settings.mode in {"cloudflare-access", "oauth"}:
         mcp_http_app = MCPPublicAuthMiddleware(
             mcp_http_app,
             public_auth_settings,
             verifier=access_verifier,
+            oauth_verifier=oauth_verifier,
         )
 
     @contextlib.asynccontextmanager
@@ -252,6 +254,7 @@ def create_app(
     app.state.mcp_tools = mcp_tools
     app.state.mcp_server = mcp_server
     app.state.public_auth_settings = public_auth_settings
+    app.state.oauth_verifier = oauth_verifier
     app.state.panel_auth_settings = resolved_panel_auth_settings
     app.state.policy_security = resolved_policy_security
     app.state.policy_service = policy_service
@@ -263,6 +266,20 @@ def create_app(
             "ok": True,
             "service": "sentinel-bs-hub",
             "protocol_version": PROTOCOL_VERSION,
+        }
+
+    @app.get("/.well-known/oauth-protected-resource/mcp")
+    async def oauth_protected_resource_metadata() -> dict[str, object]:
+        settings = app.state.public_auth_settings
+        if settings is None or settings.mode != "oauth":
+            raise HTTPException(status_code=404, detail="not found")
+        assert settings.oauth_resource_url is not None
+        assert settings.oauth_issuer_url is not None
+        return {
+            "resource": settings.oauth_resource_url,
+            "authorization_servers": [settings.oauth_issuer_url],
+            "scopes_supported": list(settings.oauth_scopes),
+            "bearer_methods_supported": ["header"],
         }
 
     @app.get("/api/hosts")

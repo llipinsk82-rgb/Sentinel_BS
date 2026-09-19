@@ -52,3 +52,19 @@ def test_vhost_has_bounded_streaming_timeouts() -> None:
     assert "proxy_connect_timeout 5s;" in text
     assert "proxy_read_timeout 300s;" in text
     assert "proxy_send_timeout 300s;" in text
+
+
+
+def test_https_vhost_exposes_only_oauth_resource_metadata_well_known_route() -> None:
+    text = _text()
+    https = text.split("listen 443 ssl;", 1)[1]
+
+    assert "location = /.well-known/oauth-protected-resource/mcp" in https
+    assert "proxy_pass http://192.168.1.200:8780/.well-known/oauth-protected-resource/mcp;" in https
+    assert "location ^~ /.well-known/" not in https
+
+
+def test_https_vhost_forwards_oauth_authorization_header_to_mcp() -> None:
+    text = _text()
+
+    assert text.count("proxy_set_header Authorization $http_authorization;") >= 2

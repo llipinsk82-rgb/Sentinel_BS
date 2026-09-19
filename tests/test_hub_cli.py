@@ -2,6 +2,7 @@ import hashlib
 import sqlite3
 
 from sentinel_bs_hub.enrollment import EnrollmentService
+from sentinel_bs_hub import mcp_oauth
 from sentinel_bs_hub.main import main
 from sentinel_bs_hub.storage import SQLiteStorage
 
@@ -119,3 +120,48 @@ def test_trust_migration_token_cli_mints_host_scoped_token(tmp_path, capsys) -> 
     assert rows[0][0] == hashlib.sha256(migration_token.encode("utf-8")).hexdigest()
     assert rows[0][1] == enrolled.host_id
     assert rows[0][3] is None
+
+
+
+def test_oauth_mode_requires_issuer_resource_and_jwks(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "sentinel_bs_hub.main.uvicorn.run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("uvicorn must not start")),
+    )
+    monkeypatch.setenv("SENTINEL_BS_MCP_PUBLIC_AUTH", "oauth")
+    monkeypatch.delenv("SENTINEL_BS_MCP_OAUTH_ISSUER", raising=False)
+    monkeypatch.delenv("SENTINEL_BS_MCP_OAUTH_RESOURCE_URL", raising=False)
+    monkeypatch.delenv("SENTINEL_BS_MCP_OAUTH_JWKS_URI", raising=False)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="OAuth"):
+        main(["serve", "--db", str(tmp_path / "hub.db")])
+
+
+def test_oauth_env_is_wired_into_app(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(app, **kwargs):
+        captured["app"] = app
+        captured.update(kwargs)
+
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)
+    monkeypatch.setenv("SENTINEL_BS_MCP_PUBLIC_AUTH", "oauth")
+    monkeypatch.setenv("SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS", "127.0.0.0/8,192.168.1.254/32")
+    monkeypatch.setenv("SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS", "192.168.1.100/32")
+    monkeypatch.setenv("SENTINEL_BS_MCP_OAUTH_ISSUER", "https://auth.example.test")
+    monkeypatch.setenv("SENTINEL_BS_MCP_OAUTH_RESOURCE_URL", "https://mcp.blackserv.eu/mcp")
+    monkeypatch.setenv("SENTINEL_BS_MCP_OAUTH_JWKS_URI", "https://auth.example.test/.well-known/jwks.json")
+    monkeypatch.setenv("SENTINEL_BS_MCP_OAUTH_SCOPES", "sentinel:read,sentinel:write")
+
+    main(["serve", "--db", str(tmp_path / "hub.db")])
+
+    app = captured["app"]
+    settings = app.state.public_auth_settings
+    assert settings.mode == "oauth"
+    assert settings.oauth_issuer_url == "https://auth.example.test"
+    assert settings.oauth_resource_url == "https://mcp.blackserv.eu/mcp"
+    assert settings.oauth_jwks_uri == "https://auth.example.test/.well-known/jwks.json"
+    assert settings.oauth_scopes == ("sentinel:read", "sentinel:write")
+    assert isinstance(app.state.oauth_verifier, mcp_oauth.JWTBearerVerifier)

@@ -13,6 +13,7 @@ from .app import create_app
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
+from .mcp_oauth import JWTBearerVerifier
 from .panel.auth import PanelAuthSettings
 from .panel.policy_security import PolicyManagerSecuritySettings
 from .public_auth import DEFAULT_INTERNAL_CIDRS, PublicAuthSettings
@@ -120,14 +121,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
         team_domain=os.environ.get("SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN"),
         audience=os.environ.get("SENTINEL_BS_CF_ACCESS_AUD"),
+        oauth_issuer_url=os.environ.get("SENTINEL_BS_MCP_OAUTH_ISSUER"),
+        oauth_resource_url=os.environ.get("SENTINEL_BS_MCP_OAUTH_RESOURCE_URL"),
+        oauth_jwks_uri=os.environ.get("SENTINEL_BS_MCP_OAUTH_JWKS_URI"),
+        oauth_scopes=os.environ.get("SENTINEL_BS_MCP_OAUTH_SCOPES", ""),
     )
     access_verifier = None
+    oauth_verifier = None
     if public_auth_settings.mode == "cloudflare-access":
         assert public_auth_settings.team_domain is not None
         assert public_auth_settings.audience is not None
         access_verifier = CloudflareAccessVerifier(
             team_domain=public_auth_settings.team_domain,
             audience=public_auth_settings.audience,
+        )
+    elif public_auth_settings.mode == "oauth":
+        assert public_auth_settings.oauth_issuer_url is not None
+        assert public_auth_settings.oauth_resource_url is not None
+        assert public_auth_settings.oauth_jwks_uri is not None
+        oauth_verifier = JWTBearerVerifier(
+            issuer_url=public_auth_settings.oauth_issuer_url,
+            audience=public_auth_settings.oauth_resource_url,
+            jwks_uri=public_auth_settings.oauth_jwks_uri,
         )
 
     panel_auth_settings = PanelAuthSettings.from_values(
@@ -168,6 +183,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             mcp_allowed_origins=mcp_allowed_origins,
             public_auth_settings=public_auth_settings,
             access_verifier=access_verifier,
+            oauth_verifier=oauth_verifier,
             panel_auth_settings=panel_auth_settings,
             panel_access_verifier=panel_access_verifier,
             policy_security=policy_security,
