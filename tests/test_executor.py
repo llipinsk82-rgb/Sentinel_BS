@@ -285,3 +285,17 @@ async def test_privileged_edit_rejects_parent_symlink_swap_after_authorization(t
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code in {"policy_denied", "permission_denied_os", "invalid_request"}
     assert not outside_target.exists()
+
+
+@pytest.mark.asyncio
+async def test_privileged_append_creates_missing_allowed_file(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "new-append.txt"
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    result = await executor.execute(
+        OperationRequest("edit", {"path": str(target), "mode": "append", "content": "first\n"})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert target.read_text(encoding="utf-8") == "first\n"

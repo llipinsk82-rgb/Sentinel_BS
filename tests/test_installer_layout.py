@@ -97,6 +97,8 @@ def test_agent_staging_layout_is_non_root_and_persists_no_enrollment_input(tmp_p
     assert "User=root" not in agent_unit
     assert "User=root" in helper_unit
     assert "Environment=PYTHONDONTWRITEBYTECODE=1" in helper_unit
+    assert "ProtectHome=read-only" in helper_unit
+    assert "ReadWritePaths=-/home/debian" in helper_unit
     assert "ListenStream=/run/sentinel-bs/privileged.sock" in socket_unit
     assert "SocketMode=0660" in socket_unit
     assert "SocketGroup=sentinel-bs-agent" in socket_unit

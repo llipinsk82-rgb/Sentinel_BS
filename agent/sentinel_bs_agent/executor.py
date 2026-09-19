@@ -365,6 +365,51 @@ class OperationExecutor:
             except FileNotFoundError:
                 pass
 
+    @staticmethod
+    def _open_append_at(parent_fd: int, name: str) -> int:
+        flags = (
+            os.O_WRONLY
+            | os.O_APPEND
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except FileNotFoundError:
+            parent_stat = os.fstat(parent_fd)
+            try:
+                fd = os.open(
+                    name,
+                    flags | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                    dir_fd=parent_fd,
+                )
+            except FileExistsError:
+                try:
+                    fd = os.open(name, flags, dir_fd=parent_fd)
+                except OSError as exc:
+                    raise PolicyDenied("unsafe write target") from exc
+            except OSError as exc:
+                raise PolicyDenied("unsafe write target") from exc
+            else:
+                try:
+                    os.fchown(fd, parent_stat.st_uid, parent_stat.st_gid)
+                    os.fchmod(fd, 0o644)
+                except Exception:
+                    os.close(fd)
+                    try:
+                        os.unlink(name, dir_fd=parent_fd)
+                    except OSError:
+                        pass
+                    raise
+        except OSError as exc:
+            raise PolicyDenied("unsafe write target") from exc
+
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise PolicyDenied("write target must be a regular file")
+        return fd
+
     def _privileged_edit(
         self,
         target: Path,
@@ -380,17 +425,8 @@ class OperationExecutor:
             if mode == "write":
                 self._atomic_write_at(parent_fd, name, content)
             elif mode == "append":
+                fd = self._open_append_at(parent_fd, name)
                 try:
-                    fd = os.open(
-                        name,
-                        os.O_WRONLY | os.O_APPEND | nofollow | cloexec,
-                        dir_fd=parent_fd,
-                    )
-                except OSError as exc:
-                    raise PolicyDenied("unsafe write target") from exc
-                try:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        raise PolicyDenied("write target must be a regular file")
                     with os.fdopen(fd, "a", encoding="utf-8", closefd=False) as handle:
                         handle.write(content)
                         handle.flush()
