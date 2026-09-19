@@ -9,6 +9,7 @@ import uvicorn
 
 from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_agent.runtime import AgentRuntime, enroll_once
+from sentinel_bs_agent.privileged import UnixPrivilegedClient, serve_privileged_socket
 from sentinel_bs_hub.app import create_app
 from sentinel_bs_hub.jobs import FINAL_JOB_STATUSES, JobStatus
 from sentinel_bs_hub.storage import SQLiteStorage
@@ -90,6 +91,10 @@ limits:
         uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off")
     )
     server_task = asyncio.create_task(server.serve())
+    helper_socket = tmp_path / "privileged.sock"
+    helper_server = await serve_privileged_socket(
+        socket_path=helper_socket, config_path=config
+    )
     stop = asyncio.Event()
     agent_task = None
 
@@ -109,6 +114,7 @@ limits:
             heartbeat_interval=0.03,
             config_poll_interval=0.01,
             jitter_fn=lambda: 0.0,
+            privileged_client=UnixPrivilegedClient(helper_socket),
         )
         agent_task = asyncio.create_task(runtime.run(stop))
         await _wait_host_online(http_url, identity.host_id)
@@ -203,5 +209,7 @@ limits:
             except Exception:
                 agent_task.cancel()
                 await asyncio.gather(agent_task, return_exceptions=True)
+        helper_server.close()
+        await helper_server.wait_closed()
         server.should_exit = True
         await server_task

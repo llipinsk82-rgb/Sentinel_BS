@@ -186,8 +186,6 @@ class OperationExecutor:
         )
 
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
-        if self.execution_context == "privileged":
-            raise PolicyDenied("operation unsupported by privileged helper")
         path = request.args.get("path")
         mode = request.args.get("mode")
         content = request.args.get("content")
@@ -198,6 +196,12 @@ class OperationExecutor:
         if len(content.encode("utf-8")) > self.policy.limits.max_write_bytes:
             return self._failure_result("input_too_large", started)
         target = self.policy.authorize_write(path)
+        if self.execution_context != "privileged" and self.privileged_client is not None:
+            routed = await self._route_privileged(
+                request, privileged=True, started=started
+            )
+            if routed is not None:
+                return routed
         if not target.parent.exists():
             raise ValueError("target parent does not exist")
 
@@ -293,10 +297,14 @@ class OperationExecutor:
         return value
 
     def _atomic_write(self, target: Path, content: str) -> None:
-        existing_mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+        exists = target.exists()
+        owner_stat = target.stat() if exists else target.parent.stat()
+        existing_mode = owner_stat.st_mode & 0o777 if exists else 0o644
         fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         temp = Path(temp_name)
         try:
+            if self.execution_context == "privileged":
+                os.fchown(fd, owner_stat.st_uid, owner_stat.st_gid)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(content)
                 handle.flush()

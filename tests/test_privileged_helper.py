@@ -67,6 +67,50 @@ async def test_real_unix_helper_allows_only_privileged_rules(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_real_unix_helper_performs_only_policy_scoped_file_edits(tmp_path) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    config = tmp_path / "config-edit.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: rw
+features:
+  files: true
+""",
+        encoding="utf-8",
+    )
+    socket_path = tmp_path / "helper-edit.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    target = allowed / "file.txt"
+
+    try:
+        write = await client.execute(
+            OperationRequest("edit", {"path": str(target), "mode": "write", "content": "alpha"})
+        )
+        denied = await client.execute(
+            OperationRequest(
+                "edit",
+                {"path": str(outside / "no.txt"), "mode": "write", "content": "no"},
+            )
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert write.status is ExecutionStatus.SUCCESS
+    assert target.read_text(encoding="utf-8") == "alpha"
+    assert denied.status is ExecutionStatus.FAILED
+    assert denied.error_code == "policy_denied"
+    assert not (outside / "no.txt").exists()
+
+
+@pytest.mark.asyncio
 async def test_helper_rejects_oversized_request_without_crashing(tmp_path) -> None:
     config = tmp_path / "config.yaml"
     socket_path = tmp_path / "helper.sock"

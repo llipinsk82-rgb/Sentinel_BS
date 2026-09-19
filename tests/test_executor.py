@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from sentinel_bs_agent.config import ConfigManager
-from sentinel_bs_agent.executor import ExecutionStatus, OperationExecutor, OperationRequest
+from sentinel_bs_agent.executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
 
 
 def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 2):
@@ -107,6 +107,40 @@ async def test_script_run_uses_authorized_interpreter(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_edit_routes_through_privileged_helper_when_available(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "delegated.txt"
+
+    class FakePrivilegedClient:
+        def __init__(self) -> None:
+            self.requests = []
+
+        async def execute(self, request):
+            self.requests.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="privileged-edit\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+                error_code=None,
+            )
+
+    client = FakePrivilegedClient()
+    executor = OperationExecutor(policy, privileged_client=client)
+    result = await executor.execute(
+        OperationRequest("edit", {"path": str(target), "mode": "write", "content": "alpha"})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.stdout == "privileged-edit\n"
+    assert len(client.requests) == 1
+    assert client.requests[0].operation == "edit"
+    assert not target.exists()
+
+
+@pytest.mark.asyncio
 async def test_read_and_atomic_edit_are_scoped(tmp_path) -> None:
     policy, root = _policy(tmp_path)
     executor = OperationExecutor(policy)
@@ -132,6 +166,21 @@ async def test_read_and_atomic_edit_are_scoped(tmp_path) -> None:
         OperationRequest("read", {"path": str(tmp_path / "outside.txt")})
     )
     assert denied.error_code == "policy_denied"
+
+
+def test_privileged_atomic_write_preserves_existing_owner(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "owned.txt"
+    target.write_text("old", encoding="utf-8")
+    before = target.stat()
+    seen = []
+
+    monkeypatch.setattr("sentinel_bs_agent.executor.os.fchown", lambda fd, uid, gid: seen.append((uid, gid)))
+    executor = OperationExecutor(policy, execution_context="privileged")
+    executor._atomic_write(target, "new")
+
+    assert seen == [(before.st_uid, before.st_gid)]
+    assert target.read_text(encoding="utf-8") == "new"
 
 
 @pytest.mark.asyncio
