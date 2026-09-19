@@ -1,0 +1,158 @@
+# M7 Sentinel_BS Product Finish Line Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Finish Sentinel_BS as a production-complete daily operator product that can replace SentinelX and unblock FRANEK.
+
+**Architecture:** Extend the existing strict canonical agent config instead of creating a parallel policy store. Reuse the existing Hub/Agent broker, privileged helper, policy attestation, jobs/audit, panel auth and release machinery. Add missing product primitives and UI as typed, policy-bound layers over those foundations.
+
+**Tech Stack:** Python 3.12/3.13, FastAPI, Pydantic v2, SQLite, WebSocket Agent transport, Jinja2/HTMX, systemd, Ed25519 policy trust, pytest.
+
+**Spec:** `docs/superpowers/specs/2026-09-19-m7-product-finish-line-design.md`
+
+## Global Constraints
+
+- SentinelX remains fallback/reference until M7.9 passes.
+- FRANEK migration remains blocked until M7.9 passes.
+- `/etc/sentinel-bs/config.yaml` is the only runtime host-policy source of truth.
+- No unrestricted root shell/sudo escape hatch.
+- Structured UI is primary; raw YAML/JSON is expert/advanced mode.
+- Existing auth, CSRF, actor attribution, idempotency, root attestation, audit, break-glass and deterministic-release invariants remain fail-closed.
+- Codex reviews PR #1 in parallel throughout implementation.
+
+## Review Focus
+
+1. Legacy configs lacking new optional sections must load identically and preserve canonical digest semantics for existing fields.
+2. A playbook/help entry must never grant authority or reference an operation unavailable to the host.
+3. Structured and Advanced YAML editors must converge to the exact same strict canonical config and conflict on stale revision.
+4. Root-required file/service mutations must fail closed outside policy even if helper is reachable.
+5. Operations forms must not weaken type validation compared with MCP schemas/direct service calls.
+
+---
+
+### Task 1: Canonical config v2 + full maintained example
+
+**Files:**
+- Modify: `shared/sentinel_bs_shared/policy_control.py`
+- Modify: `agent/sentinel_bs_agent/config.py`
+- Modify: `agent/sentinel_bs_agent/policy.py`
+- Create: `config/examples/full.yaml`
+- Modify: `config/production/*.yaml`
+- Test: `tests/test_policy_control_models.py`
+- Test: `tests/test_agent_config.py`
+
+**Interfaces:**
+- Produces strict `PlaybookV1`, `SecurityPolicyV1`, optional help/log models only when runtime-owned, and `AgentConfigV1` round-trip/canonical digest compatibility.
+- Existing configs remain valid with empty/default new sections.
+
+- [ ] Write RED tests for playbook/security strict validation, legacy config compatibility, canonical bytes stability, duplicate/oversized values, and example-profile parse.
+- [ ] Run focused tests on Python 3.12 and confirm failures are only missing v2 sections.
+- [ ] Implement minimal strict models and runtime parsing/publication.
+- [ ] Add `config/examples/full.yaml` with grouped commands/services/paths/playbooks/security comments and safe defaults.
+- [ ] Update production profiles only with sections required for maintained playbooks/operator parity; do not broaden privilege merely for parity.
+- [ ] Run focused tests on 3.12 and 3.13, then full suites, pip check, compileall and diff-check.
+- [ ] Commit/push; update HANDOFF/Asana; request Codex review while starting Task 2.
+
+### Task 2: Capabilities/help contract + maintained playbooks
+
+**Files:**
+- Modify: `agent/sentinel_bs_agent/runtime.py`
+- Modify: `agent/sentinel_bs_agent/config.py`
+- Modify: `shared/sentinel_bs_shared/protocol.py`
+- Modify: `hub/sentinel_bs_hub/mcp_tools.py`
+- Create or modify focused help module under `hub/sentinel_bs_hub/`
+- Test: capabilities/protocol/MCP integration tests.
+
+- [ ] RED: bounded capabilities summary, full detail, help index, single playbook lookup, missing-reference validation.
+- [ ] Implement config-backed publication without adding authority.
+- [ ] Add initial playbooks from the spec and validate referenced service/command/tool names.
+- [ ] Full dual-runtime gate; commit/push; parallel Codex review.
+
+### Task 3: Structured admin primitives parity
+
+**Files:**
+- Modify: agent executor/runtime/policy modules.
+- Modify: Hub broker/tool service modules.
+- Modify public MCP surface only through an explicitly versioned/product decision; preserve compatibility contract and document any tool-count change before release.
+- Tests: dedicated unit + real Hub/Agent integration per primitive.
+
+- [ ] Inventory current primitive coverage and pin parity matrix tests.
+- [ ] Add list/search/project snapshot read-only primitives.
+- [ ] Add copy/move/delete-with-backup/chmod/chown typed mutations.
+- [ ] Add upload/download/host-to-host transfer and media read only where supported by policy and bounded size/security rules.
+- [ ] Expand service status/is-enabled semantics and git diff/apply-patch/project orientation.
+- [ ] Verify every root-required mutation traverses structured helper request and policy revalidation.
+- [ ] Dual-runtime/full integration gates; commit/push by independently reviewable slices; Codex reviews each slice.
+
+### Task 4: Policy Manager v2 authoritative config editor
+
+**Files:**
+- Modify: `hub/sentinel_bs_hub/panel/policy_backend.py`
+- Modify: `hub/sentinel_bs_hub/panel/policy_views.py`
+- Modify: `hub/sentinel_bs_hub/panel/routes.py`
+- Modify/create policy templates/static JS/CSS.
+- Modify policy control/storage where new domains need durable review metadata.
+
+- [ ] RED: managed valid config always renders authoritative revision instead of unavailable state.
+- [ ] Add Playbooks/Security domains and Advanced YAML full-document editor.
+- [ ] Ensure structured and YAML drafts validate through the same strict model and produce same digest.
+- [ ] Add review/diff/risk/apply/backup/rollback UX for new domains.
+- [ ] Exercise stale-revision, unknown/conflict/ACK, invalid YAML, invalid runtime semantics, expansion and rollback tests.
+- [ ] Live disabled-mode smoke first; then controlled reversible restrictive pilot before enabling production mutations.
+- [ ] Dual-runtime/full gates; commit/push; Codex review in parallel.
+
+### Task 5: Operations Console v2
+
+**Files:**
+- Modify: `hub/sentinel_bs_hub/panel/operations.py`
+- Modify: `hub/sentinel_bs_hub/panel/templates/operations.html`
+- Modify panel CSS/JS as needed.
+- Test: operations unit/integration/browser-contract tests.
+
+- [ ] RED stable form contract for every operation category.
+- [ ] Implement operation-aware forms and capability-derived choices.
+- [ ] Keep Advanced JSON secondary with exact same server-side validation.
+- [ ] Add mutation confirmation, job progress/result, copyable output, audit correlation and retry-safe operation-key presentation.
+- [ ] Verify ChatGPT Work browser selectors remain stable and auth/CSRF fail closed.
+- [ ] Dual-runtime/full gate, Hub-only rollout, live harmless read + reversible mutation test.
+
+### Task 6: Dashboard + Host Detail telemetry
+
+**Files:**
+- Modify panel view models/routes/templates.
+- Add bounded host telemetry publication/storage only where missing.
+- Tests: telemetry freshness/redaction/offline/degraded rendering.
+
+- [ ] RED compact operator telemetry contract.
+- [ ] Publish/store bounded OS/kernel/arch/CPU/RAM/storage/uptime/release/policy summary.
+- [ ] Render recent jobs/audit/service summary/update state and warnings.
+- [ ] Verify no secrets/process-env leakage and bounded payload sizes.
+- [ ] Full gate + live 4-host browser acceptance.
+
+### Task 7: Lifecycle/update/enrollment completion
+
+**Files:** installer/CLI/enrollment/trust/panel lifecycle modules + tests.
+
+- [ ] Pin install/enroll/update/rollback/decommission/rotation/recovery state machine in tests.
+- [ ] Add version/update visibility and safe config-preserving update action.
+- [ ] Add host decommission/remove and trust rotation/recovery workflows with audit.
+- [ ] Verify break-glass can recover a bad Hub/Agent release without SentinelX.
+- [ ] Deterministic A/B + offline install/upgrade/rollback gates.
+
+### Task 8: Whole-product acceptance + continuous Codex closure
+
+**Files:** `tests/test_m7_product_acceptance.py`, docs/runbooks/HANDOFF.
+
+- [ ] Build one exact parity matrix against SentinelX reference config/features and mark each row PASS/INTENTIONAL-NONPARITY with rationale.
+- [ ] Run real Hub+4-agent daily matrix including config mutation/rollback and Work UI flows.
+- [ ] Resolve every current Codex BLOCKER/IMPORTANT; request fresh whole-branch review while release build runs.
+- [ ] Require clean full Python 3.12/3.13 suites, pip, compileall, diff, package, deterministic A/B, offline smoke and static/security gates.
+
+### Task 9: SentinelX-off production cutover and FRANEK unblock
+
+- [ ] Take pre-cutover backups and verify independent break-glass.
+- [ ] Disable SentinelX from normal request/control path without deleting rollback evidence.
+- [ ] Run full daily operator matrix through Sentinel_BS only.
+- [ ] Observe stable production window across Proxmox/os1/os2/Franek and review audit/jobs/reconnects.
+- [ ] If any required workflow fails, re-enable fallback and reopen owning M7 task; do not waive.
+- [ ] On PASS, archive/remove SentinelX integration/agent as appropriate, mark Sentinel_BS system-of-record, close Asana M7, update HANDOFF/main/release docs, and explicitly mark FRANEK UNBLOCKED.
