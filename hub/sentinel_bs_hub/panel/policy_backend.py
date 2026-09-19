@@ -55,6 +55,17 @@ class HubPolicyPanelBackend:
                 state=active_apply.status if active_apply is not None else "read_only",
                 active_apply_id=getattr(active_apply, "apply_id", None),
             )
+        rollback_source_review_id = None
+        latest_applied_lookup = getattr(
+            self.service.storage, "get_latest_applied_v2_review_for_host", None
+        )
+        if active_apply is None and latest_applied_lookup is not None:
+            latest_applied = latest_applied_lookup(host_id)
+            if (
+                latest_applied is not None
+                and latest_applied.desired_config_digest == state.config_digest
+            ):
+                rollback_source_review_id = latest_applied.review_id
         return PolicyPanelSnapshot(
             host_id=host_id,
             display_name=display_name,
@@ -66,6 +77,7 @@ class HubPolicyPanelBackend:
             state=active_apply.status if active_apply is not None else "ready",
             active_apply_id=getattr(active_apply, "apply_id", None),
             config=getattr(state, "config_document", None),
+            rollback_source_review_id=rollback_source_review_id,
         )
 
     @staticmethod

@@ -391,6 +391,33 @@ class PolicyControlService:
         self.authority_key_id = key_id_for_public_key(authority_private_key.public_key())
         self.coordinator = PolicyApplyCoordinator(storage, sessions)
         self.audit = audit
+        self._quarantine_reconciliation_handles: dict[str, asyncio.TimerHandle] = {}
+
+    def _schedule_quarantined_unknown_reconciliation(
+        self,
+        host_id: str,
+        authorization_expires_at: datetime,
+        *,
+        now: int | None = None,
+    ) -> None:
+        existing = self._quarantine_reconciliation_handles.get(host_id)
+        if existing is not None and not existing.cancelled():
+            return
+        current = time.time() if now is None else float(now)
+        safe_after = (
+            authorization_expires_at.timestamp()
+            + _POLICY_CLOCK_SKEW_SECONDS
+            + 1.0
+        )
+        delay = max(0.0, safe_after - current)
+        loop = asyncio.get_running_loop()
+
+        def launch() -> None:
+            self._quarantine_reconciliation_handles.pop(host_id, None)
+            task = loop.create_task(self._retry_generic_unknown_reconciliation(host_id))
+            task.add_done_callback(lambda completed: completed.exception() if not completed.cancelled() else None)
+
+        self._quarantine_reconciliation_handles[host_id] = loop.call_later(delay, launch)
 
     async def attest(self, host_id: str, *, now: int | None = None) -> VerifiedPolicyState:
         current = int(time.time()) if now is None else int(now)
@@ -561,6 +588,16 @@ class PolicyControlService:
                     state.config_digest,
                     reconciled_at=reconciled_at,
                 )
+                if (
+                    not transitioned
+                    and record.uncertainty_reason == "policy_apply_state_unknown"
+                    and record.authorization_expires_at is not None
+                ):
+                    self._schedule_quarantined_unknown_reconciliation(
+                        host_id,
+                        record.authorization_expires_at,
+                        now=int(reconciled_at.timestamp()),
+                    )
                 if transitioned and self.audit is not None:
                     self.audit.append_in_transaction(
                         connection,
@@ -1026,8 +1063,15 @@ class PolicyControlService:
                     ),
                 )
                 raise
-            if final_status == "unknown" and outcome.retry_reconciliation:
-                await self._retry_generic_unknown_reconciliation(host_id)
+            if final_status == "unknown":
+                if outcome.uncertainty_reason == "policy_apply_state_unknown":
+                    self._schedule_quarantined_unknown_reconciliation(
+                        host_id,
+                        datetime.fromtimestamp(signed.expires_at, tz=UTC),
+                        now=current,
+                    )
+                elif outcome.retry_reconciliation:
+                    await self._retry_generic_unknown_reconciliation(host_id)
             return PolicyApplyOutcome(
                 final_status,
                 outcome.observed_config_digest,

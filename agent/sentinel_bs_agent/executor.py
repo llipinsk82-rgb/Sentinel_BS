@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -202,6 +203,8 @@ class OperationExecutor:
             )
             if routed is not None:
                 return routed
+        if self.execution_context == "privileged":
+            return self._privileged_edit(target, mode, content, request, started)
         if not target.parent.exists():
             raise ValueError("target parent does not exist")
 
@@ -295,6 +298,129 @@ class OperationExecutor:
         if resolved != repo and repo not in resolved.parents:
             raise ValueError("git path escapes repository")
         return value
+
+    @staticmethod
+    def _open_parent_no_symlinks(target: Path) -> tuple[int, str]:
+        if not target.is_absolute() or target.name in {"", ".", ".."}:
+            raise PolicyDenied("unsafe write path")
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open("/", flags)
+        try:
+            for component in target.parts[1:-1]:
+                try:
+                    next_fd = os.open(
+                        component,
+                        flags | nofollow,
+                        dir_fd=fd,
+                    )
+                except OSError as exc:
+                    raise PolicyDenied("unsafe write path") from exc
+                os.close(fd)
+                fd = next_fd
+            return fd, target.name
+        except Exception:
+            os.close(fd)
+            raise
+
+    @staticmethod
+    def _existing_file_stat(parent_fd: int, name: str):
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise PolicyDenied("unsafe write target") from exc
+        try:
+            value = os.fstat(fd)
+            if not stat.S_ISREG(value.st_mode):
+                raise PolicyDenied("write target must be a regular file")
+            return value
+        finally:
+            os.close(fd)
+
+    def _atomic_write_at(self, parent_fd: int, name: str, content: str) -> None:
+        existing = self._existing_file_stat(parent_fd, name)
+        owner_stat = existing if existing is not None else os.fstat(parent_fd)
+        existing_mode = owner_stat.st_mode & 0o777 if existing is not None else 0o644
+        temp_name = f".{name}.{os.getpid()}.{time.monotonic_ns()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(temp_name, flags, 0o600, dir_fd=parent_fd)
+        try:
+            os.fchown(fd, owner_stat.st_uid, owner_stat.st_gid)
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.fchmod(fd, existing_mode)
+            os.close(fd)
+            fd = -1
+            os.replace(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            try:
+                os.unlink(temp_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+
+    def _privileged_edit(
+        self,
+        target: Path,
+        mode: str,
+        content: str,
+        request: OperationRequest,
+        started: float,
+    ) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(target)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        cloexec = getattr(os, "O_CLOEXEC", 0)
+        try:
+            if mode == "write":
+                self._atomic_write_at(parent_fd, name, content)
+            elif mode == "append":
+                try:
+                    fd = os.open(
+                        name,
+                        os.O_WRONLY | os.O_APPEND | nofollow | cloexec,
+                        dir_fd=parent_fd,
+                    )
+                except OSError as exc:
+                    raise PolicyDenied("unsafe write target") from exc
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise PolicyDenied("write target must be a regular file")
+                    with os.fdopen(fd, "a", encoding="utf-8", closefd=False) as handle:
+                        handle.write(content)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                finally:
+                    os.close(fd)
+            else:
+                old = request.args.get("old")
+                if not isinstance(old, str) or not old:
+                    raise ValueError("replace.old must be non-empty text")
+                try:
+                    fd = os.open(name, os.O_RDONLY | nofollow | cloexec, dir_fd=parent_fd)
+                except OSError as exc:
+                    raise PolicyDenied("unsafe write target") from exc
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise PolicyDenied("write target must be a regular file")
+                    with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+                        current = handle.read()
+                finally:
+                    os.close(fd)
+                if old not in current:
+                    return self._failure_result("replace_not_found", started)
+                updated = current.replace(old, content, 1)
+                if len(updated.encode("utf-8")) > self.policy.limits.max_write_bytes:
+                    return self._failure_result("result_too_large", started)
+                self._atomic_write_at(parent_fd, name, updated)
+            return self._success_result(started_at=started)
+        finally:
+            os.close(parent_fd)
 
     def _atomic_write(self, target: Path, content: str) -> None:
         exists = target.exists()

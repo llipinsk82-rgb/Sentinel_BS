@@ -1632,3 +1632,58 @@ async def test_full_config_v2_accepts_privileged_unrestricted_command_while_lega
     assert outcome.status == "applied"
     assert isinstance(captured["signed"], PolicyApplyAuthorizationV2)
     assert captured["signed"].desired_config_document == desired
+
+
+@pytest.mark.asyncio
+async def test_quarantined_unknown_schedules_reconciliation_after_authorization_window(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    host_id = "00000000-0000-0000-0000-0000000008b0"
+    config = AgentConfigV1.model_validate({"agent": {"label": "os2"}})
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    expires_at = datetime.fromtimestamp(2_000_000_060, tz=UTC)
+    storage.create_policy_apply(
+        apply_id="00000000-0000-0000-0000-0000000008b1",
+        review_id="00000000-0000-0000-0000-0000000008b2",
+        host_id=host_id,
+        expected_config_digest="a" * 64,
+        desired_config_digest=sha256_digest(config),
+        actor_subject="cf-access:owner",
+        status="unknown",
+        created_at=datetime.fromtimestamp(2_000_000_001, tz=UTC),
+        uncertainty_reason="policy_apply_state_unknown",
+        authorization_expires_at=expires_at,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        return VerifiedPolicyState(
+            host_id=candidate_host_id,
+            config_digest=sha256_digest(config),
+            policy_digest=sha256_digest(config.policy_document()),
+            config_document=config,
+            policy_document=config.policy_document(),
+            attestation_digest="b" * 64,
+            attested_at=2_000_000_010,
+        )
+
+    scheduled = []
+    monkeypatch.setattr(service, "attest", fake_attest)
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, candidate_expires_at, **_kwargs: scheduled.append(
+            (candidate_host_id, candidate_expires_at)
+        ),
+        raising=False,
+    )
+
+    result = await service.reconcile_unknown_for_host(host_id, now=2_000_000_010)
+
+    assert result == [("00000000-0000-0000-0000-0000000008b1", "unknown")]
+    assert scheduled == [(host_id, expires_at)]

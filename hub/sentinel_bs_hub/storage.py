@@ -342,6 +342,26 @@ class SQLiteStorage:
             ),
         )
 
+    def get_latest_applied_v2_review_for_host(self, host_id: str) -> PolicyReviewRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT reviews.review_id
+                FROM policy_applies AS applies
+                JOIN policy_reviews AS reviews ON reviews.review_id = applies.review_id
+                WHERE applies.host_id = ?
+                  AND applies.status = 'applied'
+                  AND reviews.base_config_json IS NOT NULL
+                  AND reviews.desired_config_json IS NOT NULL
+                ORDER BY applies.created_at DESC, applies.apply_id DESC
+                LIMIT 1
+                """,
+                (host_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self.get_policy_review(str(row["review_id"]))
+
     def review_matches_verified_base(self, review_id: str, verified_digest: str) -> bool:
         review=self.get_policy_review(review_id)
         return review is not None and review.base_config_digest == verified_digest

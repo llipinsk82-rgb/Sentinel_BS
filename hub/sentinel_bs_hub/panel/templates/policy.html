@@ -41,12 +41,24 @@
   <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/services" {% if domain == 'services' %}aria-current="page"{% endif %}>Services</a>
   <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/capabilities" {% if domain == 'capabilities' %}aria-current="page"{% endif %}>Capabilities</a>
   <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/limits" {% if domain == 'limits' %}aria-current="page"{% endif %}>Limits</a>
+  <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/playbooks" {% if domain == 'playbooks' %}aria-current="page"{% endif %}>Playbooks</a>
+  <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/security" {% if domain == 'security' %}aria-current="page"{% endif %}>Security</a>
+  <a href="{{ panel_base }}/policy/{{ snapshot.host_id }}/advanced" {% if domain == 'advanced' %}aria-current="page"{% endif %}>Advanced</a>
 </nav>
 
 <div class="policy-status-region" data-policy-status aria-live="polite">
   {% include "partials/policy_editor.html" %}
 </div>
 <div id="policy-review" class="policy-review-slot" aria-live="polite"></div>
+{% if snapshot.editable and snapshot.rollback_source_review_id and csrf_token %}
+<form class="policy-review-actions policy-persistent-rollback"
+      hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/rollback/review"
+      hx-target="#policy-review" hx-swap="innerHTML">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="source_review_id" value="{{ snapshot.rollback_source_review_id }}">
+  <button type="submit" class="button-secondary">Review rollback</button>
+</form>
+{% endif %}
 {% if snapshot.editable %}
 <dialog class="policy-dialog" data-policy-dirty-dialog>
   <div class="policy-dialog-card">

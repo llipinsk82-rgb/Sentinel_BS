@@ -252,3 +252,36 @@ async def test_git_uses_exact_authorized_repo_as_per_invocation_safe_directory(t
         "--short",
     ]]
     assert "safe.directory=*" not in " ".join(seen[0])
+
+
+@pytest.mark.asyncio
+async def test_privileged_edit_rejects_parent_symlink_swap_after_authorization(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    parent = root / "mutable"
+    parent.mkdir()
+    outside = tmp_path / "outside-race"
+    outside.mkdir()
+    target = parent / "target.txt"
+    outside_target = outside / "target.txt"
+    original_authorize = type(policy).authorize_write
+    swapped = False
+
+    def authorize_then_swap(self, path):
+        nonlocal swapped
+        resolved = original_authorize(self, path)
+        if not swapped:
+            parent.rmdir()
+            parent.symlink_to(outside, target_is_directory=True)
+            swapped = True
+        return resolved
+
+    monkeypatch.setattr(type(policy), "authorize_write", authorize_then_swap)
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    result = await executor.execute(
+        OperationRequest("edit", {"path": str(target), "mode": "write", "content": "owned"})
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code in {"policy_denied", "permission_denied_os", "invalid_request"}
+    assert not outside_target.exists()

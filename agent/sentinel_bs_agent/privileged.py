@@ -9,7 +9,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sentinel_bs_shared.policy_crypto import (PolicyApplyAuthorizationV1, SignatureEnvelopeV1, verify_signed_model)
+from sentinel_bs_shared.policy_crypto import (
+    PolicyApplyAuthorizationV1,
+    PolicyApplyAuthorizationV2,
+    SignatureEnvelopeV1,
+    SignatureValidationError,
+    verify_signed_model,
+)
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 from .config import ConfigManager
@@ -272,9 +278,14 @@ def _execute_policy_apply_request(
         trust = load_root_trust(
             trust_dir, expected_uid=expected_uid, expected_gid=expected_gid
         )
-        authorization = verify_signed_model(
-            trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
-        )
+        try:
+            authorization = verify_signed_model(
+                trust.authority_public_key, envelope, PolicyApplyAuthorizationV2
+            )
+        except SignatureValidationError:
+            authorization = verify_signed_model(
+                trust.authority_public_key, envelope, PolicyApplyAuthorizationV1
+            )
         status, observed = apply_signed_policy(
             envelope, config_path=config_path, trust_dir=trust_dir,
             expected_uid=expected_uid, expected_gid=expected_gid,

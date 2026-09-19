@@ -949,3 +949,89 @@ def test_applied_legacy_review_does_not_offer_unavailable_rollback(tmp_path):
 
     assert response.status_code == 200
     assert "Review rollback" not in response.text
+
+
+@pytest.mark.parametrize("domain", ["commands", "paths", "services", "capabilities", "limits"])
+def test_all_v2_structured_domains_submit_full_authoritative_config(tmp_path, domain):
+    client, backend = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/{domain}")
+
+    assert page.status_code == 200
+    assert 'name="desired_config_json"' in page.text
+    assert 'name="desired_policy_json"' not in page.text
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": _csrf(page.text),
+            "desired_config_json": backend.snapshot_value.config.model_dump_json(exclude_none=False),
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+
+    assert response.status_code == 200
+    assert backend.review_config_calls[-1][1] == backend.snapshot_value.config
+    assert backend.review_calls == []
+
+
+def test_policy_navigation_exposes_all_v2_domains(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+
+    assert page.status_code == 200
+    for domain in ("commands", "paths", "services", "capabilities", "limits", "playbooks", "security", "advanced"):
+        assert f'/policy/{HOST_ID}/{domain}' in page.text
+
+
+def test_policy_page_persistently_exposes_rollback_for_current_applied_v2_review(tmp_path):
+    client, backend = _client(tmp_path)
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        rollback_source_review_id=backend.review_value.review_id,
+    )
+
+    page = client.get(f"/policy/{HOST_ID}/commands")
+
+    assert page.status_code == 200
+    assert "Review rollback" in page.text
+    assert f'hx-post="/policy/{HOST_ID}/rollback/review"' in page.text
+    assert f'name="source_review_id" value="{backend.review_value.review_id}"' in page.text
+
+
+@pytest.mark.asyncio
+async def test_backend_exposes_rollback_only_when_latest_applied_v2_digest_is_current():
+    config = _Backend().snapshot_value.config
+    assert config is not None
+
+    class _Storage:
+        def get_active_policy_apply_for_host(self, host_id: str):
+            assert host_id == HOST_ID
+            return None
+
+        def get_latest_applied_v2_review_for_host(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(
+                review_id="00000000-0000-0000-0000-000000000222",
+                desired_config_digest=DIGEST,
+            )
+
+    class _Service:
+        storage = _Storage()
+
+        async def attest(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(
+                config_document=config,
+                policy_document=config.policy_document(),
+                config_digest=DIGEST,
+            )
+
+    snapshot = await HubPolicyPanelBackend(_Service(), _Registry()).snapshot(HOST_ID)
+    assert snapshot.rollback_source_review_id == "00000000-0000-0000-0000-000000000222"
+
+    _Service.storage.get_latest_applied_v2_review_for_host = lambda _host_id: SimpleNamespace(
+        review_id="00000000-0000-0000-0000-000000000333",
+        desired_config_digest="f" * 64,
+    )
+    stale = await HubPolicyPanelBackend(_Service(), _Registry()).snapshot(HOST_ID)
+    assert stale.rollback_source_review_id is None

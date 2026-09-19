@@ -39,6 +39,7 @@ class PolicyPanelSnapshot:
     state: str = "ready"
     active_apply_id: str | None = None
     config: AgentConfigV1 | None = None
+    rollback_source_review_id: str | None = None
 
     @property
     def version_label(self) -> str:

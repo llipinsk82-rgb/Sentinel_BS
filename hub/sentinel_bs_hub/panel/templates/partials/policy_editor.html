@@ -6,11 +6,7 @@
         hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/review"
         hx-target="#policy-review" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% if domain in ('playbooks', 'security') %}
     <textarea name="desired_config_json" class="policy-json" hidden>{{ desired_config_json }}</textarea>
-    {% else %}
-    <textarea name="desired_policy_json" class="policy-json" hidden>{{ desired_policy_json }}</textarea>
-    {% endif %}
   {% else %}
   <section class="policy-editor policy-editor-readonly" data-policy-editor="{{ domain }}">
   {% endif %}

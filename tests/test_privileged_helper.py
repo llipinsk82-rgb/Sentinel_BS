@@ -387,3 +387,65 @@ def test_policy_apply_helper_has_no_fallible_trust_step_after_config_write(monke
         "request_id": request_id,
         "observed_config_digest": "a" * 64,
     }
+
+
+def test_policy_apply_dispatcher_accepts_v2_authorization(monkeypatch, tmp_path) -> None:
+    import base64
+    from types import SimpleNamespace
+
+    import sentinel_bs_agent.privileged as privileged
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyApplyAuthorizationV1,
+        PolicyApplyAuthorizationV2,
+        SignatureEnvelopeV1,
+        SignatureValidationError,
+    )
+
+    request_id = "00000000-0000-0000-0000-000000000399"
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    envelope = SignatureEnvelopeV1(
+        key_id="fixture-key",
+        payload_b64u=b64u(b"fixture-v2"),
+        signature_b64u=b64u(b"s" * 64),
+    )
+    seen_models = []
+
+    monkeypatch.setattr(
+        privileged,
+        "load_root_trust",
+        lambda *args, **kwargs: SimpleNamespace(authority_public_key=object()),
+    )
+
+    def fake_verify(_key, _envelope, model):
+        seen_models.append(model)
+        if model is PolicyApplyAuthorizationV2:
+            return SimpleNamespace(request_id=request_id)
+        if model is PolicyApplyAuthorizationV1:
+            raise SignatureValidationError("not v1")
+        raise AssertionError(model)
+
+    monkeypatch.setattr(privileged, "verify_signed_model", fake_verify)
+    monkeypatch.setattr(
+        privileged,
+        "apply_signed_policy",
+        lambda *args, **kwargs: ("helper_success", "d" * 64),
+    )
+
+    response = privileged._execute_policy_apply_request(
+        {"kind": "policy_apply", "authorization": envelope.model_dump(mode="json")},
+        config_path=tmp_path / "config.yaml",
+        trust_dir=tmp_path / "trust",
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    assert response == {
+        "ok": True,
+        "status": "helper_success",
+        "request_id": request_id,
+        "observed_config_digest": "d" * 64,
+    }
+    assert seen_models[0] is PolicyApplyAuthorizationV2

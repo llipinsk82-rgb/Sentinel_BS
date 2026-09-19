@@ -129,9 +129,9 @@ def _hidden(text: str, name: str) -> str:
     return html.unescape(match.group(1))
 
 
-def _policy_json(text: str) -> dict[str, object]:
+def _config_json(text: str) -> dict[str, object]:
     match = re.search(
-        r'<textarea name="desired_policy_json"[^>]*>(.*?)</textarea>',
+        r'<textarea name="desired_config_json"[^>]*>(.*?)</textarea>',
         text,
         flags=re.DOTALL,
     )
@@ -301,7 +301,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                     )
                     assert page.status_code == 200
                     assert "Policy version" in page.text
-                    desired = _policy_json(page.text)
+                    desired = _config_json(page.text)
                     desired["allowed_commands"] = []
 
                     review = await browser.post(
@@ -309,7 +309,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                         headers={**panel_headers, "Origin": "https://hub.example"},
                         data={
                             "csrf_token": _csrf(page.text),
-                            "desired_policy_json": json.dumps(desired, separators=(",", ":")),
+                            "desired_config_json": json.dumps(desired, separators=(",", ":")),
                         },
                     )
                     assert review.status_code == 200
