@@ -1,3 +1,15 @@
+# M6 CURRENT — Sentinel_BS direct ChatGPT control plane / SentinelX retirement — 2026-09-19
+
+- Owner reopened the project with one new primary goal: Sentinel_BS must replace SentinelX for normal daily work with ChatGPT. SentinelX is now development/recovery scaffolding only until M6 cutover; it is not the target architecture.
+- Canonical M6 spec: `docs/superpowers/specs/2026-09-19-m6-sentinelx-retirement-design.md`. Canonical M6 implementation plan: `docs/superpowers/plans/2026-09-19-m6-sentinelx-retirement.md`.
+- M6 sequence: direct ChatGPT MCP path -> daily admin parity -> multi-chat/reconnect/idempotency/audit -> independent break-glass -> SentinelX-off cutover -> retirement.
+- Existing production Sentinel_BS remains healthy from the last verified guard: Hub CT103 on release implementation `5d8fa0dba17c12f7bf279e63c8e5397f7e036c98`, fleet 4/4 ONLINE, os1 max timeout 120, Policy Manager OFF. Previous Policy Manager browser mutation/rollback work is owner-deferred, not a technical PASS, and is not a blocker for ordinary administration.
+- First concrete M6.1 gap: `/mcp` is already a remote Streamable HTTP MCP with exactly 10 tools, but external authorization is currently Cloudflare Access assertion based. Native ChatGPT custom MCP expects standard MCP OAuth resource metadata / bearer authorization for private user-scoped access. M6 will keep Cloudflare Access for the human panel and add a separate standards-compliant MCP OAuth boundary.
+- Product entitlement gate discovered from current OpenAI documentation on 2026-09-19: full custom MCP write/modify actions are currently available to ChatGPT Business and Enterprise/Edu; Pro is read/fetch only, and the owner account is currently Plus. Therefore SERVER_READY can be completed technically on Sentinel_BS, but CHATGPT_NATIVE_READY and final SentinelX retirement must not be claimed until an eligible ChatGPT surface can perform the write acceptance. Do not bypass this by disabling auth or embedding static secrets.
+- NEXT: Task 1 of M6 plan, TDD-first OAuth resource/auth boundary + `.well-known` metadata + Nginx route, preserving exact 10 public tools.
+
+---
+
 # R15 FINAL checkpoint — 2026-09-18 00:40 Europe/London
 
 - Canonical Asana CURRENT remains `FINAL: Full source gates + Codex re-review` (`1218542197852509`). Release Gate is CLOSED; production untouched.
