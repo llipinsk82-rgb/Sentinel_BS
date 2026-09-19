@@ -91,6 +91,9 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
     "https://exa|mple.com",
     "https://127.0.0x0.1",
     "https://example.127",
+    "https://127.0.0x1.",
+    "https://example.127.",
+    "https://127.0.0.1.",
 ])
 def test_policy_security_rejects_noncanonical_browser_origin(tmp_path, origin) -> None:
     owners, csrf, signing = _files(tmp_path)

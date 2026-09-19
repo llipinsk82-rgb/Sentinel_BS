@@ -24,6 +24,8 @@ def _has_noncanonical_ipv4_candidate(host: str) -> bool:
     if ":" in host:
         return False
     labels = host.split(".")
+    if len(labels) > 1 and labels[-1] == "":
+        labels = labels[:-1]
     final = labels[-1]
     final_is_number = final.isdigit() or (
         len(final) > 2
