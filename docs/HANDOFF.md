@@ -13,11 +13,11 @@
 - Repo: `llipinsk82-rgb/Sentinel_BS`.
 - Worktree: `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`.
 - Branch: `feature/m5b-policy-manager`.
-- Exact source HEAD / `origin/feature/m5b-policy-manager`: `471e12622ec55d16980f7d86d2fe93c1e0070e2b` (`fix(policy): reject noncanonical ipv4 origins`).
+- Exact source HEAD / `origin/feature/m5b-policy-manager`: `8c492fb7e48e9f2a4902a561534ea1404fac9870` (`fix(policy): reject trailing-dot numeric origins`).
 - Base `main`: `8165195f4e6fe072238a8fb27ff5a328ad2a2650`.
 - Draft PR #1 is open and remains draft; exact PR head will advance to the HANDOFF docs checkpoint after this source commit.
-- M7.2 implementation lineage after initial `c0fdd5a...`: `156d77e...` -> `e7ce3f1...` -> `9739827...` -> `314b201...` -> `471e126...`, driven by independent Codex review findings and TDD fixes.
-- Source/test files were clean immediately after pushing `471e126...`; intentionally preserved untracked `.sentinel-edit-backups/` and `.bak.*` recovery files remain. DO NOT reset/clean/delete them yet.
+- M7.2 implementation lineage after initial `c0fdd5a...`: `156d77e...` -> `e7ce3f1...` -> `9739827...` -> `314b201...` -> `471e126...` -> `8c492fb...`, driven by independent Codex review findings and TDD fixes.
+- Source/test files were clean immediately after pushing `8c492fb...`; intentionally preserved untracked `.sentinel-edit-backups/` and `.bak.*` recovery files remain. DO NOT reset/clean/delete them yet.
 
 ## M7.1 — DONE / PUSHED
 
@@ -31,10 +31,10 @@
 ## M7.2 — SOURCE GREEN / EXACT-HEAD CODEX REVIEW PENDING — DO NOT RESET OR CLEAN
 
 - Current task: `M7.2 — Policy Manager v2: authoritative config editor, review/apply/rollback`.
-- Initial full-config V2 implementation landed at `c0fdd5a...`; successive independent Codex rounds found real edge cases that were fixed with TDD. Current exact source head is `471e126...`.
+- Initial full-config V2 implementation landed at `c0fdd5a...`; successive independent Codex rounds found real edge cases that were fixed with TDD. Current exact source head is `8c492fb...`.
 - Current branch includes: full `AgentConfigV1` V2 authority; V1 compatibility; full-config structured/Advanced editing; immutable base/desired review storage; semantic diff/risk; stale-review CAS conflict; bounded unknown recovery; audited fresh-review rollback; V2 privileged dispatch; descriptor-safe root edits; safe append creation; nonblocking special-file enforcement; dynamic policy-authorized home-path compatibility; runtime/installer browser-canonical public-Origin validation.
-- Exact `314b201...` Codex review found one further P2: WHATWG IPv4 `ends in a number` cases such as `127.0.0x0.1` and `example.127` were accepted by Python `urlsplit()` but browser-canonicalized/rejected. TDD RED was exactly 4 failures (2 origins x runtime+installer). Exact `471e126...` now accepts only canonical four-component decimal IPv4 when a hostname ends in a numeric label and fails closed on the noncanonical candidates.
-- Fresh exact-source gates at `471e126...`: Python 3.12 root full suite `614/614 PASS`; Python 3.13 root full suite `614/614 PASS`; affected `test_policy_panel_security.py + test_installer_layout.py` = `93/93 PASS` on both; targeted origin regression = `44/44 PASS` on both; `pip check` PASS x2; root `compileall -f` PASS x2; `systemd-analyze verify` PASS; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
+- Exact `57ff376...` Codex review found one further P2: trailing-root-dot numeric IPv4 candidates such as `127.0.0x1.` and `example.127.` bypassed the `ends in a number` helper because the final split label was empty. TDD RED reproduced exactly 4 failures (2 reported origins x runtime+installer); WHATWG reference also confirmed canonical IPv4 with a trailing dot is browser-canonicalized, and that case was added to regression coverage (it was already rejected by existing validation). Exact `8c492fb...` removes only the terminal empty label before the numeric-candidate test.
+- Fresh exact-source gates at `8c492fb...`: Python 3.12 root full suite `620/620 PASS`; Python 3.13 root full suite `620/620 PASS`; affected `test_policy_panel_security.py + test_installer_layout.py` = `99/99 PASS` on both; targeted origin regression = `50/50 PASS` on both; `pip check` PASS x2; root `compileall -f` PASS x2; `systemd-analyze verify` PASS; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
 - Fresh exact-head `@codex` whole-branch review must be requested after the HANDOFF checkpoint commit so the reviewed SHA is the final branch head. Verdict remains PENDING until that review returns.
 - M7.2 is NOT complete until the exact-head review is clean, the exact release passes deterministic artifact/release checks, disabled-mode Hub + os1 live smoke passes, and the controlled restrictive apply + fresh-review rollback drill passes.
 
@@ -45,18 +45,18 @@
 - `sentinel-bs-hub.service` = active, `NRestarts=0`.
 - Local Hub `/healthz` = `{"ok":true,"service":"sentinel-bs-hub","protocol_version":1}`.
 - Fresh read-only Hub DB shows all four managed hosts (`blackserv.eu`, `franek.blackserv.eu`, `os1.blackserv.eu`, `os2.blackserv.eu`) `online` with advancing heartbeats during this guard.
-- Direct root SSH to `os1` timed out during this guard; therefore its exact current release/service state is freshly `NOT_VERIFIED` from the host itself even though Hub connectivity is GREEN. Do not infer its release from older checkpoints.
-- Earlier HANDOFF text claiming current live Hub/os1 `c0fdd5a...` is stale historical evidence, not the present production state. Current source `471e126...` has NOT been deployed in this cycle.
-- The previously prepared exact-`9739827...` deterministic artifact is obsolete for deployment because later Codex origin-validator findings changed source. Build a new exact-head artifact only after the final `471e126...` + HANDOFF checkpoint review gate is clean.
+- Public SSH alias `os1` resolves through Cloudflare and TCP/22 is unavailable there, so no host-key bypass was used. Canonical inventory identifies os1 as VM100 `192.168.0.100`; Proxmox QEMU Guest Agent `ping` PASS and read-only host-side verification reports hostname `os1.blackserv.eu`, exact current Sentinel_BS release `156d77eb7458cc9296dcc5f658ba15f5323dbdcc`, `sentinel-bs-agent.service` active/running with `NRestarts=0`, `sentinel-bs-privileged.socket` active/running, and `/etc/sentinel-bs/config.yaml` SHA-256 `6da5233201d05a51aba024a71120893ec52739f2c70c87af8df73b1ee588874b`.
+- Earlier HANDOFF text claiming current live Hub/os1 `c0fdd5a...` is stale historical evidence, not the present production state. Current source `8c492fb...` has NOT been deployed in this cycle.
+- The previously prepared exact-`9739827...` deterministic artifact is obsolete for deployment because later Codex origin-validator findings changed source. Build a new exact-head artifact only after the final `8c492fb...` + HANDOFF checkpoint review gate is clean.
 - No Policy Manager live config mutation was performed in this cycle. PM remains OFF.
 
 ## Asana / Codex — FRESH VERIFIED
 
 - Asana project: `Sentinel_BS — CTO Control Loop`, project GID `1218541828246152`.
 - M7.1 task GID `1218654246151184` is COMPLETE with pushed SHA `6f5ea77...` and dual-runtime 564/564 evidence.
-- M7.2 task GID `1218654304397724` remains CURRENT/incomplete. Existing comment GID `1218656247767302` records the prior exact `314b201...` checkpoint and current production `156d77e...`; a fresh exact-`471e126...` evidence comment is still to be posted after this HANDOFF checkpoint is committed. Do not mark DONE before controlled apply + rollback acceptance.
+- M7.2 task GID `1218654304397724` remains CURRENT/incomplete. Asana comments `1218656404999519` and `1218656331978671` record the prior `57ff376...` review cycle, current production `156d77e...`, PM OFF, and fresh os1 QEMU-Guest-Agent verification. A fresh exact-`8c492fb...` evidence comment is still to be posted after this HANDOFF checkpoint is committed. Do not mark DONE before controlled apply + rollback acceptance.
 - Draft PR #1 is open/draft; base remains `8165195...`. PR head will advance to the HANDOFF docs checkpoint commit before the next exact-head Codex request.
-- Fresh exact-head Codex whole-branch review for the final HANDOFF checkpoint SHA is PENDING. Production remains freshly verified at `156d77e...`, PM OFF.
+- Exact `57ff376...` Codex review returned `BLOCKER=0, IMPORTANT=1, RELEASE_READY=no` for trailing-dot numeric candidates; source fix is pushed at `8c492fb...`. Fresh exact-head Codex whole-branch review for the final HANDOFF checkpoint SHA is PENDING. Production remains freshly verified at `156d77e...`, PM OFF.
 
 ## Known problems / RED FLAGS
 
@@ -69,20 +69,20 @@
 
 ## NOT_VERIFIED / UNKNOWN
 
-- Fresh Codex verdict for the final HANDOFF checkpoint containing source `471e126...`: PENDING.
-- Exact os1 host-side current release/service state: NOT_VERIFIED in this guard because direct root SSH timed out; Hub sees os1 online with a fresh heartbeat.
-- Exact-head deterministic release artifact for current source `471e126...`: NOT BUILT yet; prior `9739827...` artifact is obsolete after later review findings.
-- Disabled-mode deployment/smoke of exact current source `471e126...`: NOT RUN.
+- Fresh Codex verdict for the final HANDOFF checkpoint containing source `8c492fb...`: PENDING.
+- Exact os1 host-side current release/service state is FRESH VERIFIED via Proxmox QEMU Guest Agent: release `156d77e...`, Agent active/running with `NRestarts=0`, privileged socket active/running, config SHA-256 `6da5233201d05a51aba024a71120893ec52739f2c70c87af8df73b1ee588874b`.
+- Exact-head deterministic release artifact for current source `8c492fb...`: NOT BUILT yet; prior `9739827...` artifact is obsolete after later review findings.
+- Disabled-mode deployment/smoke of exact current source `8c492fb...`: NOT RUN.
 - Controlled reversible M7.2 live config apply + hot publication + rollback: NOT RUN; production PM remains OFF and owner-authenticated mutation still requires verified Cloudflare Access owner `user_uuid/sub`.
 - Fresh authenticated browser visual smoke after Policy Manager enable: NOT RUN.
 - Standalone Node/JS parser check: NOT RUN because Node is absent; route/template/JS contract tests remain GREEN.
 
 ## EXACT NEXT STEP
 
-1. Keep production CT103 on verified `156d77e...` with `SENTINEL_BS_POLICY_MANAGER_MODE=off`; do not deploy or mutate policy while the final HANDOFF checkpoint containing source `471e126...` is under exact-head Codex review.
+1. Keep production CT103 and os1 on freshly verified `156d77e...` with `SENTINEL_BS_POLICY_MANAGER_MODE=off`; do not deploy or mutate policy while the final HANDOFF checkpoint containing source `8c492fb...` is under exact-head Codex review.
 2. Read the fresh Codex exact-head verdict. Any new actionable BLOCKER/IMPORTANT => reproduce TDD RED, fix, dual-runtime full gates, commit/push, request a new exact-head review. Do not bypass this loop.
 3. When exact-head review is clean, build the deterministic release A/B from that exact SHA, verify byte identity, manifest/release id, zero bundled runtime bytecode and break-glass compatibility.
-4. Perform a fresh production rollback/backup preflight from the actually-live state. Re-establish direct os1 access or classify a real blocker; do not infer its release from Hub connectivity alone.
+4. Perform a fresh production rollback/backup preflight from the actually-live state. Use the verified Proxmox QEMU Guest Agent path for os1 host-side checks if public SSH remains proxied; do not weaken SSH host-key verification.
 5. Deploy exact reviewed release with Policy Manager still OFF: Hub first, then os1 pilot. Verify Hub active/NRestarts=0, health, 4/4 online, auth boundaries, break-glass manifests, os1 Agent/socket/root attestation and no config/identity/trust drift.
 6. Only after disabled-mode live smoke is GREEN and the verified owner `user_uuid/sub` is available, enable PM through the reviewed installer and run the restrictive os1 `max_timeout_seconds 120 -> 119` Review -> Apply -> fresh root attestation/hot publication -> fresh-review Rollback -> exact original digest/state sequence.
 7. On full GREEN, update Asana/HANDOFF with exact evidence, mark M7.2 DONE and continue M7.3. On UNKNOWN/CONFLICT/unhealthy state, keep PM OFF and diagnose/rollback before continuing.
