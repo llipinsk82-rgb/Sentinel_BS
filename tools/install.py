@@ -85,6 +85,29 @@ def _validate_mcp_oauth_url(value: str, label: str) -> None:
         raise InstallError(f"{label} must be a valid HTTPS URL")
 
 
+def _has_noncanonical_ipv4_candidate(host: str) -> bool:
+    if ":" in host:
+        return False
+    labels = host.split(".")
+    final = labels[-1]
+    final_is_number = final.isdigit() or (
+        len(final) > 2
+        and final.startswith("0x")
+        and all(char in "0123456789abcdef" for char in final[2:])
+    )
+    if not final_is_number:
+        return False
+    return not (
+        len(labels) == 4
+        and all(
+            label.isdigit()
+            and (label == "0" or not label.startswith("0"))
+            and int(label) <= 255
+            for label in labels
+        )
+    )
+
+
 def _validate_panel_public_origin(value: str) -> None:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise InstallError("invalid panel public origin")
@@ -108,6 +131,7 @@ def _validate_panel_public_origin(value: str) -> None:
         or "%" in parsed.netloc
         or "\\" in raw
         or parsed.hostname.startswith("0x")
+        or _has_noncanonical_ipv4_candidate(parsed.hostname)
         or (":" in parsed.hostname and "." in parsed.hostname)
         or (":" in parsed.hostname and parsed.netloc != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]")
         or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split("."))))

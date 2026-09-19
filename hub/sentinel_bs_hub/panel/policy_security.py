@@ -19,6 +19,30 @@ _FORBIDDEN = "forbidden"
 class PolicySecurityError(ValueError):
     pass
 
+
+def _has_noncanonical_ipv4_candidate(host: str) -> bool:
+    if ":" in host:
+        return False
+    labels = host.split(".")
+    final = labels[-1]
+    final_is_number = final.isdigit() or (
+        len(final) > 2
+        and final.startswith("0x")
+        and all(char in "0123456789abcdef" for char in final[2:])
+    )
+    if not final_is_number:
+        return False
+    return not (
+        len(labels) == 4
+        and all(
+            label.isdigit()
+            and (label == "0" or not label.startswith("0"))
+            and int(label) <= 255
+            for label in labels
+        )
+    )
+
+
 def _b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -36,7 +60,7 @@ def _origin(value: str) -> str:
     raw=value.strip(); parsed=urlsplit(raw)
     try: port=parsed.port
     except ValueError as exc: raise ValueError("invalid panel public origin") from exc
-    if parsed.scheme != "https" or not raw.startswith("https://") or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.netloc.endswith(":") or parsed.netloc != parsed.netloc.lower() or any(ord(char) > 127 for char in parsed.hostname) or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname)) or "%" in parsed.netloc or "\\" in raw or parsed.hostname.startswith("0x") or (":" in parsed.hostname and "." in parsed.hostname) or (":" in parsed.hostname and parsed.netloc != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]") or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split(".")))) or parsed.path not in {"","/"} or parsed.query or parsed.fragment:
+    if parsed.scheme != "https" or not raw.startswith("https://") or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.netloc.endswith(":") or parsed.netloc != parsed.netloc.lower() or any(ord(char) > 127 for char in parsed.hostname) or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname)) or "%" in parsed.netloc or "\\" in raw or parsed.hostname.startswith("0x") or _has_noncanonical_ipv4_candidate(parsed.hostname) or (":" in parsed.hostname and "." in parsed.hostname) or (":" in parsed.hostname and parsed.netloc != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]") or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split(".")))) or parsed.path not in {"","/"} or parsed.query or parsed.fragment:
         raise ValueError("invalid panel public origin")
     return raw[:-1] if parsed.path == "/" else raw
 
