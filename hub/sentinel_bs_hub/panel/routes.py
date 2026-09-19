@@ -25,6 +25,7 @@ from .policy_security import (
 )
 from .operations import (
     MUTATING_OPERATIONS,
+    OPERATION_EXAMPLES,
     OPERATIONS,
     PanelOperationsError,
     dispatch_operation,
@@ -353,6 +354,7 @@ def build_panel_app(
                 "hosts": hosts,
                 "operations": OPERATIONS,
                 "mutating_operations": MUTATING_OPERATIONS,
+                "operation_examples": OPERATION_EXAMPLES,
                 "csrf_token": token,
                 "result": None,
                 "selected_host": "",
@@ -404,6 +406,7 @@ def build_panel_app(
                 "hosts": hosts,
                 "operations": OPERATIONS,
                 "mutating_operations": MUTATING_OPERATIONS,
+                "operation_examples": OPERATION_EXAMPLES,
                 "csrf_token": next_token,
                 "result": result,
                 "selected_host": host_id,

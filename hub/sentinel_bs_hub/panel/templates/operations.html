@@ -6,10 +6,10 @@
 </header>
 <section class="panel-card">
   <p>Ta strona korzysta z tego samego brokera, polityk i audytu co MCP. Mutacje wymagają wpisania <code>CONFIRM</code>.</p>
-  <form method="post" action="{{ panel_base }}/operations/run" class="filters operations-form">
+  <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="filters operations-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label><span>Host</span>
-      <select name="host_id">
+      <select id="operations-host" name="host_id">
         <option value="">— none / all —</option>
         {% for host in hosts %}
           {% set hid = host.host_id %}
@@ -18,20 +18,29 @@
       </select>
     </label>
     <label><span>Operation</span>
-      <select name="operation">
+      <select id="operations-operation" name="operation">
         {% for operation in operations %}
           <option value="{{ operation }}"{% if selected_operation == operation %} selected{% endif %}>{{ operation }}</option>
         {% endfor %}
       </select>
     </label>
     <label class="operations-payload"><span>Payload JSON</span>
-      <textarea name="payload_json" rows="12" spellcheck="false">{{ payload_json }}</textarea>
+      <textarea id="operations-payload" name="payload_json" rows="12" spellcheck="false">{{ payload_json }}</textarea>
     </label>
     <label><span>Mutation confirmation</span>
-      <input type="text" name="confirmation" autocomplete="off" placeholder="CONFIRM">
+      <input id="operations-confirmation" type="text" name="confirmation" autocomplete="off" placeholder="CONFIRM">
     </label>
-    <button type="submit">Run operation</button>
+    <button id="operations-run" type="submit">Run operation</button>
   </form>
+</section>
+<section id="operations-contract" class="panel-card" aria-label="Operation payload examples">
+  <h2>Operation payload examples</h2>
+  {% for operation in operations %}
+  <div data-operation-hint="1" data-operation="{{ operation }}" data-mutating="{{ 'true' if operation in mutating_operations else 'false' }}">
+    <strong>{{ operation }}</strong>{% if operation in mutating_operations %} <span>· requires CONFIRM</span>{% endif %}
+    <pre id="operation-example-{{ operation }}" class="mono">{{ operation_examples[operation] | tojson }}</pre>
+  </div>
+  {% endfor %}
 </section>
 {% if result is not none %}
 <section class="panel-card">

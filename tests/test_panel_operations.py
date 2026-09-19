@@ -213,3 +213,41 @@ def test_operations_dispatches_complete_daily_matrix():
         assert response.status_code == 200, (operation, response.text)
     assert [item[1] for item in operations.calls] == [item[0] for item in cases]
     assert all(item[0] == "panel:owner-sub" for item in operations.calls)
+
+
+def test_operations_page_is_browser_automation_ready():
+    response = _client(subject="owner-sub", operations=RecordingOperations()).get("/operations")
+    assert response.status_code == 200
+    html = response.text
+    for marker in (
+        'id="operations-form"',
+        'id="operations-host"',
+        'id="operations-operation"',
+        'id="operations-payload"',
+        'id="operations-confirmation"',
+        'id="operations-run"',
+    ):
+        assert marker in html
+    expected = {
+        "hosts_list": "{}",
+        "host_capabilities": "{}",
+        "host_read": '{"path":"/etc/os-release"}',
+        "host_exec": '{"argv":["hostname"]}',
+        "host_script_run": '{"interpreter":"python3","content":"print(\"ok\")"}',
+        "host_edit": '{"path":"/opt/sentinel-bs-smoke.txt","operation":"write","content":"ok"}',
+        "host_service": '{"service":"sentinel-agent","action":"is-active"}',
+        "host_git": '{"operation":"status","path":"/opt/repo"}',
+        "job_get": '{"job_id":"job-id"}',
+        "audit_recent": '{"limit":10}',
+    }
+    assert html.count('data-operation-hint=') == 10
+    for operation, example in expected.items():
+        assert f'data-operation="{operation}"' in html
+        assert f'id="operation-example-{operation}"' in html
+        for fragment in example.replace('\\"', '"').strip('{}').split(','):
+            if fragment:
+                assert fragment.split(':', 1)[0].strip('"') in html
+    for operation in ("host_exec", "host_script_run", "host_edit", "host_service", "host_git"):
+        assert f'data-operation="{operation}" data-mutating="true"' in html
+    for operation in ("hosts_list", "host_capabilities", "host_read", "job_get", "audit_recent"):
+        assert f'data-operation="{operation}" data-mutating="false"' in html

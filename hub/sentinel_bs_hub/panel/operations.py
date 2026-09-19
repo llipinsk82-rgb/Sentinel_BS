@@ -22,6 +22,18 @@ OPERATIONS = (
     "audit_recent",
 )
 MUTATING_OPERATIONS = frozenset({"host_exec", "host_script_run", "host_edit", "host_service", "host_git"})
+OPERATION_EXAMPLES = {
+    "hosts_list": {},
+    "host_capabilities": {},
+    "host_read": {"path": "/etc/os-release"},
+    "host_exec": {"argv": ["hostname"]},
+    "host_script_run": {"interpreter": "python3", "content": "print(\"ok\")"},
+    "host_edit": {"path": "/opt/sentinel-bs-smoke.txt", "operation": "write", "content": "ok"},
+    "host_service": {"service": "sentinel-agent", "action": "is-active"},
+    "host_git": {"operation": "status", "path": "/opt/repo"},
+    "job_get": {"job_id": "job-id"},
+    "audit_recent": {"limit": 10},
+}
 
 
 class PanelOperationsError(ValueError):
