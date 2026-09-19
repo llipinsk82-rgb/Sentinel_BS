@@ -67,6 +67,24 @@ def _owner_subjects_from_source(path: Path) -> str:
         raise InstallError("invalid panel owner subjects source") from exc
 
 
+def _validate_mcp_oauth_url(value: str, label: str) -> None:
+    raw = value.strip()
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError as exc:
+        raise InstallError(f"{label} must be a valid HTTPS URL") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or port not in {None, 443}
+    ):
+        raise InstallError(f"{label} must be a valid HTTPS URL")
+
+
 def _validate_panel_public_origin(value: str) -> None:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise InstallError("invalid panel public origin")
@@ -524,6 +542,10 @@ def _prepare_persistent_layout(
     mcp_trusted_proxy_cidrs: str,
     cf_access_team_domain: str,
     cf_access_aud: str,
+    oauth_issuer_url: str,
+    oauth_resource_url: str,
+    oauth_jwks_uri: str,
+    oauth_scopes: str,
     panel_auth_mode: str,
     panel_trusted_proxy_cidrs: str,
     panel_cf_team_domain: str,
@@ -558,6 +580,14 @@ def _prepare_persistent_layout(
             raise InstallError("hub bind port must be 1..65535")
         if not mcp_allowed_hosts.strip():
             raise InstallError("MCP allowed hosts must not be blank")
+        if mcp_public_auth not in {"off", "cloudflare-access", "oauth"}:
+            raise InstallError("MCP public auth must be off, cloudflare-access or oauth")
+        if mcp_public_auth == "oauth":
+            if not oauth_issuer_url.strip() or not oauth_resource_url.strip() or not oauth_jwks_uri.strip():
+                raise InstallError("MCP OAuth configuration is incomplete")
+            _validate_mcp_oauth_url(oauth_issuer_url, "MCP OAuth issuer")
+            _validate_mcp_oauth_url(oauth_resource_url, "MCP OAuth resource URL")
+            _validate_mcp_oauth_url(oauth_jwks_uri, "MCP OAuth JWKS URI")
         if policy_manager_mode not in {"off", "enabled"}:
             raise InstallError("policy manager mode must be off or enabled")
         if policy_manager_mode == "enabled":
@@ -588,6 +618,14 @@ def _prepare_persistent_layout(
                 raise InstallError("panel Cloudflare Access configuration is incomplete")
             if cf_access_aud.strip() and panel_cf_access_aud.strip() == cf_access_aud.strip():
                 raise InstallError("panel Access AUD must differ from MCP Access AUD")
+        oauth_env = ""
+        if mcp_public_auth == "oauth":
+            oauth_env = (
+                f"SENTINEL_BS_MCP_OAUTH_ISSUER={oauth_issuer_url}\n"
+                f"SENTINEL_BS_MCP_OAUTH_RESOURCE_URL={oauth_resource_url}\n"
+                f"SENTINEL_BS_MCP_OAUTH_JWKS_URI={oauth_jwks_uri}\n"
+                f"SENTINEL_BS_MCP_OAUTH_SCOPES={oauth_scopes}\n"
+            )
         _write_atomic(
             etc_dir / "hub.env",
             (
@@ -600,7 +638,8 @@ def _prepare_persistent_layout(
                 f"SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS={mcp_trusted_proxy_cidrs}\n"
                 f"SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN={cf_access_team_domain}\n"
                 f"SENTINEL_BS_CF_ACCESS_AUD={cf_access_aud}\n"
-                f"SENTINEL_BS_PANEL_AUTH_MODE={panel_auth_mode}\n"
+                + oauth_env
+                + f"SENTINEL_BS_PANEL_AUTH_MODE={panel_auth_mode}\n"
                 f"SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS={panel_trusted_proxy_cidrs}\n"
                 f"SENTINEL_BS_PANEL_CF_TEAM_DOMAIN={panel_cf_team_domain}\n"
                 f"SENTINEL_BS_PANEL_CF_ACCESS_AUD={panel_cf_access_aud}\n"
@@ -719,6 +758,10 @@ def install_release(
     mcp_trusted_proxy_cidrs: str = "",
     cf_access_team_domain: str = "",
     cf_access_aud: str = "",
+    oauth_issuer_url: str = "",
+    oauth_resource_url: str = "",
+    oauth_jwks_uri: str = "",
+    oauth_scopes: str = "",
     panel_auth_mode: str = "off",
     panel_trusted_proxy_cidrs: str = "",
     panel_cf_team_domain: str = "",
@@ -789,6 +832,10 @@ def install_release(
             mcp_trusted_proxy_cidrs=mcp_trusted_proxy_cidrs,
             cf_access_team_domain=cf_access_team_domain,
             cf_access_aud=cf_access_aud,
+            oauth_issuer_url=oauth_issuer_url,
+            oauth_resource_url=oauth_resource_url,
+            oauth_jwks_uri=oauth_jwks_uri,
+            oauth_scopes=oauth_scopes,
             panel_auth_mode=panel_auth_mode,
             panel_trusted_proxy_cidrs=panel_trusted_proxy_cidrs,
             panel_cf_team_domain=panel_cf_team_domain,
@@ -876,11 +923,15 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--hub-bind-port", type=int, default=8780)
     install.add_argument("--mcp-allowed-hosts", default=DEFAULT_MCP_ALLOWED_HOSTS)
     install.add_argument("--mcp-allowed-origins", default=DEFAULT_MCP_ALLOWED_ORIGINS)
-    install.add_argument("--mcp-public-auth", choices=["off", "cloudflare-access"], default="off")
+    install.add_argument("--mcp-public-auth", choices=["off", "cloudflare-access", "oauth"], default="off")
     install.add_argument("--mcp-trusted-internal-cidrs", default=DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS)
     install.add_argument("--mcp-trusted-proxy-cidrs", default="")
     install.add_argument("--cf-access-team-domain", default="")
     install.add_argument("--cf-access-aud", default="")
+    install.add_argument("--mcp-oauth-issuer", default="")
+    install.add_argument("--mcp-oauth-resource-url", default="")
+    install.add_argument("--mcp-oauth-jwks-uri", default="")
+    install.add_argument("--mcp-oauth-scopes", default="")
     install.add_argument("--panel-auth-mode", choices=["off", "cloudflare-access"], default="off")
     install.add_argument("--panel-trusted-proxy-cidrs", default="")
     install.add_argument("--panel-cf-team-domain", default="")
@@ -923,6 +974,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             mcp_trusted_proxy_cidrs=args.mcp_trusted_proxy_cidrs,
             cf_access_team_domain=args.cf_access_team_domain,
             cf_access_aud=args.cf_access_aud,
+            oauth_issuer_url=args.mcp_oauth_issuer,
+            oauth_resource_url=args.mcp_oauth_resource_url,
+            oauth_jwks_uri=args.mcp_oauth_jwks_uri,
+            oauth_scopes=args.mcp_oauth_scopes,
             panel_auth_mode=args.panel_auth_mode,
             panel_trusted_proxy_cidrs=args.panel_trusted_proxy_cidrs,
             panel_cf_team_domain=args.panel_cf_team_domain,

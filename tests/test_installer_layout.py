@@ -1216,3 +1216,83 @@ def test_hub_policy_manager_rejects_duplicate_owner_subject_flags(tmp_path) -> N
             panel_owner_subjects=["owner-a", "owner-a"],
             no_systemctl=True, venv_builder=_fake_venv_builder,
         )
+
+
+
+def test_hub_staging_layout_persists_oauth_public_auth_configuration(tmp_path) -> None:
+    source = _release(tmp_path, "4" * 40)
+    root = tmp_path / "root-oauth"
+
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        mcp_public_auth="oauth",
+        mcp_trusted_internal_cidrs="127.0.0.0/8,::1/128",
+        mcp_trusted_proxy_cidrs="192.168.1.100/32",
+        oauth_issuer_url="https://auth.example.test/",
+        oauth_resource_url="https://mcp.blackserv.eu/mcp",
+        oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        oauth_scopes="sentinel:read,sentinel:write",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    hub_env = (root / "etc/sentinel-bs/hub.env").read_text()
+    assert "SENTINEL_BS_MCP_PUBLIC_AUTH=oauth\n" in hub_env
+    assert "SENTINEL_BS_MCP_OAUTH_ISSUER=https://auth.example.test/\n" in hub_env
+    assert "SENTINEL_BS_MCP_OAUTH_RESOURCE_URL=https://mcp.blackserv.eu/mcp\n" in hub_env
+    assert "SENTINEL_BS_MCP_OAUTH_JWKS_URI=https://auth.example.test/.well-known/jwks.json\n" in hub_env
+    assert "SENTINEL_BS_MCP_OAUTH_SCOPES=sentinel:read,sentinel:write\n" in hub_env
+
+
+def test_installer_parser_accepts_oauth_public_auth_configuration() -> None:
+    from tools.install import build_parser
+
+    args = build_parser().parse_args([
+        "install", "--role", "hub",
+        "--mcp-public-auth", "oauth",
+        "--mcp-oauth-issuer", "https://auth.example.test/",
+        "--mcp-oauth-resource-url", "https://mcp.blackserv.eu/mcp",
+        "--mcp-oauth-jwks-uri", "https://auth.example.test/.well-known/jwks.json",
+        "--mcp-oauth-scopes", "sentinel:read,sentinel:write",
+    ])
+
+    assert args.mcp_public_auth == "oauth"
+    assert args.mcp_oauth_issuer == "https://auth.example.test/"
+    assert args.mcp_oauth_resource_url == "https://mcp.blackserv.eu/mcp"
+    assert args.mcp_oauth_jwks_uri == "https://auth.example.test/.well-known/jwks.json"
+    assert args.mcp_oauth_scopes == "sentinel:read,sentinel:write"
+
+
+
+def test_hub_oauth_public_auth_rejects_incomplete_configuration(tmp_path) -> None:
+    source = _release(tmp_path, "3" * 40)
+    with pytest.raises(InstallError, match="OAuth configuration is incomplete"):
+        install_release(
+            source,
+            target_root=tmp_path / "root-oauth-incomplete",
+            role="hub",
+            mcp_public_auth="oauth",
+            oauth_issuer_url="https://auth.example.test/",
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+
+def test_hub_oauth_public_auth_rejects_non_https_urls(tmp_path) -> None:
+    source = _release(tmp_path, "2" * 40)
+    with pytest.raises(InstallError, match="OAuth issuer must be a valid HTTPS URL"):
+        install_release(
+            source,
+            target_root=tmp_path / "root-oauth-http",
+            role="hub",
+            mcp_public_auth="oauth",
+            oauth_issuer_url="http://auth.example.test/",
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
