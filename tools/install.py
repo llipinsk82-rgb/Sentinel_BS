@@ -104,6 +104,7 @@ def _validate_panel_public_origin(value: str) -> None:
         or parsed.netloc.endswith(":")
         or parsed.netloc != parsed.netloc.lower()
         or any(ord(char) > 127 for char in parsed.hostname)
+        or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname))
         or "%" in parsed.netloc
         or "\\" in raw
         or parsed.hostname.startswith("0x")

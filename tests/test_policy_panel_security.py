@@ -84,6 +84,11 @@ def test_security_files_fail_closed_on_group_writable_parent(tmp_path):
     "https://[::ffff:127.0.0.1]",
     "https://127.000.0.1",
     "https://%68ub.example",
+    "https://exa mple.com",
+    "https://exa<mple.com",
+    "https://exa>mple.com",
+    "https://exa^mple.com",
+    "https://exa|mple.com",
 ])
 def test_policy_security_rejects_noncanonical_browser_origin(tmp_path, origin) -> None:
     owners, csrf, signing = _files(tmp_path)
