@@ -7,6 +7,7 @@ allowed_commands:
   - df
   - free
   - journalctl
+  - python3
 
 file_ops:
   paths:
@@ -23,7 +24,15 @@ file_ops:
     - path: /home/debian
       access: rw
 
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active]
+    privileged: true
+
 features:
+  script_run: true
+  services: true
   exec: true
   files: true
   git: true

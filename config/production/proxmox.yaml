@@ -6,6 +6,7 @@ allowed_commands:
   - uptime
   - df
   - free
+  - python3
   - command: pct
     allowed_subcommands: [list, status, start, reboot]
     privileged: true
@@ -26,7 +27,15 @@ file_ops:
     - path: /var/log
       access: r
 
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active]
+    privileged: true
+
 features:
+  script_run: true
+  services: true
   exec: true
   files: true
   heartbeat: true
