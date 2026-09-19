@@ -1,5 +1,7 @@
 import asyncio
+import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -299,3 +301,44 @@ async def test_privileged_append_creates_missing_allowed_file(tmp_path) -> None:
 
     assert result.status is ExecutionStatus.SUCCESS
     assert target.read_text(encoding="utf-8") == "first\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "extra"),
+    [
+        ("write", {}),
+        ("append", {}),
+        ("replace", {"old": "old"}),
+    ],
+)
+async def test_privileged_edit_rejects_fifo_without_blocking(tmp_path, mode, extra) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / f"{mode}.fifo"
+    os.mkfifo(target)
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    release = threading.Event()
+    had_to_unblock = threading.Event()
+
+    def release_blocking_open() -> None:
+        if not release.wait(timeout=0.35):
+            had_to_unblock.set()
+        fd = os.open(target, os.O_RDWR | os.O_NONBLOCK)
+        os.close(fd)
+
+    helper = threading.Thread(target=release_blocking_open, daemon=True)
+    helper.start()
+    result = await executor.execute(
+        OperationRequest(
+            "edit",
+            {"path": str(target), "mode": mode, "content": "new", **extra},
+        )
+    )
+    release.set()
+    helper.join(timeout=1)
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+    assert not helper.is_alive()
+    assert not had_to_unblock.is_set()

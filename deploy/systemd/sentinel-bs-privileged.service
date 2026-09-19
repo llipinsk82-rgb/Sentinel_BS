@@ -11,6 +11,5 @@ Group=root
 ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-privileged
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=read-only
-ReadWritePaths=-/home/debian
+ProtectHome=no
 UMask=0077

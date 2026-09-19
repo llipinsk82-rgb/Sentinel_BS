@@ -325,7 +325,12 @@ class OperationExecutor:
 
     @staticmethod
     def _existing_file_stat(parent_fd: int, name: str):
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
         try:
             fd = os.open(name, flags, dir_fd=parent_fd)
         except FileNotFoundError:
@@ -370,6 +375,7 @@ class OperationExecutor:
         flags = (
             os.O_WRONLY
             | os.O_APPEND
+            | getattr(os, "O_NONBLOCK", 0)
             | getattr(os, "O_CLOEXEC", 0)
             | getattr(os, "O_NOFOLLOW", 0)
         )
@@ -438,7 +444,11 @@ class OperationExecutor:
                 if not isinstance(old, str) or not old:
                     raise ValueError("replace.old must be non-empty text")
                 try:
-                    fd = os.open(name, os.O_RDONLY | nofollow | cloexec, dir_fd=parent_fd)
+                    fd = os.open(
+                        name,
+                        os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | nofollow | cloexec,
+                        dir_fd=parent_fd,
+                    )
                 except OSError as exc:
                     raise PolicyDenied("unsafe write target") from exc
                 try:
