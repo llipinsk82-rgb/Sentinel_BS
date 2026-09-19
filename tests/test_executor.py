@@ -222,3 +222,33 @@ async def test_git_supports_safe_actions_and_denies_dangerous(tmp_path) -> None:
     )
     assert denied.status is ExecutionStatus.FAILED
     assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_git_uses_exact_authorized_repo_as_per_invocation_safe_directory(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-safe"
+    repo.mkdir()
+    executor = OperationExecutor(policy)
+    seen = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        seen.append(argv)
+        return executor._success_result(stdout="", started_at=0.0)
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest("git", {"repo_path": str(repo), "action": "status"})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert seen == [[
+        "git",
+        "-c",
+        f"safe.directory={repo.resolve()}",
+        "-C",
+        str(repo.resolve()),
+        "status",
+        "--short",
+    ]]
+    assert "safe.directory=*" not in " ".join(seen[0])

@@ -250,7 +250,7 @@ class OperationExecutor:
         if not isinstance(repo_path, str) or not isinstance(action, str):
             raise ValueError("git repo_path/action are required")
         repo = self.policy.authorize_git(repo_path, action)
-        base = ["git", "-C", str(repo)]
+        base = ["git", "-c", f"safe.directory={repo}", "-C", str(repo)]
 
         if action == "status":
             argv = base + ["status", "--short"]
