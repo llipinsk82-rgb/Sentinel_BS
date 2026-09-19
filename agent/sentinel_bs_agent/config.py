@@ -38,7 +38,7 @@ class AgentConfigSnapshot:
 
 class ConfigManager:
     _ALLOWED_SERVICE_ACTIONS = frozenset(
-        {"status", "start", "stop", "restart", "reload", "is-active"}
+        {"status", "start", "stop", "restart", "reload", "is-active", "is-enabled"}
     )
 
     def __init__(self, path: str | Path) -> None:

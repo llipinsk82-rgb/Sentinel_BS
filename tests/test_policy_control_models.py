@@ -259,3 +259,130 @@ def test_agent_config_v1_rejects_runtime_unloadable_paths() -> None:
             AgentConfigV1.model_validate(
                 {"file_ops": {"paths": [{"path": path, "access": "r"}]}}
             )
+
+
+def test_agent_config_v1_accepts_playbooks_security_and_service_is_enabled() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {
+            "services": {
+                "agent": {
+                    "unit": "sentinel-bs-agent.service",
+                    "actions": ["status", "restart", "is-active", "is-enabled"],
+                    "privileged": True,
+                }
+            },
+            "playbooks": {
+                "systemd_debug": {
+                    "description": "Inspect managed systemd services.",
+                    "when": "The operator asks for a service health snapshot.",
+                    "steps": ["Inspect the agent service.", "Inspect each managed service."],
+                    "requires": ["Managed services must be declared in services."],
+                    "notes": ["Start with read-only actions."],
+                }
+            },
+            "security": {
+                "trusted_fetch_hosts": ["drop.blackserv.eu", "github.com"],
+                "file_url_timeout_seconds": 15,
+            },
+        }
+    )
+
+    assert config.services["agent"].actions == (
+        "is-active",
+        "is-enabled",
+        "restart",
+        "status",
+    )
+    assert config.playbooks["systemd_debug"].steps == (
+        "Inspect the agent service.",
+        "Inspect each managed service.",
+    )
+    assert config.security.trusted_fetch_hosts == ("drop.blackserv.eu", "github.com")
+    assert config.security.file_url_timeout_seconds == 15
+
+
+def test_agent_config_v1_rejects_invalid_playbook_and_fetch_host_policy() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate(
+            {
+                "playbooks": {
+                    "bad": {
+                        "description": "x",
+                        "when": "y",
+                        "steps": [],
+                    }
+                }
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate(
+            {"security": {"trusted_fetch_hosts": ["https://example.com/path"]}}
+        )
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate(
+            {"security": {"trusted_fetch_hosts": ["GitHub.com", "github.com"]}}
+        )
+
+
+def test_new_empty_sections_do_not_change_legacy_canonical_bytes() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+    canonical_bytes = policy_control.canonical_bytes
+
+    legacy = AgentConfigV1.model_validate({"agent": {"label": "os2"}})
+    explicit_empty = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "playbooks": {},
+            "security": {
+                "trusted_fetch_hosts": [],
+                "file_url_timeout_seconds": 15,
+            },
+        }
+    )
+
+    assert canonical_bytes(explicit_empty) == canonical_bytes(legacy)
+
+
+def test_agent_config_operator_metadata_round_trips_and_policy_projection_excludes_it() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+    sha256_digest = policy_control.sha256_digest
+
+    base = AgentConfigV1.model_validate({"agent": {"label": "os2"}})
+    enriched = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "playbooks": {
+                "health": {
+                    "description": "Inspect host health.",
+                    "when": "The operator asks for health.",
+                    "steps": ["Run uptime."],
+                }
+            },
+            "security": {
+                "trusted_fetch_hosts": ["github.com"],
+                "file_url_timeout_seconds": 15,
+            },
+        }
+    )
+
+    dumped = enriched.model_dump(mode="json")
+    assert "playbooks" in dumped
+    assert "security" in dumped
+    round_tripped = AgentConfigV1.model_validate(dumped)
+    assert sha256_digest(round_tripped) == sha256_digest(enriched)
+
+    policy = enriched.policy_document()
+    policy_payload = policy.model_dump(mode="json")
+    assert "playbooks" not in policy_payload
+    assert "security" not in policy_payload
+    assert sha256_digest(enriched) != sha256_digest(base)

@@ -97,7 +97,7 @@ def test_root_attestation_signs_exact_managed_config(tmp_path) -> None:
     snapshot = ConfigManager(config).load()
     assert snapshot.managed_config is not None
     expected_policy = PolicyDocumentV1.model_validate(
-        snapshot.managed_config.model_dump(exclude={"agent"})
+        snapshot.managed_config.policy_document().model_dump()
     )
     assert signed.host_id == HOST_ID
     assert signed.challenge_id == CHALLENGE_ID

@@ -45,3 +45,32 @@ limits:
   max_write_bytes: 262144
   max_parallel_jobs: 2
   job_cache_size: 128
+
+# Operator/model guidance only; does not grant authority.
+playbooks:
+  inspect_host_health:
+    description: Collect a bounded host health snapshot using already-allowed commands.
+    when: The operator asks whether the host is healthy, slow, or low on resources.
+    steps:
+      - Run uptime, free, and df using host_exec.
+      - Compare the results before drawing a conclusion.
+      - Report findings before proposing any mutation.
+    requires:
+      - uptime, free, and df must remain in allowed_commands.
+    notes:
+      - This playbook does not authorize additional commands.
+  agent_status:
+    description: Inspect the Sentinel_BS Agent service without changing it.
+    when: The operator asks whether the Sentinel_BS Agent is connected or healthy.
+    steps:
+      - Query sentinel-agent with status.
+      - Query sentinel-agent with is-active if a concise state is needed.
+    requires:
+      - sentinel-agent must remain declared in services.
+    notes:
+      - Do not restart unless the service policy explicitly allows restart.
+
+# Remote fetch is disabled by default on production hosts.
+security:
+  trusted_fetch_hosts: []
+  file_url_timeout_seconds: 15

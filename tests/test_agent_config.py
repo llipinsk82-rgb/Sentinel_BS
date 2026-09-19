@@ -135,3 +135,37 @@ def test_file_rule_symlink_alias_does_not_expand_effective_runtime_policy(tmp_pa
     from sentinel_bs_agent.policy import PolicyDenied
     with pytest.raises(PolicyDenied):
         snapshot.policy.authorize_write(alias / "secret.txt")
+
+
+def test_full_example_profile_is_strict_managed_config() -> None:
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    snapshot = ConfigManager(repo / "config" / "examples" / "full.yaml").load()
+
+    assert snapshot.policy_manager_compatible is True
+    assert snapshot.managed_config is not None
+    assert "systemd_debug" in snapshot.managed_config.playbooks
+    assert snapshot.managed_config.security.file_url_timeout_seconds == 15
+    assert "github.com" in snapshot.managed_config.security.trusted_fetch_hosts
+    assert any("is-enabled" in rule.actions for rule in snapshot.managed_config.services.values())
+
+
+def test_production_profiles_include_operator_guidance_without_fetch_authority() -> None:
+    from pathlib import Path
+    import yaml
+
+    repo = Path(__file__).resolve().parents[1]
+    profiles = sorted((repo / "config" / "production").glob("*.yaml"))
+    assert profiles
+
+    for profile in profiles:
+        raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
+        snapshot = ConfigManager(profile).load()
+        assert snapshot.policy_manager_compatible is True, profile.name
+        assert snapshot.managed_config is not None
+        assert "inspect_host_health" in snapshot.managed_config.playbooks, profile.name
+        assert "agent_status" in snapshot.managed_config.playbooks, profile.name
+        assert "security" in raw, profile.name
+        assert snapshot.managed_config.security.trusted_fetch_hosts == (), profile.name
+        assert snapshot.managed_config.security.file_url_timeout_seconds == 15, profile.name

@@ -33,7 +33,7 @@ def setup(tmp_path):
     config=root/'config.yaml'
     config.write_text('agent:\n  label: os2\nallowed_commands:\n  - hostname\nfeatures:\n  exec: true\n'); config.chmod(0o640)
     current=AgentConfigV1.model_validate(yaml.safe_load(config.read_text()))
-    desired_policy=PolicyDocumentV1.model_validate({**current.model_dump(exclude={'agent'}), 'allowed_commands':['hostname','uptime']})
+    desired_policy=PolicyDocumentV1.model_validate({**current.policy_document().model_dump(), 'allowed_commands':['hostname','uptime']})
     desired=AgentConfigV1.model_validate({**desired_policy.model_dump(mode='json'), 'agent':current.agent.model_dump(mode='json')})
     return root, config, authority, current, desired_policy, desired
 
@@ -230,7 +230,7 @@ def test_replay_ledger_prunes_stale_entries_before_hard_limit(tmp_path) -> None:
     updated = AgentConfigV1.model_validate(yaml.safe_load(config.read_text(encoding="utf-8")))
     next_policy = PolicyDocumentV1.model_validate(
         {
-            **updated.model_dump(exclude={"agent"}),
+            **updated.policy_document().model_dump(),
             "allowed_commands": ["date", "hostname", "uptime"],
         }
     )

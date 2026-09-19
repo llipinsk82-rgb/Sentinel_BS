@@ -601,9 +601,7 @@ def attest_policy_state(
             config_path,
             expected_uid=expected_uid,
         )
-        policy = PolicyDocumentV1.model_validate(
-            managed_config.model_dump(exclude={"agent"})
-        )
+        policy = managed_config.policy_document()
         signed = PolicyStateAttestationSignedV1(
             host_id=trust.host_id,
             challenge_id=challenge.challenge_id,

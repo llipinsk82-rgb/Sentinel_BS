@@ -387,7 +387,7 @@ class _CompromisedAgentSessions:
     async def request_policy_state(self, host_id, challenge, *, timeout=10.0):
         assert host_id == self.host_id
         policy = PolicyDocumentV1.model_validate(
-            self.current.model_dump(mode="json", exclude={"agent"})
+            self.current.policy_document().model_dump(mode="json")
         )
         key_id = key_id_for_public_key(self.attestation_key.public_key())
         signed = PolicyStateAttestationSignedV1(
@@ -455,7 +455,7 @@ async def test_compromised_agent_cannot_turn_forged_helper_success_into_applied(
     desired = PolicyDocumentV1.model_validate(
         {
             **PolicyDocumentV1.model_validate(
-                current.model_dump(mode="json", exclude={"agent"})
+                current.policy_document().model_dump(mode="json")
             ).model_dump(mode="json"),
             "allowed_commands": [],
         }
@@ -510,7 +510,7 @@ async def test_post_write_unknown_reason_is_persisted_and_blocks_auto_reconcile(
     )
     service = PolicyControlService(storage, sessions, authority)
     desired = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     review = await service.review(result.host_id, desired, "cf-access:owner-sub")
 

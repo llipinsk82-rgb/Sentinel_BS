@@ -1,0 +1,84 @@
+# Sentinel_BS complete host configuration example.
+# This ONE file is the operator source of truth for what the Agent may do.
+# Copy it, narrow it to the host, validate it, then install as /etc/sentinel-bs/config.yaml.
+
+agent:
+  label: example-host
+
+# Commands callable through host_exec / host_script_run.
+# Simple strings are unprivileged and unrestricted by subcommand. Prefer structured rules.
+allowed_commands:
+  - hostname
+  - uptime
+  - df
+  - free
+  - journalctl
+  - python3
+  - command: systemctl
+    allowed_subcommands: [status, is-active, is-enabled]
+    privileged: true
+
+# Filesystem exposure. r = read-only, rw = read/write. Keep roots narrow.
+file_ops:
+  paths:
+    - path: /etc
+      access: r
+    - path: /var/log
+      access: r
+    - path: /opt
+      access: rw
+
+# Logical service names used by host_service. Avoid stop/start for critical access services.
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, restart, is-active, is-enabled]
+    privileged: true
+
+features:
+  exec: true
+  script_run: true
+  files: true
+  services: true
+  git: true
+  heartbeat: true
+
+limits:
+  max_timeout_seconds: 120
+  max_output_bytes: 65536
+  max_read_bytes: 262144
+  max_write_bytes: 262144
+  max_parallel_jobs: 2
+  job_cache_size: 128
+
+# Operator/model guidance. These do NOT grant extra authority; policy above remains authoritative.
+playbooks:
+  systemd_debug:
+    description: Inspect a managed systemd service without widening policy.
+    when: The operator asks why a declared service is unhealthy or inactive.
+    steps:
+      - Start with host_service status and is-active.
+      - If exact systemd arguments are uncertain, inspect the binary help instead of guessing.
+      - Read bounded journal entries only when the declared file/command policy permits it.
+    requires:
+      - The service must already be declared in services.
+    notes:
+      - Prefer read-only actions before restart.
+  inspect_host_health:
+    description: Collect a bounded host health snapshot.
+    when: The operator asks whether the host is healthy or why it is slow.
+    steps:
+      - Run uptime, free, and df using host_exec.
+      - Inspect relevant logs only under declared read paths.
+      - Report findings before proposing mutations.
+    requires:
+      - uptime, free, and df must be declared in allowed_commands.
+    notes:
+      - Do not infer a fault from one metric alone.
+
+# Network fetch policy for future upload/fetch primitives. Empty list disables remote fetch.
+security:
+  trusted_fetch_hosts:
+    - github.com
+    - raw.githubusercontent.com
+  file_url_timeout_seconds: 15

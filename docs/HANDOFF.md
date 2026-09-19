@@ -1,3 +1,19 @@
+# M7 CURRENT — Product Finish Line / no SentinelX retirement before M7.9 — 2026-09-19
+
+- Owner explicitly rejected a partial/Frankenstein release. Sentinel_BS is NOT considered finished until it is a complete daily operator product and final SentinelX-OFF acceptance passes. FRANEK remains blocked until M7.9.
+- Canonical M7 spec: `docs/superpowers/specs/2026-09-19-m7-product-finish-line-design.md`. Canonical plan: `docs/superpowers/plans/2026-09-19-m7-product-finish-line.md`. Spec/plan checkpoint commit `501cda7` is pushed to `feature/m5b-policy-manager`.
+- Asana has M7.1..M7.9 finish-line tasks. M7.1 `Canonical one-file host config + complete example profile` is DONE in the current worktree; NEXT is M7.2 `Capabilities/help contract + maintained playbooks`.
+- M7.1 delivered strict config-v2 operator metadata (`playbooks`, `security.trusted_fetch_hosts`, `security.file_url_timeout_seconds`), service action `is-enabled`, a maintained `config/examples/full.yaml`, and maintained safe playbooks/security sections in all four production profiles without widening command/path/service privilege.
+- Compatibility invariant: default/empty new metadata does not change legacy canonical digest semantics. Non-default metadata is digest-bound and survives full `AgentConfigV1` serialization/attestation round-trip.
+- Policy/config separation is explicit: `AgentConfigV1.policy_document()` is the supported projection from full host config to mutable `PolicyDocumentV1`; Hub and root-attestation paths use it. This prevents playbook/security metadata from leaking into policy diff/apply while keeping metadata in the signed `config_document`.
+- TDD evidence: initial RED 3 failed / 19 passed for missing v2 sections/example; metadata-leak RED reproduced policy projection regression; signed-round-trip probe reproduced digest mismatch before the explicit projection fix; production-profile RED proved maintained playbooks were absent before addition.
+- Final M7.1 focused trust/policy bundle: 65/65 PASS on Python 3.12 and 65/65 on 3.13. Final canonical root full source gate: Python 3.12 `564/564` PASS and Python 3.13 `564/564` PASS; pip check PASS on both; compileall PASS on both; `git diff --check` PASS. Only the two known upstream Starlette/httpx + anyio deprecation warnings remain.
+- Worktree test environment note: `tools/sentinel_bs_breakglass.py` source is root-owned and canonical root suite expects runtime-style `0750`; full security gates must be run through the existing root test path. This is environment handling, not a product privilege change.
+- Codex PR review was requested in parallel, but GitHub Codex reports review quota exhausted. Do not stall on it; continue TDD and re-request review when quota returns.
+- NEXT: commit/push M7.1 + this HANDOFF, update Asana M7.1 DONE / M7.2 CURRENT, then execute M7.2 TDD: bounded capabilities summary/full detail, help index/single-playbook lookup, and validation that playbooks never grant or reference unavailable authority.
+
+---
+
 # M6 CURRENT — Sentinel_BS direct ChatGPT control plane / SentinelX retirement — 2026-09-19
 
 - Owner reopened the project with one new primary goal: Sentinel_BS must replace SentinelX for normal daily work with ChatGPT. SentinelX is now development/recovery scaffolding only until M6 cutover; it is not the target architecture.

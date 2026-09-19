@@ -212,7 +212,7 @@ class PolicyReviewResult:
 
 
 def _policy_from_config(config: AgentConfigV1) -> PolicyDocumentV1:
-    return PolicyDocumentV1.model_validate(config.model_dump(exclude={"agent"}, mode="json"))
+    return config.policy_document()
 
 
 def _require_legacy_rollback_compatible_policy(policy: PolicyDocumentV1) -> None:

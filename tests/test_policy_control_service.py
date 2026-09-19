@@ -70,7 +70,7 @@ async def test_unknown_apply_reconciles_from_fresh_root_attestation_without_repl
         }
     )
     current_policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     storage.create_policy_apply(
         apply_id="00000000-0000-0000-0000-000000000901",
@@ -141,7 +141,7 @@ async def test_review_rejects_privileged_unrestricted_command_while_legacy_rollb
 
     current = AgentConfigV1()
     current_policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     state = VerifiedPolicyState(
         host_id="00000000-0000-0000-0000-000000000abc",
@@ -200,7 +200,7 @@ async def test_apply_rejects_stored_privileged_unrestricted_policy_for_legacy_ro
     review_id = "00000000-0000-0000-0000-000000000abe"
     current = AgentConfigV1()
     current_policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     desired = PolicyDocumentV1.model_validate(
         {
@@ -314,7 +314,7 @@ async def test_hub_attestation_accepts_agent_30_seconds_behind() -> None:
     attestation = Ed25519PrivateKey.generate()
     current = AgentConfigV1()
     policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     trust = HostTrustBinding(
         host_id,
@@ -384,7 +384,7 @@ async def test_concurrent_apply_insert_race_returns_bounded_conflict(tmp_path, m
         }
     )
     current_policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     state = VerifiedPolicyState(
         host_id=host_id,
@@ -441,7 +441,7 @@ async def test_service_persists_same_session_expected_digest_as_not_applied(tmp_
     storage.initialize()
     current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
     policy = PolicyDocumentV1.model_validate(
-        current.model_dump(mode="json", exclude={"agent"})
+        current.policy_document().model_dump(mode="json")
     )
     state = VerifiedPolicyState(
         host_id=host_id,
@@ -555,7 +555,7 @@ async def test_policy_apply_emits_redacted_terminal_audit_event(tmp_path, monkey
     audit = AuditLog(storage)
     audit.initialize()
     current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
-    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    base = current.policy_document()
     desired = PolicyDocumentV1.model_validate(
         {**base.model_dump(mode="json"), "features": {"exec": True}}
     )
@@ -638,7 +638,7 @@ async def test_unknown_reconciliation_writes_redacted_durable_audit_for_all_outc
 
     service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
     config = AgentConfigV1()
-    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+    policy = config.policy_document()
     async def fake_attest(host_id, **kwargs):
         return VerifiedPolicyState(host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
     monkeypatch.setattr(service, "attest", fake_attest)
@@ -688,7 +688,7 @@ async def test_unknown_reconciliation_audit_failure_rolls_back_terminal_transiti
 
     service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
     config = AgentConfigV1()
-    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+    policy = config.policy_document()
 
     async def fake_attest(attested_host_id, **kwargs):
         return VerifiedPolicyState(attested_host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
@@ -732,7 +732,7 @@ async def test_unresolved_policy_apply_state_unknown_reconnect_does_not_emit_aud
 
     service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
     config = AgentConfigV1()
-    policy = PolicyDocumentV1.model_validate(config.model_dump(mode="json", exclude={"agent"}))
+    policy = config.policy_document()
 
     async def fake_attest(attested_host_id, **kwargs):
         return VerifiedPolicyState(attested_host_id, observed, "f" * 64, config, policy, "1" * 64, 2_000_000_000)
@@ -763,7 +763,7 @@ async def test_policy_apply_audit_failure_retries_live_reconciliation_after_reco
     audit = AuditLog(storage)
     audit.initialize()
     current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
-    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    base = current.policy_document()
     desired = PolicyDocumentV1.model_validate(
         {**base.model_dump(mode="json"), "features": {"exec": True}}
     )
@@ -848,7 +848,7 @@ async def test_policy_apply_audit_failure_preserves_bounded_uncertainty_without_
     audit = AuditLog(storage)
     audit.initialize()
     current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
-    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    base = current.policy_document()
     desired = PolicyDocumentV1.model_validate(
         {**base.model_dump(mode="json"), "features": {"exec": True}}
     )
@@ -931,7 +931,7 @@ async def test_generic_unknown_apply_retries_live_reconciliation_without_reconne
     storage = SQLiteStorage(tmp_path / "live-reconcile.db")
     storage.initialize()
     current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
-    base = PolicyDocumentV1.model_validate(current.model_dump(mode="json", exclude={"agent"}))
+    base = current.policy_document()
     desired = PolicyDocumentV1.model_validate(
         {**base.model_dump(mode="json"), "features": {"heartbeat": True}}
     )

@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 
-_SERVICE_ACTIONS = frozenset({"status", "start", "stop", "restart", "reload", "is-active"})
+_SERVICE_ACTIONS = frozenset({"status", "start", "stop", "restart", "reload", "is-active", "is-enabled"})
 
 
 class _StrictModel(BaseModel):
@@ -186,6 +186,61 @@ class ServiceRuleV1(_StrictModel):
         return tuple(sorted(normalized))
 
 
+class PlaybookV1(_StrictModel):
+    description: str
+    when: str
+    steps: tuple[str, ...]
+    requires: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    @field_validator("description", "when", mode="before")
+    @classmethod
+    def normalize_text(cls, value: Any, info) -> str:
+        return _nfc_text(value, field_name=f"playbook.{info.field_name}", max_codepoints=4096)
+
+    @field_validator("steps", "requires", "notes", mode="before")
+    @classmethod
+    def normalize_list(cls, value: Any, info) -> tuple[str, ...]:
+        if value is None and info.field_name in {"requires", "notes"}:
+            return ()
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"playbook.{info.field_name} must be a list")
+        if info.field_name == "steps" and not value:
+            raise ValueError("playbook.steps must not be empty")
+        if len(value) > 128:
+            raise ValueError(f"playbook.{info.field_name} has too many items")
+        normalized = tuple(
+            _nfc_text(item, field_name=f"playbook.{info.field_name}", max_codepoints=4096)
+            for item in value
+        )
+        return normalized
+
+
+class SecurityV1(_StrictModel):
+    trusted_fetch_hosts: tuple[str, ...] = ()
+    file_url_timeout_seconds: Annotated[StrictInt, Field(ge=1, le=60)] = 15
+
+    @field_validator("trusted_fetch_hosts", mode="before")
+    @classmethod
+    def normalize_fetch_hosts(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if not isinstance(value, (list, tuple)) or len(value) > 128:
+            raise ValueError("trusted_fetch_hosts must contain 0..128 items")
+        normalized: list[str] = []
+        for item in value:
+            host = _nfc_text(item, field_name="trusted_fetch_host", max_codepoints=253).lower().rstrip(".")
+            if not host or "/" in host or "://" in host or ":" in host or any(ch.isspace() for ch in host):
+                raise ValueError("trusted_fetch_host must be a hostname")
+            labels = host.split(".")
+            if any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-") or not all(ch.isalnum() or ch == "-" for ch in label) for label in labels):
+                raise ValueError("trusted_fetch_host must be a hostname")
+            normalized.append(host)
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate trusted_fetch_host")
+        return tuple(sorted(normalized))
+
+
 class PolicyDocumentV1(_StrictModel):
     allowed_commands: tuple[CommandRuleV1, ...] = ()
     file_ops: FileOpsV1 = Field(default_factory=FileOpsV1)
@@ -225,6 +280,32 @@ class PolicyDocumentV1(_StrictModel):
 
 class AgentConfigV1(PolicyDocumentV1):
     agent: AgentSectionV1 = Field(default_factory=AgentSectionV1)
+    playbooks: dict[str, PlaybookV1] = Field(default_factory=dict)
+    security: SecurityV1 = Field(default_factory=SecurityV1)
+
+    def policy_document(self) -> PolicyDocumentV1:
+        return PolicyDocumentV1.model_validate(
+            super().model_dump(mode="json", exclude={"agent", "playbooks", "security"})
+        )
+
+    @field_validator("playbooks", mode="before")
+    @classmethod
+    def normalize_playbooks(cls, value: Any) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict) or len(value) > 128:
+            raise ValueError("playbooks must be a mapping with at most 128 entries")
+        normalized: dict[str, Any] = {}
+        for raw_name, playbook in value.items():
+            name = _nfc_text(raw_name, field_name="playbook.name", max_codepoints=128)
+            if not all(ch.islower() or ch.isdigit() or ch == "_" for ch in name) or not (
+                name[0].islower() or name[0] == "_"
+            ):
+                raise ValueError("playbook name must use lowercase snake_case")
+            if name in normalized:
+                raise ValueError("duplicate playbook name")
+            normalized[name] = playbook
+        return normalized
 
 
 def _normalize_json(value: Any) -> Any:
@@ -242,6 +323,11 @@ def _normalize_json(value: Any) -> Any:
 
 def canonical_bytes(model: BaseModel) -> bytes:
     payload = _normalize_json(model.model_dump(mode="json", exclude_none=False))
+    if isinstance(model, AgentConfigV1):
+        if not model.playbooks:
+            payload.pop("playbooks", None)
+        if model.security == SecurityV1():
+            payload.pop("security", None)
     return json.dumps(
         payload,
         sort_keys=True,
