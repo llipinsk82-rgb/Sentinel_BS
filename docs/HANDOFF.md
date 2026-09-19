@@ -20,6 +20,16 @@
 - Native ChatGPT write acceptance is currently `PRODUCT_GATE`, not a server defect: OpenAI Help Center checked 2026-09-19 states full custom MCP including write/modify is available to Business and Enterprise/Edu; Pro is read/fetch only; owner account is Plus. Do not weaken auth or claim native write PASS on Plus. Runbook: `docs/runbooks/sentinel-bs-chatgpt.md`.
 - NEXT: M6 Task 6 — cutover/retirement decision. Complete all server-side retirement prerequisites now; final SentinelX disconnect is blocked until an eligible ChatGPT surface can perform native write acceptance, unless a separately reviewed Plus-compatible OpenAI integration path is proven.
 
+## M6 Plus/Work Operations Console — LIVE / WORK_READY — 2026-09-19
+
+- Plus-compatible path is now deployed: `ChatGPT Work Cloud Browser -> https://hub.blackserv.eu/panel/operations -> existing Sentinel_BS broker/policy/audit -> Agent`. This does not weaken MCP auth and does not re-enable Policy Manager mutation.
+- Exact live Hub source release: `2e848f02e57916471a4cf91eed8a0dd555ddf08a` (`feat(panel): make operations console Work-ready`). Deterministic A/B archive SHA-256: `34ecf6a8e6fb0ee7ccfe985b6617ac683ec0f666f022a828d24c22eb3fc096d2`; byte-identical PASS; release wheel contains Operations assets/stable DOM contract; immutable runtime bytecode 0.
+- Source verification: Operations/panel focused gate `14/14` PASS; full source gate `558/558` PASS on Python 3.12 and `558/558` PASS on Python 3.13; `pip check`, compileall and `git diff --check` PASS.
+- Work-readiness contract: stable element IDs `operations-form`, `operations-host`, `operations-operation`, `operations-payload`, `operations-confirmation`, `operations-run`; exact 10 operation hints/examples; mutating operations are explicitly marked and still require literal `CONFIRM`; CSRF and Cloudflare Access subject binding unchanged.
+- Live CT103 rollout: `hub.env` SHA preserved 1:1; Hub active; NRestarts=0; fleet 4/4 ONLINE; break-glass `check` + `verify-release` PASS. Public unauthenticated `/panel/operations` returns 403.
+- Live post-deploy smoke through the real Hub MCP (SentinelX only launched the harness, was not in the request path): exact 10/10 tools; `hosts_list` = 4 hosts / 4 online; `host_capabilities` PASS; harmless real `host_read(/etc/os-release)` PASS; post-smoke immutable runtime bytecode remains 0 and release verify still PASS.
+- SentinelX remains fallback only until the final ChatGPT Work Cloud Browser acceptance is run with SentinelX unavailable from the request path. After that acceptance, retire SentinelX.
+
 ---
 
 # R15 FINAL checkpoint — 2026-09-18 00:40 Europe/London
