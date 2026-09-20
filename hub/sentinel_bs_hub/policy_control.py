@@ -127,8 +127,12 @@ class PolicyApplyCoordinator:
                 timeout=timeout,
             )
         except (SessionUnavailable, TimeoutError):
-            return PolicyApplyOutcome("unknown", None, retry_reconciliation=True)
-        hinted_terminal = result.status if result.status in {"failed", "conflict"} else None
+            return PolicyApplyOutcome(
+                "unknown",
+                None,
+                POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,
+                defer_reconciliation=True,
+            )
         if (
             result.status == "unknown"
             and result.safe_error_code == "policy_apply_state_unknown"
@@ -138,7 +142,6 @@ class PolicyApplyCoordinator:
                 result.observed_config_digest,
                 POLICY_APPLY_STATE_UNKNOWN_REASON,
             )
-        generic_unknown = result.status == "unknown"
 
         trust=self.storage.get_host_trust(host_id)
         if trust is None:
@@ -159,7 +162,8 @@ class PolicyApplyCoordinator:
             return PolicyApplyOutcome(
                 "unknown",
                 result.observed_config_digest,
-                retry_reconciliation=True,
+                POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,
+                defer_reconciliation=True,
             )
         if (
             response.challenge_id != challenge.challenge_id
@@ -170,17 +174,19 @@ class PolicyApplyCoordinator:
             or attested.issued_at < current - _POLICY_CLOCK_SKEW_SECONDS
             or attested.issued_at > current + _POLICY_CLOCK_SKEW_SECONDS
         ):
-            return PolicyApplyOutcome("unknown", attested.config_digest)
+            return PolicyApplyOutcome(
+                "unknown",
+                attested.config_digest,
+                POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,
+                defer_reconciliation=True,
+            )
         if attested.config_digest == signed.desired_config_digest:
             return PolicyApplyOutcome("applied", attested.config_digest)
         if attested.config_digest == signed.expected_config_digest:
-            if generic_unknown:
-                return PolicyApplyOutcome("not_applied", attested.config_digest)
-            if hinted_terminal is not None:
-                return PolicyApplyOutcome(hinted_terminal, attested.config_digest)
-            # A claimed helper success that root does not corroborate is not safe to
-            # auto-resolve. Preserve the security hold, but reconcile it on the
-            # retained live session so the host cannot remain locked until reconnect.
+            # The unchanged root state does not prove that the signed authorization
+            # was consumed. Treat every Agent hint alike until the replay window is
+            # closed, otherwise a retained envelope could be forwarded after the Hub
+            # releases the mutation lock.
             return PolicyApplyOutcome(
                 "unknown",
                 attested.config_digest,

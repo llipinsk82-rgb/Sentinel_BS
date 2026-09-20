@@ -713,7 +713,17 @@ class SQLiteStorage:
                 connection.commit()
                 return 0
             connection.execute(
-                "UPDATE policy_applies SET status='unknown' WHERE status='applying'"
+                """
+                UPDATE policy_applies
+                SET status='unknown',
+                    uncertainty_reason=CASE
+                        WHEN authorization_expires_at IS NOT NULL
+                        THEN ?
+                        ELSE uncertainty_reason
+                    END
+                WHERE status='applying'
+                """,
+                (POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,),
             )
             connection.executemany(
                 """

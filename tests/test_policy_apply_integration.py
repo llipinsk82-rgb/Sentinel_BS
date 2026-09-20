@@ -129,8 +129,9 @@ async def test_apply_transport_uncertainty_is_tagged_for_live_reconciliation(fai
     out = await coord.apply(HOST, env, signed, now=NOW)
 
     assert out.status == "unknown"
-    assert out.retry_reconciliation is True
-    assert out.uncertainty_reason is None
+    assert out.retry_reconciliation is False
+    assert out.defer_reconciliation is True
+    assert out.uncertainty_reason == "policy_apply_authorization_quarantine"
 
 
 @pytest.mark.asyncio
@@ -147,8 +148,9 @@ async def test_post_apply_attestation_failure_is_tagged_for_live_reconciliation(
     out = await coord.apply(HOST, env, signed, now=NOW)
 
     assert out.status == "unknown"
-    assert out.retry_reconciliation is True
-    assert out.uncertainty_reason is None
+    assert out.retry_reconciliation is False
+    assert out.defer_reconciliation is True
+    assert out.uncertainty_reason == "policy_apply_authorization_quarantine"
 
 
 @pytest.mark.asyncio
@@ -246,6 +248,52 @@ async def test_generic_unknown_helper_result_attesting_expected_digest_is_not_ap
     )
     out = await coord.apply(HOST, env, signed, now=NOW)
 
-    assert out.status == "not_applied"
+    assert out.status == "unknown"
     assert out.observed_config_digest == signed.expected_config_digest
-    assert out.uncertainty_reason is None
+    assert out.uncertainty_reason == "policy_apply_authorization_quarantine"
+    assert out.retry_reconciliation is False
+    assert out.defer_reconciliation is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hint", ["failed", "conflict"])
+async def test_untrusted_terminal_hint_with_base_digest_is_quarantined(hint):
+    attest, signed, env, trust, _ = fixture()
+
+    class HintThenExpectedSessions(Sessions):
+        async def request_policy_apply(self, host, rid, payload, timeout=15):
+            return PolicyApplyResultPayloadV1(
+                request_id=rid,
+                status=hint,
+                observed_config_digest=signed.expected_config_digest,
+                runtime_config_revision=None,
+            )
+
+        async def request_policy_state(self, host, challenge, timeout=15):
+            state = PolicyStateAttestationSignedV1(
+                host_id=HOST,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=key_id_for_public_key(self.attest.public_key()),
+                config_digest=self.signed.expected_config_digest,
+                policy_digest="c" * 64,
+                config_document=AgentConfigV1(),
+                issued_at=NOW,
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=sign_model(
+                    self.attest, state,
+                    key_id=key_id_for_public_key(self.attest.public_key()),
+                ),
+            )
+
+    out = await PolicyApplyCoordinator(
+        Storage(trust), HintThenExpectedSessions(attest, signed)
+    ).apply(HOST, env, signed, now=NOW)
+
+    assert out.status == "unknown"
+    assert out.observed_config_digest == signed.expected_config_digest
+    assert out.uncertainty_reason == "policy_apply_authorization_quarantine"
+    assert out.retry_reconciliation is False
+    assert out.defer_reconciliation is True

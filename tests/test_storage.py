@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -550,3 +550,40 @@ def test_policy_review_persists_optional_full_config_document(tmp_path) -> None:
     record = storage.get_policy_review("00000000-0000-0000-0000-0000000007b1")
     assert record is not None
     assert record.desired_config_json == desired_config_json
+
+
+def test_restart_recovered_apply_with_authorization_expiry_stays_quarantined(tmp_path) -> None:
+    from sentinel_bs_hub.audit import AuditLog
+
+    storage = SQLiteStorage(tmp_path / "restart-quarantine.db")
+    storage.initialize()
+    AuditLog(storage).initialize()
+    now = datetime(2026, 9, 20, 16, 45, tzinfo=UTC)
+    expires = now + timedelta(seconds=60)
+    storage.create_policy_apply(
+        apply_id="apply-restart-quarantine",
+        review_id="review-restart-quarantine",
+        host_id="host-restart-quarantine",
+        expected_config_digest="a" * 64,
+        desired_config_digest="b" * 64,
+        actor_subject="owner-sub",
+        status="applying",
+        created_at=now,
+        authorization_expires_at=expires,
+    )
+
+    assert storage.recover_inflight_policy_applies(now=now) == 1
+    recovered = storage.get_policy_apply("apply-restart-quarantine")
+    assert recovered is not None
+    assert recovered.status == "unknown"
+    assert recovered.uncertainty_reason == "policy_apply_authorization_quarantine"
+
+    assert storage.reconcile_unknown_policy_apply(
+        recovered.apply_id, "a" * 64, reconciled_at=now + timedelta(seconds=10)
+    ) == "unknown"
+    assert storage.get_active_policy_apply_for_host("host-restart-quarantine") is not None
+
+    assert storage.reconcile_unknown_policy_apply(
+        recovered.apply_id, "a" * 64, reconciled_at=now + timedelta(seconds=100)
+    ) == "not_applied"
+    assert storage.get_active_policy_apply_for_host("host-restart-quarantine") is None
