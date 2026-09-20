@@ -52,6 +52,7 @@ async def test_compromised_agent_helper_success_with_mismatched_root_state_is_un
     attest,signed,env,trust,_=fixture(); coord=PolicyApplyCoordinator(Storage(trust),Sessions(attest,signed,forge=True))
     out=await coord.apply(HOST,env,signed,now=NOW)
     assert out.status=='unknown'
+    assert out.retry_reconciliation is True
 
 
 @pytest.mark.asyncio

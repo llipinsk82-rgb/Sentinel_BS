@@ -171,7 +171,14 @@ class PolicyApplyCoordinator:
                 return PolicyApplyOutcome("not_applied", attested.config_digest)
             if hinted_terminal is not None:
                 return PolicyApplyOutcome(hinted_terminal, attested.config_digest)
-        return PolicyApplyOutcome("unknown", attested.config_digest)
+            # A claimed helper success that root does not corroborate is not safe to
+            # auto-resolve: preserve the security hold for explicit owner review.
+            return PolicyApplyOutcome("unknown", attested.config_digest)
+        # A third, authoritative root digest is a genuine divergent state. Persist
+        # unknown first, then reconcile it live into the owner-resolution conflict.
+        return PolicyApplyOutcome(
+            "unknown", attested.config_digest, retry_reconciliation=True
+        )
 
 
 class PolicyControlUnavailable(RuntimeError):

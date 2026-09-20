@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 from enum import Enum
-from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from ipaddress import IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -82,6 +82,10 @@ class PublicAuthSettings:
             or not normalized_oauth_jwks
         ):
             raise ValueError("OAuth mode requires issuer, resource URL and JWKS URI")
+        if mode == "oauth":
+            resource_parts = urlsplit(normalized_oauth_resource)
+            if resource_parts.path != "/mcp" or resource_parts.query:
+                raise ValueError("OAuth resource URL must use /mcp path")
         if mode == "oauth" and not {"sentinel:read", "sentinel:write"}.issubset(
             set(normalized_oauth_scopes)
         ):
@@ -99,6 +103,31 @@ class PublicAuthSettings:
             oauth_scopes=normalized_oauth_scopes,
         )
 
+
+
+def _has_noncanonical_ipv4_candidate(host: str) -> bool:
+    if ":" in host:
+        return False
+    labels = host.split(".")
+    if len(labels) > 1 and labels[-1] == "":
+        labels = labels[:-1]
+    final = labels[-1]
+    final_is_number = final.isdigit() or (
+        len(final) > 2
+        and final.startswith("0x")
+        and all(char in "0123456789abcdef" for char in final[2:])
+    )
+    if not final_is_number:
+        return False
+    return not (
+        len(labels) == 4
+        and all(
+            label.isdigit()
+            and (label == "0" or not label.startswith("0"))
+            and int(label) <= 255
+            for label in labels
+        )
+    )
 
 
 def _https_url(value: str | None, label: str) -> str | None:
@@ -121,6 +150,15 @@ def _https_url(value: str | None, label: str) -> str | None:
         or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname))
         or "%" in parsed.netloc
         or "\\" in raw
+        or parsed.hostname.startswith("0x")
+        or _has_noncanonical_ipv4_candidate(parsed.hostname)
+        or (":" in parsed.hostname and "." in parsed.hostname)
+        or (
+            ":" in parsed.hostname
+            and parsed.netloc
+            != f"[{IPv6Address(parsed.hostname).compressed}]"
+            + (":443" if port == 443 else "")
+        )
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment

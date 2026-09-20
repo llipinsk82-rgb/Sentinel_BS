@@ -85,6 +85,15 @@ def _validate_mcp_oauth_url(value: str, label: str) -> None:
         or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname))
         or "%" in parsed.netloc
         or "\\" in raw
+        or parsed.hostname.startswith("0x")
+        or _has_noncanonical_ipv4_candidate(parsed.hostname)
+        or (":" in parsed.hostname and "." in parsed.hostname)
+        or (
+            ":" in parsed.hostname
+            and parsed.netloc
+            != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]"
+            + (":443" if port == 443 else "")
+        )
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment
@@ -679,6 +688,9 @@ def _prepare_persistent_layout(
             _validate_mcp_oauth_url(oauth_issuer_url, "MCP OAuth issuer")
             _validate_mcp_oauth_url(oauth_resource_url, "MCP OAuth resource URL")
             _validate_mcp_oauth_url(oauth_jwks_uri, "MCP OAuth JWKS URI")
+            resource_parts = urlsplit(oauth_resource_url.strip())
+            if resource_parts.path != "/mcp" or resource_parts.query:
+                raise InstallError("MCP OAuth resource URL must use /mcp path")
             configured_scopes = {item.strip() for item in oauth_scopes.split(",") if item.strip()}
             if not {"sentinel:read", "sentinel:write"}.issubset(configured_scopes):
                 raise InstallError("OAuth scopes must include sentinel:read and sentinel:write")

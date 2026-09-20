@@ -103,3 +103,33 @@ def test_oauth_mode_rejects_noncanonical_url_spellings(issuer_url: str) -> None:
             oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
             oauth_scopes="sentinel:read,sentinel:write",
         )
+
+
+@pytest.mark.parametrize(
+    "issuer_url",
+    [
+        "https://127.0.0x1/",
+        "https://0177.0.0.1/",
+        "https://[0:0::1]/",
+    ],
+)
+def test_oauth_mode_rejects_noncanonical_numeric_hosts(issuer_url: str) -> None:
+    with pytest.raises(ValueError, match="OAuth issuer must be a valid HTTPS URL"):
+        PublicAuthSettings.from_values(
+            mode="oauth",
+            oauth_issuer_url=issuer_url,
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes="sentinel:read,sentinel:write",
+        )
+
+
+def test_oauth_mode_requires_exact_mcp_resource_path() -> None:
+    with pytest.raises(ValueError, match="OAuth resource URL must use /mcp path"):
+        PublicAuthSettings.from_values(
+            mode="oauth",
+            oauth_issuer_url="https://auth.example.test/",
+            oauth_resource_url="https://mcp.blackserv.eu/api/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes="sentinel:read,sentinel:write",
+        )
