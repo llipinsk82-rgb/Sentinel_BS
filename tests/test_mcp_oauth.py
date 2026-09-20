@@ -453,3 +453,22 @@ def test_oauth_actor_field_boundaries_are_collision_free() -> None:
 
     assert mcp_oauth.actor_from_principal(split_left) != mcp_oauth.actor_from_principal(split_right)
     assert mcp_oauth.actor_from_principal(absent_client) != mcp_oauth.actor_from_principal(literal_dash_client)
+
+
+def test_oauth_principal_rejects_surrounding_whitespace_identity_claims() -> None:
+    base = {
+        "iss": OAUTH_ISSUER,
+        "sub": "alice",
+        "client_id": "chatgpt",
+        "scope": "sentinel:read sentinel:write",
+    }
+    canonical = mcp_oauth.principal_from_claims(base, expected_issuer=OAUTH_ISSUER)
+    assert canonical.subject == "alice"
+    assert canonical.client_id == "chatgpt"
+
+    for changed in (
+        {**base, "sub": " alice "},
+        {**base, "client_id": " chatgpt "},
+    ):
+        with pytest.raises(mcp_oauth.OAuthTokenError, match="invalid_claims"):
+            mcp_oauth.principal_from_claims(changed, expected_issuer=OAUTH_ISSUER)

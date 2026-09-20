@@ -48,6 +48,39 @@ async def test_helper_success_is_not_applied_until_fresh_root_attestation_matche
     assert out.status=='applied' and out.observed_config_digest==signed.desired_config_digest
 
 @pytest.mark.asyncio
+async def test_helper_success_with_base_digest_is_unknown_and_retried_live():
+    attest, signed, env, trust, _ = fixture()
+
+    class BaseDigestSessions(Sessions):
+        async def request_policy_state(self, host, challenge, timeout=15):
+            state = PolicyStateAttestationSignedV1(
+                host_id=HOST,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=key_id_for_public_key(self.attest.public_key()),
+                config_digest=self.signed.expected_config_digest,
+                policy_digest='c' * 64,
+                config_document=AgentConfigV1(),
+                issued_at=NOW,
+            )
+            signed_state = sign_model(
+                self.attest, state,
+                key_id=key_id_for_public_key(self.attest.public_key()),
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id, attestation=signed_state
+            )
+
+    coord = PolicyApplyCoordinator(Storage(trust), BaseDigestSessions(attest, signed))
+    out = await coord.apply(HOST, env, signed, now=NOW)
+
+    assert out.status == 'unknown'
+    assert out.observed_config_digest == signed.expected_config_digest
+    assert out.retry_reconciliation is False
+    assert out.defer_reconciliation is True
+
+
+@pytest.mark.asyncio
 async def test_compromised_agent_helper_success_with_mismatched_root_state_is_unknown():
     attest,signed,env,trust,_=fixture(); coord=PolicyApplyCoordinator(Storage(trust),Sessions(attest,signed,forge=True))
     out=await coord.apply(HOST,env,signed,now=NOW)

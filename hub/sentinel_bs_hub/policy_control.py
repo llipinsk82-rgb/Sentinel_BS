@@ -98,6 +98,7 @@ class PolicyApplyOutcome:
     observed_config_digest: str | None
     uncertainty_reason: str | None = None
     retry_reconciliation: bool = False
+    defer_reconciliation: bool = False
 
 class PolicyApplyCoordinator:
     """Transport orchestration only; durable review/audit state belongs to Task 10."""
@@ -172,8 +173,11 @@ class PolicyApplyCoordinator:
             if hinted_terminal is not None:
                 return PolicyApplyOutcome(hinted_terminal, attested.config_digest)
             # A claimed helper success that root does not corroborate is not safe to
-            # auto-resolve: preserve the security hold for explicit owner review.
-            return PolicyApplyOutcome("unknown", attested.config_digest)
+            # auto-resolve. Preserve the security hold, but reconcile it on the
+            # retained live session so the host cannot remain locked until reconnect.
+            return PolicyApplyOutcome(
+                "unknown", attested.config_digest, defer_reconciliation=True
+            )
         # A third, authoritative root digest is a genuine divergent state. Persist
         # unknown first, then reconcile it live into the owner-resolution conflict.
         return PolicyApplyOutcome(
@@ -399,6 +403,22 @@ class PolicyControlService:
         self.coordinator = PolicyApplyCoordinator(storage, sessions)
         self.audit = audit
         self._quarantine_reconciliation_handles: dict[str, asyncio.TimerHandle] = {}
+        self._deferred_reconciliation_handles: dict[str, asyncio.Handle] = {}
+
+    def _schedule_generic_unknown_reconciliation(self, host_id: str) -> None:
+        existing = self._deferred_reconciliation_handles.get(host_id)
+        if existing is not None and not existing.cancelled():
+            return
+        loop = asyncio.get_running_loop()
+
+        def launch() -> None:
+            self._deferred_reconciliation_handles.pop(host_id, None)
+            task = loop.create_task(self._retry_generic_unknown_reconciliation(host_id))
+            task.add_done_callback(
+                lambda completed: completed.exception() if not completed.cancelled() else None
+            )
+
+        self._deferred_reconciliation_handles[host_id] = loop.call_soon(launch)
 
     def _schedule_quarantined_unknown_reconciliation(
         self,
@@ -929,7 +949,20 @@ class PolicyControlService:
                 request_id,
                 uncertainty_reason=uncertainty_reason,
             )
-            if recovered and uncertainty_reason is None:
+            if not recovered:
+                return
+            if uncertainty_reason == "policy_apply_state_unknown":
+                recovered_record = self.storage.get_policy_apply(request_id)
+                if (
+                    recovered_record is not None
+                    and recovered_record.authorization_expires_at is not None
+                ):
+                    self._schedule_quarantined_unknown_reconciliation(
+                        host_id,
+                        recovered_record.authorization_expires_at,
+                        now=current,
+                    )
+            elif uncertainty_reason is None:
                 await self._retry_generic_unknown_reconciliation(host_id)
 
         try:
@@ -1077,6 +1110,8 @@ class PolicyControlService:
                         datetime.fromtimestamp(signed.expires_at, tz=UTC),
                         now=current,
                     )
+                elif outcome.defer_reconciliation:
+                    self._schedule_generic_unknown_reconciliation(host_id)
                 elif outcome.retry_reconciliation:
                     await self._retry_generic_unknown_reconciliation(host_id)
             return PolicyApplyOutcome(

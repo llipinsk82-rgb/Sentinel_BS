@@ -90,11 +90,25 @@ def actor_from_principal(principal: OAuthPrincipal, *, max_length: int = 160) ->
 def principal_from_claims(claims: dict[str, object], *, expected_issuer: str) -> OAuthPrincipal:
     issuer = claims.get("iss")
     subject = claims.get("sub")
-    if issuer != expected_issuer or not isinstance(subject, str) or not subject.strip():
+    if (
+        issuer != expected_issuer
+        or not isinstance(subject, str)
+        or not subject
+        or subject != subject.strip()
+    ):
         raise OAuthTokenError("invalid_claims")
 
     raw_client_id = claims.get("client_id", claims.get("azp"))
-    client_id = raw_client_id.strip() if isinstance(raw_client_id, str) and raw_client_id.strip() else None
+    if raw_client_id is None:
+        client_id = None
+    elif (
+        not isinstance(raw_client_id, str)
+        or not raw_client_id
+        or raw_client_id != raw_client_id.strip()
+    ):
+        raise OAuthTokenError("invalid_claims")
+    else:
+        client_id = raw_client_id
 
     scopes: set[str] = set()
     for key in ("scope", "scp"):
@@ -105,7 +119,7 @@ def principal_from_claims(claims: dict[str, object], *, expected_issuer: str) ->
             scopes.update(item for item in raw if isinstance(item, str) and item)
 
     return OAuthPrincipal(
-        subject=subject.strip(),
+        subject=subject,
         client_id=client_id,
         issuer=expected_issuer,
         scopes=frozenset(scopes),

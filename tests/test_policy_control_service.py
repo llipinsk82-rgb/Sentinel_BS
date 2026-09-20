@@ -895,6 +895,14 @@ async def test_policy_apply_audit_failure_preserves_bounded_uncertainty_without_
         return []
 
     monkeypatch.setattr(service, "_retry_generic_unknown_reconciliation", fake_retry)
+    scheduled = []
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, candidate_expires_at, **kwargs: scheduled.append(
+            (candidate_host_id, candidate_expires_at, kwargs.get("now"))
+        ),
+    )
 
     with pytest.raises(sqlite3.OperationalError):
         await service.apply(
@@ -906,6 +914,10 @@ async def test_policy_apply_audit_failure_preserves_bounded_uncertainty_without_
         )
 
     assert retry_calls == []
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == host_id
+    assert int(scheduled[0][1].timestamp()) == now + 60
+    assert scheduled[0][2] == now
     active = storage.get_active_policy_apply_for_host(host_id)
     assert active is not None
     assert active.status == "unknown"
