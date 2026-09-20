@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from datetime import datetime
+import hashlib
 import re
 from typing import Any
 
 from .broker import JobDispatchError
 from .jobs import JobRecord
 from .mcp_oauth import actor_from_principal, get_oauth_principal
+
+
+_MAX_INLINE_TRANSFER_BYTES = 512 * 1024
 
 
 class MCPToolError(ValueError):
@@ -100,14 +106,23 @@ class MCPToolService:
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
         self._require_scope("sentinel:read")
-        if operation not in {"read", "stat", "list", "search", "project_snapshot"}:
-            raise MCPToolError("read operation must be read, stat, list, search, or project_snapshot")
+        if operation not in {"read", "stat", "list", "search", "project_snapshot", "download"}:
+            raise MCPToolError("read operation must be read, stat, list, search, project_snapshot, or download")
         args: dict[str, Any] = {"path": path}
         if operation != "read":
             args["mode"] = operation
         if operation == "read":
             if max_bytes is not None:
                 args["max_bytes"] = max_bytes
+        elif operation == "download":
+            effective_max = _MAX_INLINE_TRANSFER_BYTES if max_bytes is None else max_bytes
+            if (
+                isinstance(effective_max, bool)
+                or not isinstance(effective_max, int)
+                or not 1 <= effective_max <= _MAX_INLINE_TRANSFER_BYTES
+            ):
+                raise MCPToolError("download max_bytes must be 1..512 KiB")
+            args["max_bytes"] = effective_max
         elif operation == "list":
             if isinstance(max_entries, bool) or not isinstance(max_entries, int) or not 1 <= max_entries <= 1000:
                 raise MCPToolError("max_entries must be 1..1000")
@@ -148,6 +163,8 @@ class MCPToolService:
         file_mode: str | None = None,
         uid: int | None = None,
         gid: int | None = None,
+        content_base64: str | None = None,
+        sha256: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
@@ -162,12 +179,49 @@ class MCPToolService:
             "delete",
             "chmod",
             "chown",
+            "upload",
         }:
             raise MCPToolError(
                 "edit operation must be write, append, replace, copy, move, delete, chmod, or chown"
             )
         args: dict[str, Any] = {"path": path, "mode": operation}
-        if operation == "chmod":
+        if operation != "upload" and (content_base64 is not None or sha256 is not None):
+            raise MCPToolError("binary transfer fields require upload")
+        if operation == "upload":
+            if not isinstance(content_base64, str):
+                raise MCPToolError("content_base64 is required for upload")
+            if any(
+                value is not None
+                for value in (content, old, destination, backup_path, file_mode, uid, gid)
+            ):
+                raise MCPToolError("upload accepts only content_base64, sha256, and overwrite")
+            if type(overwrite) is not bool:
+                raise MCPToolError("overwrite must be boolean")
+            max_encoded = 4 * ((_MAX_INLINE_TRANSFER_BYTES + 2) // 3)
+            if len(content_base64) > max_encoded:
+                raise MCPToolError("inline upload is limited to 512 KiB")
+            try:
+                data = base64.b64decode(content_base64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise MCPToolError("content_base64 must be canonical base64") from exc
+            if base64.b64encode(data).decode("ascii") != content_base64:
+                raise MCPToolError("content_base64 must be canonical base64")
+            if len(data) > _MAX_INLINE_TRANSFER_BYTES:
+                raise MCPToolError("inline upload is limited to 512 KiB")
+            digest = hashlib.sha256(data).hexdigest()
+            if sha256 is not None:
+                if (
+                    not isinstance(sha256, str)
+                    or len(sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in sha256)
+                ):
+                    raise MCPToolError("sha256 must be lowercase hex")
+                if digest != sha256:
+                    raise MCPToolError("sha256 mismatch")
+            args["content_base64"] = content_base64
+            args["sha256"] = digest
+            args["overwrite"] = overwrite
+        elif operation == "chmod":
             digits = (
                 file_mode[1:]
                 if isinstance(file_mode, str)

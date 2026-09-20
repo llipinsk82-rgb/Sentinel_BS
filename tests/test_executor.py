@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import stat
@@ -466,6 +468,165 @@ async def test_project_snapshot_scan_budget_stops_before_opening_queued_director
     payload = json.loads(result.stdout)
     assert payload["truncated"] is True
     assert calls == [project.resolve()]
+
+
+@pytest.mark.asyncio
+async def test_binary_upload_download_round_trip_is_bounded_and_checksummed(tmp_path) -> None:
+    policy, root = _policy(tmp_path, output=4096)
+    target = root / "payload.bin"
+    payload = b"alpha\x00\xffbeta"
+    encoded = base64.b64encode(payload).decode("ascii")
+    digest = hashlib.sha256(payload).hexdigest()
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    uploaded = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(target),
+                "mode": "upload",
+                "content_base64": encoded,
+                "sha256": digest,
+                "overwrite": False,
+            },
+        )
+    )
+    assert uploaded.status is ExecutionStatus.SUCCESS
+    assert target.read_bytes() == payload
+
+    downloaded = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {"path": str(target), "mode": "download", "max_bytes": 128},
+        )
+    )
+    assert downloaded.status is ExecutionStatus.SUCCESS
+    body = json.loads(downloaded.stdout)
+    assert body == {
+        "operation": "download",
+        "path": str(target.resolve()),
+        "encoding": "base64",
+        "bytes": len(payload),
+        "sha256": digest,
+        "content_base64": encoded,
+    }
+
+
+@pytest.mark.asyncio
+async def test_empty_binary_upload_and_download_are_valid(tmp_path) -> None:
+    policy, root = _policy(tmp_path, output=4096)
+    target = root / "empty.bin"
+    digest = hashlib.sha256(b"").hexdigest()
+
+    uploaded = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(target),
+                "mode": "upload",
+                "content_base64": "",
+                "sha256": digest,
+                "overwrite": False,
+            },
+        )
+    )
+    assert uploaded.status is ExecutionStatus.SUCCESS
+    assert target.read_bytes() == b""
+
+    downloaded = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {"path": str(target), "mode": "download", "max_bytes": 1},
+        )
+    )
+    assert downloaded.status is ExecutionStatus.SUCCESS
+    body = json.loads(downloaded.stdout)
+    assert body["bytes"] == 0
+    assert body["sha256"] == digest
+    assert body["content_base64"] == ""
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_bad_checksum_and_existing_destination(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "existing.bin"
+    target.write_bytes(b"old")
+    payload = b"new"
+    encoded = base64.b64encode(payload).decode("ascii")
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    mismatch = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(root / "new.bin"),
+                "mode": "upload",
+                "content_base64": encoded,
+                "sha256": "0" * 64,
+            },
+        )
+    )
+    assert mismatch.status is ExecutionStatus.FAILED
+    assert mismatch.error_code == "checksum_mismatch"
+    assert not (root / "new.bin").exists()
+
+    conflict = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(target),
+                "mode": "upload",
+                "content_base64": encoded,
+                "overwrite": False,
+            },
+        )
+    )
+    assert conflict.status is ExecutionStatus.FAILED
+    assert conflict.error_code == "destination_exists"
+    assert target.read_bytes() == b"old"
+
+    replaced = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(target),
+                "mode": "upload",
+                "content_base64": encoded,
+                "overwrite": True,
+            },
+        )
+    )
+    assert replaced.status is ExecutionStatus.SUCCESS
+    assert target.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_inline_transfer_ceiling_and_download_completeness_fail_closed(tmp_path) -> None:
+    policy, root = _policy(tmp_path, output=4096)
+    executor = OperationExecutor(policy, execution_context="privileged")
+    oversized = b"x" * 129
+    encoded = base64.b64encode(oversized).decode("ascii")
+
+    upload = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(root / "oversized.bin"),
+                "mode": "upload",
+                "content_base64": encoded,
+            },
+        )
+    )
+    assert upload.status is ExecutionStatus.SUCCESS
+
+    download = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {"path": str(root / "oversized.bin"), "mode": "download", "max_bytes": 128},
+        )
+    )
+    assert download.status is ExecutionStatus.FAILED
+    assert download.error_code == "download_too_large"
 
 
 @pytest.mark.asyncio

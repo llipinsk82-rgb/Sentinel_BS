@@ -219,6 +219,8 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
                 "file_mode",
                 "uid",
                 "gid",
+                "content_base64",
+                "sha256",
                 "timeout_seconds",
                 "operation_key",
             },
@@ -226,7 +228,17 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
         _require_str(payload, "path")
         _require_str(payload, "operation")
         edit_mode = payload["operation"]
-        if edit_mode == "chmod":
+        if edit_mode == "upload":
+            if "content_base64" not in payload or not isinstance(payload["content_base64"], str):
+                raise PanelOperationsError("invalid_payload")
+            _optional_str(payload, "sha256")
+            _optional_bool(payload, "overwrite")
+            if any(
+                key in payload
+                for key in ("content", "old", "destination", "backup_path", "file_mode", "uid", "gid")
+            ):
+                raise PanelOperationsError("invalid_payload")
+        elif edit_mode == "chmod":
             _require_str(payload, "file_mode")
             file_mode = payload["file_mode"]
             digits = file_mode[1:] if len(file_mode) == 4 and file_mode.startswith("0") else file_mode

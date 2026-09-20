@@ -62,6 +62,8 @@ class DummyService:
         file_mode=None,
         uid=None,
         gid=None,
+        content_base64=None,
+        sha256=None,
         timeout_seconds=30,
         operation_key=None,
     ):
@@ -79,6 +81,10 @@ class DummyService:
             result["uid"] = uid
         if gid is not None:
             result["gid"] = gid
+        if content_base64 is not None:
+            result["content_base64"] = content_base64
+        if sha256 is not None:
+            result["sha256"] = sha256
         return result
 
     async def host_service(self, host_id, service, action, timeout_seconds=30, operation_key=None):
@@ -173,6 +179,41 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
         "max_depth": 4,
         "max_entries": 50,
     }
+
+
+@pytest.mark.asyncio
+async def test_host_tools_expose_inline_binary_transfer_without_new_tool() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    download = await server.call_tool(
+        "host_read",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/payload.bin",
+            "operation": "download",
+            "max_bytes": 4096,
+        },
+    )
+    _download_content, download_structured = download
+    assert download_structured["operation"] == "download"
+
+    upload = await server.call_tool(
+        "host_edit",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/payload.bin",
+            "operation": "upload",
+            "content_base64": "aGk=",
+            "sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+            "overwrite": False,
+            "operation_key": "upload-1",
+        },
+    )
+    _upload_content, upload_structured = upload
+    assert upload_structured["operation"] == "upload"
+    assert upload_structured["content_base64"] == "aGk="
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,6 @@
+import base64
 from datetime import UTC, datetime
+import hashlib
 
 import pytest
 
@@ -183,6 +185,74 @@ async def test_host_read_project_snapshot_uses_bounded_typed_contract() -> None:
         "max_entries": 50,
     }
     assert jobs.calls[-1][4] == 12
+
+
+@pytest.mark.asyncio
+async def test_inline_upload_download_contract_is_binary_safe_and_bounded() -> None:
+    service, jobs = _service()
+    payload = b"\x00\xffhello"
+    encoded = base64.b64encode(payload).decode("ascii")
+    digest = hashlib.sha256(payload).hexdigest()
+
+    await service.host_edit(
+        "host-1",
+        "/tmp/payload.bin",
+        "upload",
+        content_base64=encoded,
+        sha256=digest,
+        overwrite=False,
+        operation_key="upload-1",
+    )
+    assert jobs.calls[-1][2] == {
+        "path": "/tmp/payload.bin",
+        "mode": "upload",
+        "content_base64": encoded,
+        "sha256": digest,
+        "overwrite": False,
+    }
+
+    await service.host_edit(
+        "host-1",
+        "/tmp/empty.bin",
+        "upload",
+        content_base64="",
+        sha256=hashlib.sha256(b"").hexdigest(),
+        overwrite=False,
+        operation_key="upload-empty-1",
+    )
+    assert jobs.calls[-1][2]["content_base64"] == ""
+    assert jobs.calls[-1][2]["sha256"] == hashlib.sha256(b"").hexdigest()
+
+    await service.host_read(
+        "host-1",
+        "/tmp/payload.bin",
+        operation="download",
+        max_bytes=4096,
+    )
+    assert jobs.calls[-1][2] == {
+        "path": "/tmp/payload.bin",
+        "mode": "download",
+        "max_bytes": 4096,
+    }
+
+    with pytest.raises(MCPToolError, match="base64"):
+        await service.host_edit(
+            "host-1",
+            "/tmp/bad.bin",
+            "upload",
+            content_base64="not base64!",
+        )
+
+    too_large = base64.b64encode(b"x" * (512 * 1024 + 1)).decode("ascii")
+    before = len(jobs.calls)
+    with pytest.raises(MCPToolError, match="512 KiB"):
+        await service.host_edit(
+            "host-1",
+            "/tmp/large.bin",
+            "upload",
+            content_base64=too_large,
+        )
+    assert len(jobs.calls) == before
 
 
 @pytest.mark.asyncio

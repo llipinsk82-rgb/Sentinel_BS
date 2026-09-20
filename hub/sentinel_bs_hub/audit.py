@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 from dataclasses import dataclass
@@ -48,6 +50,24 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
         mode = args.get("mode")
         if not isinstance(path, str) or not isinstance(mode, str):
             return {"kind": "invalid_edit_args"}
+        if mode == "upload":
+            encoded = args.get("content_base64")
+            overwrite = args.get("overwrite", False)
+            if not isinstance(encoded, str) or type(overwrite) is not bool:
+                return {"kind": "invalid_edit_args"}
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                return {"kind": "invalid_edit_args"}
+            if base64.b64encode(data).decode("ascii") != encoded:
+                return {"kind": "invalid_edit_args"}
+            return {
+                "path": path,
+                "mode": mode,
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "overwrite": overwrite,
+            }
         if mode == "chmod":
             file_mode = args.get("file_mode")
             if not isinstance(file_mode, str):

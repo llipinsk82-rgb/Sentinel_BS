@@ -78,7 +78,7 @@ def build_mcp_server(
     async def host_read(
         host_id: str,
         path: str,
-        operation: Literal["read", "stat", "list", "search", "project_snapshot"] = "read",
+        operation: Literal["read", "stat", "list", "search", "project_snapshot", "download"] = "read",
         pattern: str | None = None,
         max_depth: int = 3,
         max_entries: int = 200,
@@ -110,6 +110,7 @@ def build_mcp_server(
             "delete",
             "chmod",
             "chown",
+            "upload",
         ],
         content: str | None = None,
         old: str | None = None,
@@ -119,6 +120,8 @@ def build_mcp_server(
         file_mode: str | None = None,
         uid: StrictInt | None = None,
         gid: StrictInt | None = None,
+        content_base64: str | None = None,
+        sha256: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
@@ -135,6 +138,8 @@ def build_mcp_server(
             file_mode=file_mode,
             uid=uid,
             gid=gid,
+            content_base64=content_base64,
+            sha256=sha256,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
         )

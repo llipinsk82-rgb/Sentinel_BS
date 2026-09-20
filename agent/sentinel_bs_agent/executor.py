@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 from fnmatch import fnmatchcase
+import hashlib
 import json
 import os
 import signal
@@ -17,6 +20,7 @@ from .policy import LocalPolicy, PolicyDenied
 
 
 _MAX_DISCOVERY_SCAN_ENTRIES = 5000
+_MAX_INLINE_TRANSFER_BYTES = 512 * 1024
 
 
 class ExecutionStatus(StrEnum):
@@ -174,8 +178,8 @@ class OperationExecutor:
         if not isinstance(path, str):
             raise ValueError("read.path is required")
         mode = request.args.get("mode", "read")
-        if mode not in {"read", "stat", "list", "search", "project_snapshot"}:
-            raise ValueError("read.mode must be read, stat, list, search, or project_snapshot")
+        if mode not in {"read", "stat", "list", "search", "project_snapshot", "download"}:
+            raise ValueError("read.mode must be read, stat, list, search, project_snapshot, or download")
         target = self.policy.authorize_read(path)
 
         if mode == "read":
@@ -194,6 +198,16 @@ class OperationExecutor:
                 stderr="",
                 truncated=truncated,
                 duration_ms=self._duration_ms(started),
+            )
+
+        if mode == "download":
+            requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
+            if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
+                raise ValueError("max_bytes must be positive integer")
+            return self._download_binary(
+                target,
+                started,
+                limit=min(requested, self.policy.limits.max_read_bytes, _MAX_INLINE_TRANSFER_BYTES),
             )
 
         if mode == "stat":
@@ -340,6 +354,60 @@ class OperationExecutor:
             "mode": f"{stat.S_IMODE(info.st_mode):04o}",
             "mtime_ns": info.st_mtime_ns,
         }
+
+    def _download_binary(
+        self,
+        target: Path,
+        started: float,
+        *,
+        limit: int,
+    ) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(target)
+        fd = -1
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=parent_fd)
+            except OSError as exc:
+                raise PolicyDenied("unsafe download target") from exc
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise PolicyDenied("download target must be a regular file")
+            if before.st_size > limit:
+                return self._failure_result("download_too_large", started)
+            remaining = before.st_size
+            chunks: list[bytes] = []
+            while remaining > 0:
+                chunk = os.read(fd, min(65536, remaining))
+                if not chunk:
+                    return self._failure_result("source_changed", started)
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            after = os.fstat(fd)
+            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+            if any(getattr(after, field) != getattr(before, field) for field in fields):
+                return self._failure_result("source_changed", started)
+            data = b"".join(chunks)
+            return self._structured_read_result(
+                {
+                    "operation": "download",
+                    "path": str(target),
+                    "encoding": "base64",
+                    "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "content_base64": base64.b64encode(data).decode("ascii"),
+                },
+                started,
+            )
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            os.close(parent_fd)
 
     async def _project_snapshot(
         self,
@@ -604,8 +672,56 @@ class OperationExecutor:
             "delete",
             "chmod",
             "chown",
+            "upload",
         }:
             raise ValueError("invalid edit path/mode")
+
+        if mode == "upload":
+            encoded = request.args.get("content_base64")
+            expected_sha256 = request.args.get("sha256")
+            overwrite = request.args.get("overwrite", False)
+            if not isinstance(encoded, str):
+                raise ValueError("upload.content_base64 is required")
+            if type(overwrite) is not bool:
+                raise ValueError("upload.overwrite must be boolean")
+            transfer_limit = min(
+                self.policy.limits.max_write_bytes,
+                _MAX_INLINE_TRANSFER_BYTES,
+            )
+            max_encoded = 4 * ((transfer_limit + 2) // 3)
+            if len(encoded) > max_encoded:
+                return self._failure_result("input_too_large", started)
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError("upload.content_base64 must be canonical base64")
+            if base64.b64encode(data).decode("ascii") != encoded:
+                raise ValueError("upload.content_base64 must be canonical base64")
+            if len(data) > transfer_limit:
+                return self._failure_result("input_too_large", started)
+            digest = hashlib.sha256(data).hexdigest()
+            if expected_sha256 is not None:
+                if (
+                    not isinstance(expected_sha256, str)
+                    or len(expected_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_sha256)
+                ):
+                    raise ValueError("upload.sha256 must be lowercase hex sha256")
+                if digest != expected_sha256:
+                    return self._failure_result("checksum_mismatch", started)
+            target = self.policy.authorize_write(path)
+            if self.execution_context != "privileged" and self.privileged_client is not None:
+                routed = await self._route_privileged(
+                    request, privileged=True, started=started
+                )
+                if routed is not None:
+                    return routed
+            return self._upload_binary(
+                target,
+                data,
+                overwrite=overwrite,
+                started=started,
+            )
 
         if mode in {"chmod", "chown"}:
             target = self.policy.authorize_write(path)
@@ -729,6 +845,67 @@ class OperationExecutor:
             self._atomic_write(target, updated)
 
         return self._success_result(started_at=started)
+
+    def _upload_binary(
+        self,
+        target: Path,
+        data: bytes,
+        *,
+        overwrite: bool,
+        started: float,
+    ) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(target)
+        temp_name = f".{name}.upload.{os.getpid()}.{time.monotonic_ns()}"
+        fd = -1
+        try:
+            existing = self._existing_file_stat(parent_fd, name)
+            if existing is not None and not overwrite:
+                return self._failure_result("destination_exists", started)
+            owner_stat = existing if existing is not None else os.fstat(parent_fd)
+            target_mode = stat.S_IMODE(existing.st_mode) if existing is not None else 0o644
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(temp_name, flags, 0o600, dir_fd=parent_fd)
+            if self.execution_context == "privileged":
+                os.fchown(fd, owner_stat.st_uid, owner_stat.st_gid)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+            os.fchmod(fd, target_mode)
+            os.close(fd)
+            fd = -1
+            if overwrite:
+                os.replace(
+                    temp_name,
+                    name,
+                    src_dir_fd=parent_fd,
+                    dst_dir_fd=parent_fd,
+                )
+                temp_name = ""
+            else:
+                try:
+                    os.link(
+                        temp_name,
+                        name,
+                        src_dir_fd=parent_fd,
+                        dst_dir_fd=parent_fd,
+                        follow_symlinks=False,
+                    )
+                except FileExistsError:
+                    return self._failure_result("destination_exists", started)
+                os.unlink(temp_name, dir_fd=parent_fd)
+                temp_name = ""
+            return self._success_result(started_at=started)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if temp_name:
+                try:
+                    os.unlink(temp_name, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    pass
+            os.close(parent_fd)
 
     @staticmethod
     def _parse_safe_file_mode(value: object) -> int:

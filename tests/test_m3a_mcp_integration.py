@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -275,6 +277,58 @@ limits:
                 assert snapshot_payload["git"] is None
                 assert snapshot_payload["top_level_dirs"] == ["logs"]
                 assert snapshot_payload["extensions"][".log"] == 1
+
+                binary_payload = b"\x00\xffsentinel-binary"
+                binary_b64 = base64.b64encode(binary_payload).decode("ascii")
+                binary_sha = hashlib.sha256(binary_payload).hexdigest()
+                binary_path = managed / "logs" / "payload.bin"
+                upload_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(binary_path),
+                        "operation": "upload",
+                        "content_base64": binary_b64,
+                        "sha256": binary_sha,
+                        "overwrite": False,
+                        "operation_key": "integration-upload-1",
+                    },
+                )
+                assert not upload_submit.isError
+                upload_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": upload_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert binary_path.read_bytes() == binary_payload
+                assert upload_job["args_summary"] == {
+                    "path": str(binary_path),
+                    "mode": "upload",
+                    "bytes": len(binary_payload),
+                    "sha256": binary_sha,
+                    "overwrite": False,
+                }
+
+                download_submit = await session.call_tool(
+                    "host_read",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(binary_path),
+                        "operation": "download",
+                        "max_bytes": 4096,
+                    },
+                )
+                assert not download_submit.isError
+                download_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": download_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                download_payload = json.loads(download_job["stdout"])
+                assert download_payload["sha256"] == binary_sha
+                assert base64.b64decode(download_payload["content_base64"]) == binary_payload
 
                 copied_path = managed / "logs" / "alpha.copy"
                 moved_path = managed / "logs" / "alpha.moved"

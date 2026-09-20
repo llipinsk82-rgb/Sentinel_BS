@@ -120,6 +120,27 @@ def test_metadata_summary_records_only_typed_mode_or_owner_fields() -> None:
     }
 
 
+def test_upload_summary_never_stores_base64_payload() -> None:
+    summary = safe_args_summary(
+        "edit",
+        {
+            "path": "/safe/payload.bin",
+            "mode": "upload",
+            "content_base64": "AP9oZWxsbw==",
+            "sha256": "a" * 64,
+            "overwrite": False,
+        },
+    )
+    assert summary == {
+        "path": "/safe/payload.bin",
+        "mode": "upload",
+        "bytes": 7,
+        "sha256": "fb27efcf0d93b82336b354a5a4b20a100f3a7f5372bdc0104fa561063105bffc",
+        "overwrite": False,
+    }
+    assert "AP9oZWxsbw==" not in str(summary)
+
+
 def test_exec_summary_hashes_full_argv_but_does_not_store_arguments() -> None:
     summary = safe_args_summary("exec", {"argv": ["curl", "-H", "Authorization: Bearer secret"]})
     assert summary["command"] == "curl"

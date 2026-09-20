@@ -391,6 +391,39 @@ def test_operations_dispatches_project_snapshot_as_read_only_host_read():
     ]
 
 
+def test_operations_dispatches_inline_upload_and_download():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+
+    upload_token = _csrf(client.get("/operations").text)
+    upload = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": upload_token,
+            "host_id": "host-alpha",
+            "operation": "host_edit",
+            "payload_json": '{"path":"/tmp/payload.bin","operation":"upload","content_base64":"","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","overwrite":false,"operation_key":"upload-1"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert upload.status_code == 200, upload.text
+
+    download_token = _csrf(client.get("/operations").text)
+    download = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": download_token,
+            "host_id": "host-alpha",
+            "operation": "host_read",
+            "payload_json": '{"path":"/tmp/payload.bin","operation":"download","max_bytes":4096}',
+        },
+    )
+    assert download.status_code == 200, download.text
+    assert [call[1] for call in operations.calls] == ["host_edit", "host_read"]
+    assert operations.calls[0][2]["content_base64"] == ""
+    assert operations.calls[1][2]["operation"] == "download"
+
+
 def test_operations_dispatches_complete_daily_matrix():
     operations = RecordingOperations()
     client = _client(subject="owner-sub", operations=operations)
