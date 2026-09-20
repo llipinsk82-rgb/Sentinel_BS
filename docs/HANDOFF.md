@@ -10,15 +10,15 @@
 
 ## 2026-09-20 exact-head checkpoint — authoritative current state
 
-- Current pushed implementation head: `7e9c569a78aeab133a771c9f69be7bce367915ea` (`fix(oauth): encode actor field boundaries`); local branch and origin matched at commit time. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and untouched.
-- OAuth hardening slice after exact-`6e943d2...` review: bounded JWKS refresh now uses a shared async lock plus cooldown so rotating unknown `kid` values cannot force one outbound fetch per bearer attempt; OAuth actor components use collision-resistant digesting when sanitization/truncation changes identity; actor field boundaries are length-prefixed with an explicit client-present/client-absent marker so colon-containing claims and `client_id=None` cannot collide with other principals.
-- TDD evidence: JWKS/actor RED `4/4 FAIL` x2 -> GREEN; delimiter-boundary RED `1/1 FAIL` x2 -> GREEN. Fresh full source gate at exact pre-commit tree: Python 3.12 `656/656 PASS`; Python 3.13 `656/656 PASS`; `pip check` x2, forced compileall x2, `systemd-analyze verify`, and `git diff --check` PASS.
-- The fresh exact-`6e943d2...` Codex enrollment-token recovery finding was independently reproduced as non-applicable on current code: storage checks original token expiry before any consumed-token recovery return, and `test_trusted_enrollment_recovery_expires_with_original_token` PASS on Python 3.12 + 3.13. No speculative patch was applied to that already-correct path.
-- Deterministic exact-`7e9c569...` release A/B: byte-identical SHA-256 `f3c00fcfd3cdd4bffce2fa9e030edf841f7b24aac48f0ace62691e4ffb0ef4ca`; size `49,440,668` bytes. Manifest SHA-256 `0d46b6bf9fdc17c28ba332562d522f98e02022d429af91009a13f55a4b3aa89d`; release id exact `7e9c569a78aeab133a771c9f69be7bce367915ea`; 4,775 manifest entries; bundled bytecode count `0`; strict manifest verify PASS.
-- Offline compatibility drill PASS: clean `e151397...` install -> `7e9c569...` upgrade with PM OFF -> rollback to `e151397...`; `hub.env` SHA `5c17c93f5eb46c3f6d9f6a65d384c2481da51e5ae5fe6c3cd4afabdb66bac3b3` preserved byte-for-byte and installed release manifests verify.
-- Fresh whole-branch Codex re-review was requested on PR #1 for exact `7e9c569...`. At this checkpoint no Codex connector review for that exact commit has returned yet. Therefore `RELEASE_READY` remains **NOT_VERIFIED / REVIEW_PENDING**.
+- Current pushed implementation head: `44b5694dcbb418845c2c214afd4f14e75fdd9d83` (`fix(policy): quarantine base-digest reconciliation`); local branch and origin matched at commit time. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and untouched.
+- Fresh exact-`4cafa30...` Codex review found one new P1: helper-success + authoritative base-digest reconciliation was scheduled immediately while the signed authorization could still remain valid. TDD reproduced the unsafe immediate scheduling on Python 3.12 and 3.13.
+- Exact `44b5694...` fix preserves the durable compromised-Agent safety hold as `unknown`, removes the immediate `call_soon` reconciliation path, and reuses the existing quarantine scheduler so reconciliation cannot run before authorization `expires_at + policy clock skew + 1s`. The existing compromised-Agent regression remains GREEN.
+- Fresh affected policy gate: `46/46 PASS` on Python 3.12 and `46/46 PASS` on Python 3.13. Fresh full source gate: `659/659 PASS` on Python 3.12 and `659/659 PASS` on Python 3.13; `pip check` x2, forced compileall x2, `systemd-analyze verify`, and `git diff --check` PASS. Only the two known upstream deprecation warnings remain.
+- Deterministic exact-`44b5694...` release A/B: byte-identical SHA-256 `a047ff3b85f11773529460f1739e8cc3c4d456397b1887c1d64898aebe4d63ec`; size `49,440,910` bytes. Manifest SHA-256 `4667d2fafe41566e5f745a53f2a2e9a0ed7e4677c807280ca0a0e8f677e729da`; release id exact `44b5694dcbb418845c2c214afd4f14e75fdd9d83`; 4,775 manifest entries; bundled bytecode count `0`; fresh strict manifest verify PASS.
+- Offline compatibility drill PASS: clean `e151397...` install -> `44b5694...` upgrade with PM OFF -> rollback to `e151397...`; `hub.env` SHA `5c17c93f5eb46c3f6d9f6a65d384c2481da51e5ae5fe6c3cd4afabdb66bac3b3` preserved byte-for-byte and both installed release manifests verify.
+- Fresh whole-branch Codex re-review was requested on PR #1 for exact `44b5694...` (request comment id `5750945065`). At this checkpoint no Codex review for that exact commit has returned yet. Therefore `RELEASE_READY` remains **NOT_VERIFIED / REVIEW_PENDING**.
 - Production was not mutated in this source/review cycle. Last verified live M7.2 pilot remains CT103 + os1 on `e151397...` with Policy Manager OFF; do not reinterpret that historical live state as a fresh guard.
-- Verified owner subject remains available but intentionally absent from repo/Asana/HANDOFF. Explicit CT103 targeting through the previously operator-approved `/usr/sbin/pct` path remains the required production guard route once the exact-head review gate is clean.
+- Verified owner subject remains available but intentionally absent from repo/Asana/HANDOFF. Explicit CT103 targeting through the previously operator-approved `/usr/sbin/pct` path remains required once the exact-head review gate is clean.
 
 ## Repository / reviewed release
 
@@ -80,7 +80,7 @@
 ## REAL BLOCKER / RED FLAGS
 
 - Verified Cloudflare Access owner `user_uuid/sub` was supplied by the owner in chat on 2026-09-20. Do NOT persist the UUID value in repo/Asana/logs; use it only for the reviewed bootstrap flow.
-- Previous execution-tooling blocker remains RESOLVED: `/usr/sbin/pct` is operator-allowlisted, SentinelX reloaded successfully, and explicit CT103 targeting works. Current HOLD is only the pending exact-`7e9c569...` Codex whole-branch review; no additional owner/operator input is required at this checkpoint.
+- Previous execution-tooling blocker remains RESOLVED: `/usr/sbin/pct` is operator-allowlisted, SentinelX reloaded successfully, and explicit CT103 targeting works. Current HOLD is only the pending exact-`44b5694...` Codex whole-branch review; no additional owner/operator input is required at this checkpoint.
 - Live `/etc/sentinel-bs/policy-signing.seed` exists: `0640 root:sentinel-bs-hub`, 32 bytes. Live `/etc/sentinel-bs/panel-owner-subjects.json` and `/etc/sentinel-bs/panel-csrf.secret` are intentionally MISSING while PM is OFF.
 - Do NOT fabricate owner subject, sniff/reuse JWT/cookie, disable auth, expose debug bypass, or directly edit authoritative policy config outside the reviewed flow.
 - Owner identity gate is now cleared. The exact UUID value remains intentionally outside repo/Asana; do not request any additional Cloudflare token/cookie/JWT.
@@ -90,15 +90,15 @@
 
 ## NOT_VERIFIED / UNKNOWN
 
-- Controlled reversible live Policy Review -> Apply -> hot publication -> fresh-review Rollback: NOT RUN. Owner identity is available; execution is held until exact-`7e9c569...` Codex review returns clean and the reviewed release is deployed/bootstrapped.
+- Controlled reversible live Policy Review -> Apply -> hot publication -> fresh-review Rollback: NOT RUN. Owner identity is available; execution is held until exact-`44b5694...` Codex review returns clean and the reviewed release is deployed/bootstrapped.
 - Fresh authenticated browser visual smoke after PM enable: NOT RUN. Owner identity is available; browser acceptance follows reviewed deploy/bootstrap.
 - M7.2 therefore remains NOT DONE despite source/release/disabled-live GREEN.
 
 ## EXACT NEXT STEP
 
-1. Wait only for the already-requested exact-head Codex whole-branch review of `7e9c569...`; do not deploy if it reports any actionable BLOCKER/IMPORTANT finding. No user action is required for this gate.
+1. Wait only for the already-requested exact-head Codex whole-branch review of `44b5694...`; do not deploy if it reports any actionable BLOCKER/IMPORTANT finding. No user action is required for this gate.
 2. If review is clean, fresh-verify CT103/os1 guard again, then create a fresh predeploy backup.
-3. Deploy exact deterministic `7e9c569...` to CT103 with Policy Manager still OFF, preserving current Hub/MCP/panel env values; verify exact current release, Hub active/NRestarts=0, health, 4/4 ONLINE, strict current+rollback release verification and public unauth 403.
+3. Deploy exact deterministic `44b5694...` to CT103 with Policy Manager still OFF, preserving current Hub/MCP/panel env values; verify exact current release, Hub active/NRestarts=0, health, 4/4 ONLINE, strict current+rollback release verification and public unauth 403.
 4. Run reviewed `configure-hub` on the installed current release using the already-verified owner subject, preserving all existing env values. Verify owner allowlist + CSRF creation, signing seed preservation, exact public origin, permissions, PM ENABLED, Hub health/fleet and auth boundaries.
 5. Authenticated browser Policy UI on os1: Limits -> `max_timeout_seconds 120 -> 119` -> Review changes -> Apply policy. No auth bypass.
 6. Verify fresh root attestation reports desired config digest/value, hot runtime publication succeeded without Agent restart/reconnect regression, Hub health + 4/4 ONLINE stay GREEN.
