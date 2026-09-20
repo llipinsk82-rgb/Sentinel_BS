@@ -1,4 +1,4 @@
-# M7 HANDOFF — Product Finish Line / M7.2 EXACT-HEAD REVIEW PENDING — 2026-09-20
+# M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
 ## Objective / owner acceptance
 
@@ -8,7 +8,7 @@
 - Canonical plan: `docs/superpowers/plans/2026-09-19-m7-product-finish-line.md`.
 - Asana owner-visible M7 ordering is authoritative. CURRENT = M7.2 Policy Manager v2.
 
-## 2026-09-20 exact-head checkpoint — authoritative current state
+## 2026-09-20 exact-head checkpoint — historical (superseded by final SESSION HANDOFF section)
 
 - Current pushed implementation head: `44b5694dcbb418845c2c214afd4f14e75fdd9d83` (`fix(policy): quarantine base-digest reconciliation`); local branch and origin matched at commit time. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and untouched.
 - Fresh exact-`4cafa30...` Codex review found one new P1: helper-success + authoritative base-digest reconciliation was scheduled immediately while the signed authorization could still remain valid. TDD reproduced the unsafe immediate scheduling on Python 3.12 and 3.13.
@@ -1374,3 +1374,81 @@ Implementation/deploy checkpoint:
 - Operations surface covers the existing daily matrix: hosts_list, host_capabilities, host_read, host_exec, host_script_run, host_edit, host_service, host_git, job_get, audit_recent
 
 Final SentinelX retirement criterion may now be satisfied either by native ChatGPT full custom MCP, or by a successful ChatGPT Work Cloud Browser acceptance using this Operations Console with SentinelX unavailable for the test window.
+
+
+### 2026-09-20 — SESSION HANDOFF: exact a32543a / review pending / os2 OOM hold
+
+- Repo `llipinsk82-rgb/Sentinel_BS`; branch `feature/m5b-policy-manager`; exact implementation/source HEAD at capture `a32543a15960e773c26e9c08808bf923da782f5f` (pushed). A docs-only HANDOFF commit follows; new chat must verify the branch tip before work.
+- Latest source gates for `a32543a...`: Python 3.12 `663/663 PASS`; Python 3.13 `663/663 PASS`; pip check x2, forced compileall x2, systemd verify, diff-check PASS.
+- Release-builder TDD fix: wheelhouse now uses bundled portable Python 3.12, not host 3.13. Deterministic A/B release PASS: archive SHA-256 `910e1127d088d61ba2c00b474d316aff372597db42e432258c9b208233f8ed87`, size `49440913`, manifest SHA-256 `f6ff932b25b228f0fff8c68f325f8a959c811878494379512d1215f40031cbb7`, 4,775 entries, bytecode 0, 9 cp312 ABI wheels and no cp313 wheels. Strict verify PASS; disposable offline `e151397... -> a32543a... -> e151397...` rollback PASS with hub.env preserved byte-for-byte.
+- Fresh exact-head Codex whole-branch review for `a32543a...` was requested but had NOT returned at session end. `RELEASE_READY=NOT_VERIFIED`; silence is not approval.
+- Production final guard: CT103 remains exact `e1513975c3657707d6e998835d7eba01b90201a8`; Policy Manager OFF; Hub active/running, NRestarts=0; correct bind `0.0.0.0:8780`; fresh /healthz on 8780 PASS. Rootfs ~7.8 GiB total / ~6.4 GiB used / ~1011 MiB free (87%), inodes 46%. Historical SQLite disk-full errors were around 12:27 UTC; no recent repetition in the final recent-error window.
+- Fleet final guard: franek ONLINE, blackserv ONLINE, os1 ONLINE, os2 OFFLINE => 3/4 ONLINE.
+- RED FLAG root cause: Proxmox hit global OOM at 2026-09-20 15:02 UTC and kernel killed VM101/os2 KVM (anon RSS ~8.9 GiB). VM101 is stopped; config remains memory=16384 MiB, balloon=8192 MiB, onboot=1. Host final memory snapshot ~31 GiB total, ~14 GiB available; swap ~1.7/2.0 GiB used. VM101 was intentionally NOT restarted in this session.
+- os1 final read-only guard: exact e151397..., Agent active, NRestarts=0, privileged socket/service active; canonical config is `/etc/sentinel-bs/config.yaml`, SHA-256 `6da5233201d05a51aba024a71120893ec52739f2c70c87af8df73b1ee588874b`. Do not use stale filename agent.yaml.
+- Exact stop point: source/release gates GREEN, production rollout HOLD because exact-a32543a Codex review is pending/NOT_VERIFIED and production fleet is 3/4 after VM101 OOM. Policy Manager remains OFF.
+- NOT_VERIFIED/UNKNOWN: exact-a32543a Codex verdict; safe VM101 restart under current memory/swap pressure; persistence/location of temporary A/B build artifacts after cleanup.
+- FIRST UNEXECUTED STEP: check PR #1 for a fresh Codex whole-branch review explicitly anchored to `a32543a15960e773c26e9c08808bf923da782f5f` and inspect every inline thread. Do not deploy or restart VM101 before that review is classified and the OOM/fleet RED FLAG is deliberately dispositioned.
+
+- Exact uncommitted status at handoff capture (all are intentionally preserved recovery/backups; tracked files clean):
+
+```text
+ M docs/HANDOFF.md
+?? .sentinel-edit-backups/
+?? agent/sentinel_bs_agent/executor.py.bak.20260919-213951-200116
+?? agent/sentinel_bs_agent/executor.py.bak.20260919-214002-774627
+?? agent/sentinel_bs_agent/executor.py.bak.20260919-220026-779288
+?? agent/sentinel_bs_agent/executor.py.bak.20260919-220036-380174
+?? agent/sentinel_bs_agent/executor.py.bak.20260919-220046-653648
+?? deploy/systemd/sentinel-bs-privileged.service.bak.20260919-213923-961756
+?? deploy/systemd/sentinel-bs-privileged.service.bak.20260919-220057-093583
+?? deploy/systemd/sentinel-bs-privileged.service.bak.20260919-220240-176179
+?? docs/HANDOFF.md.bak.20260919-185542-908173
+?? docs/HANDOFF.md.bak.20260920-44b5694
+?? docs/HANDOFF.md.bak.20260920-7e9c569
+?? hub/sentinel_bs_hub/mcp_oauth.py.bak.20260920-review4
+?? hub/sentinel_bs_hub/mcp_oauth.py.bak.20260920-review5
+?? hub/sentinel_bs_hub/mcp_oauth.py.bak.20260920-review6
+?? hub/sentinel_bs_hub/panel/policy_backend.py.bak.20260919-185838-336955
+?? hub/sentinel_bs_hub/panel/policy_views.py.bak.20260919-185749-860882
+?? hub/sentinel_bs_hub/panel/policy_views.py.bak.20260919-185813-530710
+?? hub/sentinel_bs_hub/policy_control.py.bak.20260920-review3
+?? hub/sentinel_bs_hub/policy_control.py.bak.20260920-review6
+?? hub/sentinel_bs_hub/policy_control.py.bak.20260920-review7
+?? hub/sentinel_bs_hub/public_auth.py.bak.20260920-141335
+?? hub/sentinel_bs_hub/public_auth.py.bak.20260920-oauth-canonical
+?? hub/sentinel_bs_hub/public_auth.py.bak.20260920-review3
+?? shared/sentinel_bs_shared/policy_crypto.py.bak.20260919-190931-312052
+?? tests/test_build_release_source.py.bak.20260920-runtime-wheel
+?? tests/test_executor.py.bak.20260919-213738-108929
+?? tests/test_executor.py.bak.20260919-215938-213333
+?? tests/test_executor.py.bak.20260919-215949-512442
+?? tests/test_executor.py.bak.20260919-220552-388541
+?? tests/test_executor.py.bak.20260919-220605-859720
+?? tests/test_installer_layout.py.bak.20260919-213749-251991
+?? tests/test_installer_layout.py.bak.20260919-213905-004025
+?? tests/test_installer_layout.py.bak.20260919-220001-196335
+?? tests/test_installer_layout.py.bak.20260919-220217-837739
+?? tests/test_installer_layout.py.bak.20260920-135419
+?? tests/test_installer_layout.py.bak.20260920-141256
+?? tests/test_installer_layout.py.bak.20260920-oauth-canonical
+?? tests/test_installer_layout.py.bak.20260920-review3
+?? tests/test_mcp_oauth.py.bak.20260920-review4-red
+?? tests/test_mcp_oauth.py.bak.20260920-review5-red
+?? tests/test_mcp_oauth.py.bak.20260920-review6-red
+?? tests/test_policy_apply_integration.py.bak.20260920-review3
+?? tests/test_policy_apply_integration.py.bak.20260920-review6-red
+?? tests/test_policy_apply_root.py.bak.20260919-190806-103538
+?? tests/test_policy_control_service.py.bak.20260920-review6-red
+?? tests/test_policy_control_service.py.bak.20260920-review7-red
+?? tests/test_policy_crypto.py.bak.20260919-190739-504995
+?? tests/test_policy_panel_routes.py.bak.20260919-185656-271064
+?? tests/test_public_auth.py.bak.20260920-141256
+?? tests/test_public_auth.py.bak.20260920-oauth-canonical
+?? tests/test_public_auth.py.bak.20260920-review3
+?? tools/build_release.py.bak.20260920-runtime-wheel
+?? tools/install.py.bak.20260920-135538
+?? tools/install.py.bak.20260920-141335
+?? tools/install.py.bak.20260920-oauth-canonical
+?? tools/install.py.bak.20260920-review3
+```
