@@ -887,6 +887,122 @@ def install_release(
     return release_dir
 
 
+def _read_generated_hub_env(path: Path) -> dict[str, str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("current hub environment unavailable") from exc
+    values: dict[str, str] = {}
+    for line in lines:
+        if not line or "=" not in line:
+            raise InstallError("invalid current hub environment")
+        key, value = line.split("=", 1)
+        if not key or key in values:
+            raise InstallError("invalid current hub environment")
+        values[key] = value
+    return values
+
+
+def configure_hub(
+    *,
+    target_root: str | Path = "/",
+    policy_manager_mode: str,
+    panel_public_origin: str | None = None,
+    panel_owner_subjects_source: str | Path | None = None,
+    panel_owner_subjects: Sequence[str] | None = None,
+    no_systemctl: bool = False,
+) -> Path:
+    root = Path(target_root).resolve()
+    current = _under(root, "/opt/sentinel-bs/current")
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    try:
+        release_dir = current.resolve(strict=True)
+    except OSError as exc:
+        raise InstallError("current hub release unavailable") from exc
+    if not release_dir.is_dir() or release_dir.parent != releases.resolve():
+        raise InstallError("current hub release unavailable")
+    try:
+        verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
+    except ReleaseVerificationError as exc:
+        raise InstallError("current hub release verification failed") from exc
+
+    env = _read_generated_hub_env(_under(root, "/etc/sentinel-bs/hub.env"))
+    required = (
+        "SENTINEL_BS_HUB_HOST",
+        "SENTINEL_BS_HUB_PORT",
+        "SENTINEL_BS_MCP_ALLOWED_HOSTS",
+        "SENTINEL_BS_MCP_ALLOWED_ORIGINS",
+        "SENTINEL_BS_MCP_PUBLIC_AUTH",
+        "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS",
+        "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS",
+        "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN",
+        "SENTINEL_BS_CF_ACCESS_AUD",
+        "SENTINEL_BS_PANEL_AUTH_MODE",
+        "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS",
+        "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN",
+        "SENTINEL_BS_PANEL_CF_ACCESS_AUD",
+        "SENTINEL_BS_POLICY_MANAGER_MODE",
+        "SENTINEL_BS_PANEL_PUBLIC_ORIGIN",
+    )
+    if any(key not in env for key in required):
+        raise InstallError("invalid current hub environment")
+    try:
+        hub_bind_port = int(env["SENTINEL_BS_HUB_PORT"])
+    except ValueError as exc:
+        raise InstallError("invalid current hub environment") from exc
+
+    public_origin = (
+        env["SENTINEL_BS_PANEL_PUBLIC_ORIGIN"]
+        if panel_public_origin is None
+        else panel_public_origin
+    )
+    if policy_manager_mode == "enabled":
+        _validate_panel_public_origin(public_origin)
+        _validate_existing_policy_security(root)
+
+    _prepare_persistent_layout(
+        root,
+        "hub",
+        release_dir=release_dir,
+        config_source=None,
+        hub_ws_url=None,
+        hub_http_url=None,
+        hub_bind_host=env["SENTINEL_BS_HUB_HOST"],
+        hub_bind_port=hub_bind_port,
+        mcp_allowed_hosts=env["SENTINEL_BS_MCP_ALLOWED_HOSTS"],
+        mcp_allowed_origins=env["SENTINEL_BS_MCP_ALLOWED_ORIGINS"],
+        mcp_public_auth=env["SENTINEL_BS_MCP_PUBLIC_AUTH"],
+        mcp_trusted_internal_cidrs=env["SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS"],
+        mcp_trusted_proxy_cidrs=env["SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS"],
+        cf_access_team_domain=env["SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN"],
+        cf_access_aud=env["SENTINEL_BS_CF_ACCESS_AUD"],
+        oauth_issuer_url=env.get("SENTINEL_BS_MCP_OAUTH_ISSUER", ""),
+        oauth_resource_url=env.get("SENTINEL_BS_MCP_OAUTH_RESOURCE_URL", ""),
+        oauth_jwks_uri=env.get("SENTINEL_BS_MCP_OAUTH_JWKS_URI", ""),
+        oauth_scopes=env.get("SENTINEL_BS_MCP_OAUTH_SCOPES", ""),
+        panel_auth_mode=env["SENTINEL_BS_PANEL_AUTH_MODE"],
+        panel_trusted_proxy_cidrs=env["SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS"],
+        panel_cf_team_domain=env["SENTINEL_BS_PANEL_CF_TEAM_DOMAIN"],
+        panel_cf_access_aud=env["SENTINEL_BS_PANEL_CF_ACCESS_AUD"],
+        policy_manager_mode=policy_manager_mode,
+        panel_public_origin=public_origin,
+        panel_owner_subjects_source=(
+            Path(panel_owner_subjects_source)
+            if panel_owner_subjects_source is not None
+            else None
+        ),
+        panel_owner_subjects=panel_owner_subjects,
+        enrollment_value=None,
+        defer_enrollment=False,
+        policy_trust_bootstrap=False,
+        enrollment_runner=_default_enrollment_runner,
+        trusted_enrollment_runner=_default_trusted_enrollment_runner,
+    )
+    if _live_root(root) and not no_systemctl:
+        _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+    return release_dir
+
+
 def rollback_release(
     target_root: str | Path,
     release_id: str,
@@ -971,6 +1087,14 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--defer-enrollment", action="store_true")
     install.add_argument("--policy-trust-bootstrap", action="store_true")
 
+    configure = subparsers.add_parser("configure-hub")
+    configure.add_argument("--root", type=Path, default=Path("/"))
+    configure.add_argument("--no-systemctl", action="store_true")
+    configure.add_argument("--policy-manager-mode", choices=["off", "enabled"], required=True)
+    configure.add_argument("--panel-public-origin", default=None)
+    configure.add_argument("--panel-owner-subjects-source", type=Path, default=None)
+    configure.add_argument("--panel-owner-subject", action="append", default=[])
+
     rollback = subparsers.add_parser("rollback")
     rollback.add_argument("--role", choices=["hub", "agent"], required=True)
     rollback.add_argument("--release-id", required=True)
@@ -1016,6 +1140,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             policy_trust_bootstrap=args.policy_trust_bootstrap,
+            no_systemctl=args.no_systemctl,
+        )
+    elif args.command == "configure-hub":
+        result = configure_hub(
+            target_root=args.root,
+            policy_manager_mode=args.policy_manager_mode,
+            panel_public_origin=args.panel_public_origin,
+            panel_owner_subjects_source=args.panel_owner_subjects_source,
+            panel_owner_subjects=args.panel_owner_subject,
             no_systemctl=args.no_systemctl,
         )
     else:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.install import InstallError, install_release, rollback_release
+from tools.install import InstallError, build_parser, configure_hub, install_release, rollback_release
 from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
 from tools.sentinel_bs_release import write_manifest
 
@@ -1298,3 +1298,148 @@ def test_hub_oauth_public_auth_rejects_non_https_urls(tmp_path) -> None:
             no_systemctl=True,
             venv_builder=_fake_venv_builder,
         )
+
+
+def test_configure_hub_enables_policy_manager_on_current_release_without_reinstall(tmp_path) -> None:
+    source = _release(tmp_path, "f1" * 20)
+    root = tmp_path / "root-configure-hub"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        mcp_allowed_hosts="hub.blackserv.eu",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    current = (root / "opt/sentinel-bs/current").resolve()
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    signing = root / "etc/sentinel-bs/policy-signing.seed"
+    signing.write_bytes(b"s" * 32)
+    signing.chmod(0o640)
+    owner = tmp_path / "owners-configure-hub.json"
+    owner.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+
+    before_current = current
+    before_signing = signing.read_bytes()
+
+    configure_hub(
+        target_root=root,
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owner,
+        no_systemctl=True,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve() == before_current
+    env = hub_env.read_text(encoding="utf-8")
+    assert "SENTINEL_BS_POLICY_MANAGER_MODE=enabled\n" in env
+    assert "SENTINEL_BS_PANEL_PUBLIC_ORIGIN=https://hub.blackserv.eu\n" in env
+    assert "SENTINEL_BS_MCP_ALLOWED_HOSTS=hub.blackserv.eu\n" in env
+    assert (root / "etc/sentinel-bs/panel-owner-subjects.json").read_text(encoding="utf-8") == '{"subjects":["owner-sub"],"version":1}\n'
+    assert len((root / "etc/sentinel-bs/panel-csrf.secret").read_bytes()) == 32
+    assert signing.read_bytes() == before_signing
+
+
+def test_configure_hub_rejects_missing_current_release(tmp_path) -> None:
+    with pytest.raises(InstallError, match="current hub release"):
+        configure_hub(
+            target_root=tmp_path / "missing-current",
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+
+def test_configure_hub_cli_parses_explicit_bootstrap() -> None:
+    args = build_parser().parse_args([
+        "configure-hub",
+        "--root", "/tmp/sentinel-bs-root",
+        "--policy-manager-mode", "enabled",
+        "--panel-public-origin", "https://hub.blackserv.eu",
+        "--panel-owner-subject", "owner-sub",
+        "--no-systemctl",
+    ])
+    assert args.command == "configure-hub"
+    assert args.policy_manager_mode == "enabled"
+    assert args.panel_public_origin == "https://hub.blackserv.eu"
+    assert args.panel_owner_subject == ["owner-sub"]
+    assert args.no_systemctl is True
+
+
+def test_configure_hub_rejects_tampered_current_release_before_config_change(tmp_path) -> None:
+    source = _release(tmp_path, "f2" * 20)
+    root = tmp_path / "root-configure-hub-tampered"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    before_env = hub_env.read_bytes()
+    current = (root / "opt/sentinel-bs/current").resolve()
+    with (current / "install.py").open("a", encoding="utf-8") as handle:
+        handle.write("# tampered\n")
+
+    with pytest.raises(InstallError, match="verification failed"):
+        configure_hub(
+            target_root=root,
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+    assert hub_env.read_bytes() == before_env
+    assert not (root / "etc/sentinel-bs/panel-owner-subjects.json").exists()
+    assert not (root / "etc/sentinel-bs/panel-csrf.secret").exists()
+    assert not (root / "etc/sentinel-bs/policy-signing.seed").exists()
+
+
+def test_configure_hub_rejects_malformed_env_before_security_bootstrap(tmp_path) -> None:
+    source = _release(tmp_path, "f3" * 20)
+    root = tmp_path / "root-configure-hub-bad-env"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    hub_env.write_text(
+        hub_env.read_text(encoding="utf-8").replace(
+            "SENTINEL_BS_PANEL_CF_ACCESS_AUD=panel-aud\n", ""
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="current hub environment"):
+        configure_hub(
+            target_root=root,
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+    assert not (root / "etc/sentinel-bs/panel-owner-subjects.json").exists()
+    assert not (root / "etc/sentinel-bs/panel-csrf.secret").exists()
+    assert not (root / "etc/sentinel-bs/policy-signing.seed").exists()
