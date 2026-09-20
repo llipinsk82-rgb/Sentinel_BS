@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-20 CTO continuation — structured discovery slice
+
+- Exact pushed source HEAD: `f4d022a235f11f91f00d37456ff487187071433d` (`feat(admin): add structured file discovery`); branch `feature/m5b-policy-manager`; source commit pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
+- Task 3 structured-admin parity has its first independently reviewable slice: the existing public `host_read` tool keeps backward-compatible default `read` and now exposes typed `stat`, bounded directory `list`, and bounded recursive `search`; public MCP tool count remains exactly 10.
+- Agent-side authorization still uses the existing canonical `file_ops` read policy. Search does not follow directory symlinks, accepts depth `1..8`, result cap `1..1000`, uses a hard `5000` scanned-entry budget, and structured output is capped by existing `max_output_bytes`. The final self-review regression also pins `stat.path` to the full authorized path instead of a basename.
+- Real transport evidence: Hub -> MCP `host_read(search)` -> broker -> Agent -> executor -> `job_get` PASS on Python 3.12 and Python 3.13. Affected discovery/MCP/panel integration gate: `45/45 PASS` on 3.12 and `45/45 PASS` on 3.13. Fresh full source gate: `670/670 PASS` on 3.12 and `670/670 PASS` on 3.13; `pip check` x2, forced compileall x2 with bytecode outside worktree, `systemd-analyze verify`, and `git diff --check` PASS.
+- Production mutation: NONE. Live CT103 remains on the previously verified `e1513975c3657707d6e998835d7eba01b90201a8`; Policy Manager remains OFF. Do not deploy `f4d022a...` while exact-head independent review/release gate is unavailable.
+- Asana M7.2 has the exact commit and evidence. The broader PR finding for bounded filesystem primitives remains OPEN because copy/move/delete-with-recovery/chmod/chown/upload/download are not implemented yet.
+- NEXT: continue Task 3 exactly from the canonical plan with typed `copy`/`move` first, reusing the existing `host_edit`/helper/policy boundaries and preserving the 10-tool public contract; then delete-with-backup/chmod/chown in separate TDD slices.
+
 ## 2026-09-20 CTO continuation — P1 operator-boundary closure
 
 - Exact pushed source HEAD: `07261b343143fa825ef0bb22079b1960e99f66c5` (`fix(security): close operator authorization gaps`); branch `feature/m5b-policy-manager`; local and `origin/feature/m5b-policy-manager` matched immediately after push. `origin/main` remains `8165195f4e6fe072238a8fb27ff5a328ad2a2650`. Tracked tree was clean after commit; intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
