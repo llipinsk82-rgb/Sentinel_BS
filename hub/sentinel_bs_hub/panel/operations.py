@@ -23,11 +23,14 @@ OPERATIONS = (
 )
 MUTATING_OPERATIONS = frozenset({"host_exec", "host_script_run", "host_edit", "host_service", "host_git"})
 READ_ONLY_SERVICE_ACTIONS = frozenset({"status", "is-active", "is-enabled"})
+READ_ONLY_GIT_ACTIONS = frozenset({"status", "diff", "log", "rev-parse"})
 
 
 def is_mutating_operation(operation: str, payload: dict[str, Any]) -> bool:
     if operation == "host_service":
         return payload.get("action") not in READ_ONLY_SERVICE_ACTIONS
+    if operation == "host_git":
+        return payload.get("operation") not in READ_ONLY_GIT_ACTIONS
     return operation in MUTATING_OPERATIONS
 OPERATION_EXAMPLES = {
     "hosts_list": {},
@@ -307,7 +310,7 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
         _optional_operation_key(payload)
         return await scoped.host_service(_host(host_id), **payload)
     if operation == "host_git":
-        _only(payload, {"operation", "path", "paths", "message", "staged", "limit", "ref", "timeout_seconds", "operation_key"})
+        _only(payload, {"operation", "path", "paths", "message", "staged", "limit", "ref", "patch", "timeout_seconds", "operation_key"})
         _require_str(payload, "operation")
         _require_str(payload, "path")
         if "paths" in payload:
@@ -317,6 +320,7 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
             raise PanelOperationsError("invalid_payload")
         _optional_int(payload, "limit")
         _optional_str(payload, "ref")
+        _optional_str(payload, "patch")
         _optional_timeout(payload)
         _optional_operation_key(payload)
         return await scoped.host_git(_host(host_id), **payload)

@@ -69,6 +69,26 @@ async def test_real_mcp_control_plane_survives_capability_reload_and_agent_resta
     (managed / "logs").mkdir()
     (managed / "logs" / "alpha.log").write_text("alpha", encoding="utf-8")
     (managed / "logs" / "ignore.txt").write_text("ignore", encoding="utf-8")
+    git_target = managed / "git.txt"
+    git_target.write_text("before\n", encoding="utf-8")
+
+    async def setup_git(*args: str) -> None:
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(managed),
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        assert process.returncode == 0, (stdout, stderr)
+
+    await setup_git("init", "-q", "-b", "main")
+    await setup_git("config", "user.email", "integration@example.test")
+    await setup_git("config", "user.name", "Integration Test")
+    await setup_git("add", "git.txt")
+    await setup_git("commit", "-q", "-m", "initial")
     config_path = tmp_path / "agent.yaml"
     config_path.write_text(
         f"""
@@ -206,6 +226,7 @@ file_ops:
 features:
   exec: true
   files: true
+  git: true
   heartbeat: true
 limits:
   max_timeout_seconds: 2
@@ -223,7 +244,8 @@ limits:
                     {"host_id": identity.host_id},
                     lambda value: value["config_revision"] == 2
                     and value["label"] == "mcp-host-reloaded"
-                    and "files" in value["capabilities"],
+                    and "files" in value["capabilities"]
+                    and "git" in value["capabilities"],
                 )
                 assert caps["status"] == "online"
                 tools_after_reload = await session.list_tools()
@@ -273,10 +295,57 @@ limits:
                 snapshot_payload = json.loads(snapshot_job["stdout"])
                 assert snapshot_payload["operation"] == "project_snapshot"
                 assert snapshot_payload["path"] == str(managed.resolve())
-                assert snapshot_payload["kind"] == "directory"
-                assert snapshot_payload["git"] is None
+                assert snapshot_payload["kind"] == "git"
+                assert snapshot_payload["git"]["branch"] == "main"
                 assert snapshot_payload["top_level_dirs"] == ["logs"]
                 assert snapshot_payload["extensions"][".log"] == 1
+
+                git_patch = """diff --git a/git.txt b/git.txt
+--- a/git.txt
++++ b/git.txt
+@@ -1 +1 @@
+-before
++after
+"""
+                patch_submit = await session.call_tool(
+                    "host_git",
+                    {
+                        "host_id": identity.host_id,
+                        "operation": "apply-patch",
+                        "path": str(managed),
+                        "patch": git_patch,
+                        "operation_key": "integration-patch-1",
+                    },
+                )
+                assert not patch_submit.isError
+                patch_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": patch_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert git_target.read_text(encoding="utf-8") == "after\n"
+                assert patch_job["args_summary"]["action"] == "apply-patch"
+                assert patch_job["args_summary"]["extra_keys"] == ["patch"]
+                assert git_patch not in str(patch_job["args_summary"])
+
+                diff_submit = await session.call_tool(
+                    "host_git",
+                    {
+                        "host_id": identity.host_id,
+                        "operation": "diff",
+                        "path": str(managed),
+                    },
+                )
+                assert not diff_submit.isError
+                diff_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": diff_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert "-before" in diff_job["stdout"]
+                assert "+after" in diff_job["stdout"]
 
                 binary_payload = b"\x00\xffsentinel-binary"
                 binary_b64 = base64.b64encode(binary_payload).decode("ascii")

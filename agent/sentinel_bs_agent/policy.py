@@ -81,7 +81,7 @@ class LocalPolicy:
     limits: PolicyLimits = field(default_factory=PolicyLimits)
 
     READ_ONLY_GIT_ACTIONS = frozenset({"status", "diff", "log", "rev-parse"})
-    MUTATING_GIT_ACTIONS = frozenset({"add", "commit"})
+    MUTATING_GIT_ACTIONS = frozenset({"add", "commit", "apply-patch"})
 
     def canonical(self) -> dict[str, object]:
         return {

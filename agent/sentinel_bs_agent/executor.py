@@ -7,6 +7,7 @@ from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
+import shlex
 import signal
 import stat
 import tempfile
@@ -21,6 +22,7 @@ from .policy import LocalPolicy, PolicyDenied
 
 _MAX_DISCOVERY_SCAN_ENTRIES = 5000
 _MAX_INLINE_TRANSFER_BYTES = 512 * 1024
+_MAX_INLINE_GIT_PATCH_BYTES = 512 * 1024
 
 
 class ExecutionStatus(StrEnum):
@@ -1180,12 +1182,28 @@ class OperationExecutor:
         if not isinstance(repo_path, str) or not isinstance(action, str):
             raise ValueError("git repo_path/action are required")
         repo = self.policy.authorize_git(repo_path, action)
-        base = ["git", "-c", f"safe.directory={repo}", "-C", str(repo)]
+        base = [
+            "git",
+            "-c",
+            f"safe.directory={repo}",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "log.showSignature=false",
+            "-C",
+            str(repo),
+        ]
 
         if action == "status":
             argv = base + ["status", "--short"]
         elif action == "diff":
-            argv = base + ["diff"]
+            argv = base + ["diff", "--no-ext-diff", "--no-textconv"]
             if request.args.get("staged") is True:
                 argv.append("--cached")
         elif action == "log":
@@ -1203,12 +1221,89 @@ class OperationExecutor:
             if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
                 raise ValueError("git add paths required")
             safe_paths = [self._safe_repo_relative(repo, value) for value in paths]
-            argv = base + ["add", "--", *safe_paths]
+            timeout = self._effective_timeout(request.timeout_seconds)
+            object_format = await self._run_process(
+                base + ["rev-parse", "--show-object-format"],
+                timeout_seconds=timeout,
+            )
+            if object_format.status is not ExecutionStatus.SUCCESS:
+                return object_format
+            format_name = object_format.stdout.strip()
+            if format_name == "sha1":
+                object_id_length = 40
+            elif format_name == "sha256":
+                object_id_length = 64
+            else:
+                return self._failure_result("invalid_git_object_format", started)
+            zero_object_id = "0" * object_id_length
+            index_info: list[bytes] = []
+            for value in safe_paths:
+                try:
+                    data, file_mode = self._read_git_stage_file(
+                        repo / value,
+                        limit=self.policy.limits.max_read_bytes,
+                    )
+                except FileNotFoundError:
+                    tracked = await self._run_process(
+                        base + ["ls-files", "--error-unmatch", "--", value],
+                        timeout_seconds=timeout,
+                    )
+                    if tracked.status is not ExecutionStatus.SUCCESS:
+                        return tracked
+                    index_info.append(
+                        f"0 {zero_object_id}\t{value}".encode("utf-8") + b"\x00"
+                    )
+                    continue
+                if data is None:
+                    return self._failure_result("input_too_large", started)
+                hashed = await self._run_process(
+                    base + ["hash-object", "-w", "--stdin"],
+                    timeout_seconds=timeout,
+                    stdin=data,
+                )
+                if hashed.status is not ExecutionStatus.SUCCESS:
+                    return hashed
+                object_id = hashed.stdout.strip()
+                if (
+                    len(object_id) != object_id_length
+                    or any(char not in "0123456789abcdef" for char in object_id)
+                ):
+                    return self._failure_result("invalid_git_object", started)
+                index_info.append(
+                    f"{file_mode} {object_id}\t{value}".encode("utf-8") + b"\x00"
+                )
+            return await self._run_process(
+                base + ["update-index", "-z", "--index-info"],
+                timeout_seconds=timeout,
+                stdin=b"".join(index_info),
+            )
         elif action == "commit":
             message = request.args.get("message")
             if not isinstance(message, str) or not message.strip() or len(message) > 2000:
                 raise ValueError("invalid commit message")
             argv = base + ["commit", "-m", message]
+        elif action == "apply-patch":
+            patch = request.args.get("patch")
+            if not isinstance(patch, str) or not patch:
+                raise ValueError("git patch is required")
+            encoded = patch.encode("utf-8")
+            limit = min(self.policy.limits.max_write_bytes, _MAX_INLINE_GIT_PATCH_BYTES)
+            if len(encoded) > limit:
+                return self._failure_result("input_too_large", started)
+            self._validate_git_patch_text(patch)
+            timeout = self._effective_timeout(request.timeout_seconds)
+            checked = await self._run_process(
+                base + ["apply", "--check"],
+                timeout_seconds=timeout,
+                stdin=encoded,
+            )
+            if checked.status is not ExecutionStatus.SUCCESS:
+                return checked
+            return await self._run_process(
+                base + ["apply"],
+                timeout_seconds=timeout,
+                stdin=encoded,
+            )
         else:
             raise PolicyDenied("git action denied")
 
@@ -1217,9 +1312,113 @@ class OperationExecutor:
         )
 
     @staticmethod
+    def _validate_git_patch_text(patch: str) -> None:
+        if "\x00" in patch:
+            raise ValueError("git patch contains NUL")
+        candidate_paths: list[str] = []
+        for line in patch.splitlines():
+            if line.startswith("diff --git "):
+                raw = line[len("diff --git ") :]
+                if raw.startswith('"'):
+                    try:
+                        parts = shlex.split(raw)
+                    except ValueError as exc:
+                        raise ValueError("invalid git patch header") from exc
+                    if len(parts) != 2:
+                        raise ValueError("invalid git patch header")
+                    candidate_paths.extend(parts)
+                else:
+                    parts = raw.split()
+                    if len(parts) == 2:
+                        candidate_paths.extend(parts)
+            elif line.startswith(("--- ", "+++ ")):
+                raw = line[4:].split("\t", 1)[0]
+                if raw.startswith('"'):
+                    try:
+                        parts = shlex.split(raw)
+                    except ValueError as exc:
+                        raise ValueError("invalid git patch path") from exc
+                    if len(parts) != 1:
+                        raise ValueError("invalid git patch path")
+                    raw = parts[0]
+                candidate_paths.append(raw)
+            elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                raw = line.split(" ", 2)[2]
+                if raw.startswith('"'):
+                    try:
+                        parts = shlex.split(raw)
+                    except ValueError as exc:
+                        raise ValueError("invalid git patch path") from exc
+                    if len(parts) != 1:
+                        raise ValueError("invalid git patch path")
+                    raw = parts[0]
+                candidate_paths.append(raw)
+            elif line in {"new file mode 120000", "old mode 120000"}:
+                raise ValueError("git patch symlink mode denied")
+
+        for value in candidate_paths:
+            if value == "/dev/null":
+                continue
+            if value.startswith(("a/", "b/")):
+                value = value[2:]
+            item = Path(value)
+            if (
+                not value
+                or item.is_absolute()
+                or ".." in item.parts
+                or ".git" in item.parts
+            ):
+                raise ValueError("unsafe git patch path")
+
+    @staticmethod
+    def _read_git_stage_file(target: Path, *, limit: int) -> tuple[bytes | None, str]:
+        parent_fd, name = OperationExecutor._open_parent_no_symlinks(target)
+        fd = -1
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=parent_fd)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                raise PolicyDenied("unsafe git add target") from exc
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise PolicyDenied("git add target must be a regular file")
+            if before.st_size > limit:
+                return None, ""
+            remaining = before.st_size
+            chunks: list[bytes] = []
+            while remaining > 0:
+                chunk = os.read(fd, min(65536, remaining))
+                if not chunk:
+                    raise PolicyDenied("git add source changed")
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            after = os.fstat(fd)
+            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+            if any(getattr(after, field) != getattr(before, field) for field in fields):
+                raise PolicyDenied("git add source changed")
+            mode = "100755" if stat.S_IMODE(before.st_mode) & 0o111 else "100644"
+            return b"".join(chunks), mode
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            os.close(parent_fd)
+
+    @staticmethod
     def _safe_repo_relative(repo: Path, value: str) -> str:
         item = Path(value)
-        if item.is_absolute() or value in {"", ".", ".."}:
+        if (
+            item.is_absolute()
+            or value in {"", ".", ".."}
+            or "\x00" in value
+            or ".git" in item.parts
+        ):
             raise ValueError("invalid git path")
         resolved = (repo / item).resolve(strict=False)
         if resolved != repo and repo not in resolved.parents:

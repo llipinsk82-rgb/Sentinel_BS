@@ -100,9 +100,13 @@ class DummyService:
         staged=False,
         limit=20,
         ref="HEAD",
+        patch=None,
         timeout_seconds=30, operation_key=None,
     ):
-        return {"job_id": "job-git"}
+        result = {"job_id": "job-git", "operation": operation}
+        if patch is not None:
+            result["patch"] = patch
+        return result
 
     def job_get(self, job_id):
         return {"found": False, "job_id": job_id}
@@ -367,6 +371,33 @@ async def test_host_service_parameter_does_not_shadow_service_backend() -> None:
 
 
 @pytest.mark.asyncio
+async def test_host_git_schema_exposes_apply_patch_without_new_tool() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n"
+    result = await server.call_tool(
+        "host_git",
+        {
+            "host_id": "host-1",
+            "operation": "apply-patch",
+            "path": "/opt/repo",
+            "patch": patch,
+            "operation_key": "patch-1",
+        },
+    )
+    _content, structured = result
+    assert structured == {"job_id": "job-git", "operation": "apply-patch", "patch": patch}
+
+    with pytest.raises(ToolError, match="validation error"):
+        await server.call_tool(
+            "host_git",
+            {"host_id": "host-1", "operation": "destroy", "path": "/opt/repo"},
+        )
+
+
+@pytest.mark.asyncio
 async def test_tool_descriptions_document_scope_boundary() -> None:
     server = build_mcp_server(DummyService())
     tools = {tool.name: tool for tool in await server.list_tools()}
@@ -374,6 +405,7 @@ async def test_tool_descriptions_document_scope_boundary() -> None:
     assert "sentinel:read" in (tools["hosts_list"].description or "")
     assert "sentinel:read" in (tools["host_read"].description or "")
     assert "sentinel:write" in (tools["host_exec"].description or "")
+    assert "sentinel:read" in (tools["host_git"].description or "")
     assert "sentinel:write" in (tools["host_git"].description or "")
 
 

@@ -256,6 +256,39 @@ async def test_inline_upload_download_contract_is_binary_safe_and_bounded() -> N
 
 
 @pytest.mark.asyncio
+async def test_host_git_apply_patch_uses_bounded_typed_contract() -> None:
+    service, jobs = _service()
+    patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n"
+
+    await service.host_git(
+        "host-1",
+        "apply-patch",
+        "/opt/repo",
+        patch=patch,
+        timeout_seconds=12,
+        operation_key="patch-1",
+    )
+    assert jobs.calls[-1][0:2] == ("host-1", "git")
+    assert jobs.calls[-1][2] == {
+        "repo_path": "/opt/repo",
+        "action": "apply-patch",
+        "patch": patch,
+    }
+    assert jobs.calls[-1][4] == 12
+    assert jobs.calls[-1][6] == "patch-1"
+
+    before = len(jobs.calls)
+    with pytest.raises(MCPToolError, match="512 KiB"):
+        await service.host_git(
+            "host-1",
+            "apply-patch",
+            "/opt/repo",
+            patch="x" * (512 * 1024 + 1),
+        )
+    assert len(jobs.calls) == before
+
+
+@pytest.mark.asyncio
 async def test_host_edit_copy_and_move_use_typed_destination_contract() -> None:
     service, jobs = _service()
 
@@ -445,12 +478,19 @@ async def test_read_scope_allows_host_read_but_denies_mutation_tools() -> None:
             "host-1", "app", "is-active", operation_key="read-check-1"
         )
         assert service.jobs.calls[-1][6] == "read-check-1"
+        for action in ("status", "diff", "log", "rev-parse"):
+            assert (await service.host_git("host-1", action, "/opt/repo"))["job_id"] == "job-1"
+        await service.host_git(
+            "host-1", "status", "/opt/repo", operation_key="git-read-1"
+        )
+        assert service.jobs.calls[-1][6] == "git-read-1"
         for call in (
             lambda: service.host_exec("host-1", ["echo", "ok"]),
             lambda: service.host_script_run("host-1", "bash", "true"),
             lambda: service.host_edit("host-1", "/tmp/a", "write", "x"),
             lambda: service.host_service("host-1", "app", "restart"),
-            lambda: service.host_git("host-1", "status", "/opt/repo"),
+            lambda: service.host_git("host-1", "add", "/opt/repo", paths=["a.txt"]),
+            lambda: service.host_git("host-1", "apply-patch", "/opt/repo", patch="diff"),
         ):
             with pytest.raises(MCPToolError, match="^insufficient_scope$"):
                 await call()

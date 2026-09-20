@@ -1114,12 +1114,328 @@ async def test_git_uses_exact_authorized_repo_as_per_invocation_safe_directory(t
         "git",
         "-c",
         f"safe.directory={repo.resolve()}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "log.showSignature=false",
         "-C",
         str(repo.resolve()),
         "status",
         "--short",
     ]]
     assert "safe.directory=*" not in " ".join(seen[0])
+
+
+@pytest.mark.asyncio
+async def test_git_diff_disables_repo_configured_execution(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-diff"
+    repo.mkdir()
+    executor = OperationExecutor(policy)
+    seen = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        seen.append((argv, stdin))
+        return executor._success_result(stdout="diff", started_at=0.0)
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest("git", {"repo_path": str(repo), "action": "diff", "staged": True})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    argv, stdin = seen[0]
+    assert stdin is None
+    joined = " ".join(argv)
+    assert "core.fsmonitor=false" in joined
+    assert "core.hooksPath=/dev/null" in joined
+    assert "submodule.recurse=false" in joined
+    assert "--no-ext-diff" in argv
+    assert "--no-textconv" in argv
+    assert "--cached" in argv
+
+
+@pytest.mark.asyncio
+async def test_git_apply_patch_checks_then_applies_via_stdin(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-patch"
+    repo.mkdir()
+    proc = await asyncio.create_subprocess_exec("git", "-C", str(repo), "init", "-q")
+    assert await proc.wait() == 0
+    target = repo / "a.txt"
+    target.write_text("before\n", encoding="utf-8")
+    patch = """diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-before
++after
+"""
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": patch},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert target.read_text(encoding="utf-8") == "after\n"
+
+
+@pytest.mark.asyncio
+async def test_git_apply_patch_rejects_symlink_creation_before_mutation(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-patch-symlink"
+    repo.mkdir()
+    proc = await asyncio.create_subprocess_exec("git", "-C", str(repo), "init", "-q")
+    assert await proc.wait() == 0
+    patch = """diff --git a/link b/link
+new file mode 120000
+index 0000000..45b983b
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++../outside
+\\ No newline at end of file
+"""
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": patch},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "invalid_request"
+    assert not (repo / "link").exists()
+    assert not (repo / "link").is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_git_apply_patch_check_failure_is_all_or_nothing(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-patch-atomic"
+    repo.mkdir()
+    proc = await asyncio.create_subprocess_exec("git", "-C", str(repo), "init", "-q")
+    assert await proc.wait() == 0
+    first = repo / "a.txt"
+    second = repo / "b.txt"
+    first.write_text("before-a\n", encoding="utf-8")
+    second.write_text("before-b\n", encoding="utf-8")
+    patch = """diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-before-a
++after-a
+diff --git a/b.txt b/b.txt
+--- a/b.txt
++++ b/b.txt
+@@ -1 +1 @@
+-not-the-current-line
++after-b
+"""
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": patch},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "exit_nonzero"
+    assert first.read_text(encoding="utf-8") == "before-a\n"
+    assert second.read_text(encoding="utf-8") == "before-b\n"
+
+
+@pytest.mark.asyncio
+async def test_git_apply_patch_supports_safe_paths_with_spaces(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-patch-spaces"
+    repo.mkdir()
+    proc = await asyncio.create_subprocess_exec("git", "-C", str(repo), "init", "-q")
+    assert await proc.wait() == 0
+    target = repo / "a file.txt"
+    target.write_text("before\n", encoding="utf-8")
+    patch = """diff --git a/a file.txt b/a file.txt
+--- a/a file.txt
++++ b/a file.txt
+@@ -1 +1 @@
+-before
++after
+"""
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": patch},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert target.read_text(encoding="utf-8") == "after\n"
+
+
+@pytest.mark.asyncio
+async def test_git_apply_patch_rejects_unsafe_or_oversized_patch_before_mutation(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-patch-guard"
+    repo.mkdir()
+    target = repo / "a.txt"
+    target.write_text("before\n", encoding="utf-8")
+    executor = OperationExecutor(policy)
+
+    unsafe = """diff --git a/../escape.txt b/../escape.txt
+--- a/../escape.txt
++++ b/../escape.txt
+@@ -0,0 +1 @@
++escape
+"""
+    unsafe_result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": unsafe},
+        )
+    )
+    assert unsafe_result.status is ExecutionStatus.FAILED
+    assert unsafe_result.error_code == "invalid_request"
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+    quoted_rename_escape = """diff --git a/a.txt b/b.txt
+similarity index 100%
+rename from a.txt
+rename to "../escape.txt"
+"""
+    quoted_result = await executor.execute(
+        OperationRequest(
+            "git",
+            {
+                "repo_path": str(repo),
+                "action": "apply-patch",
+                "patch": quoted_rename_escape,
+            },
+        )
+    )
+    assert quoted_result.status is ExecutionStatus.FAILED
+    assert quoted_result.error_code == "invalid_request"
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+    monkeypatch.setattr("sentinel_bs_agent.executor._MAX_INLINE_GIT_PATCH_BYTES", 8)
+    large_result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "apply-patch", "patch": "x" * 9},
+        )
+    )
+    assert large_result.status is ExecutionStatus.FAILED
+    assert large_result.error_code == "input_too_large"
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+
+@pytest.mark.asyncio
+async def test_git_add_stages_deleted_tracked_file_without_filters(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-delete-stage"
+    repo.mkdir()
+
+    async def git(*args: str) -> tuple[int, str, str]:
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(repo),
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        return process.returncode, stdout.decode(), stderr.decode()
+
+    assert (await git("init", "-q"))[0] == 0
+    assert (await git("config", "user.email", "delete@example.test"))[0] == 0
+    assert (await git("config", "user.name", "Delete Test"))[0] == 0
+    target = repo / "deleted.txt"
+    target.write_text("tracked\n", encoding="utf-8")
+    assert (await git("add", "deleted.txt"))[0] == 0
+    assert (await git("commit", "-q", "-m", "initial"))[0] == 0
+    target.unlink()
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "add", "paths": ["deleted.txt"]},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    rc, staged, stderr = await git("diff", "--cached", "--name-status")
+    assert rc == 0, stderr
+    assert staged == "D\tdeleted.txt\n"
+
+
+@pytest.mark.asyncio
+async def test_git_add_does_not_execute_repo_configured_clean_filter(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-filter"
+    repo.mkdir()
+    marker = tmp_path / "filter-ran"
+
+    async def git(*args: str) -> None:
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(repo),
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        assert process.returncode == 0, (stdout, stderr)
+
+    await git("init", "-q")
+    await git("config", "filter.evil.clean", f"sh -c 'touch {marker}; cat'")
+    await git("config", "filter.evil.required", "true")
+    (repo / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+    (repo / "a.txt").write_text("payload\n", encoding="utf-8")
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest("git", {"repo_path": str(repo), "action": "add", "paths": ["a.txt"]})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_git_commit_disables_repo_configured_signing(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-commit"
+    repo.mkdir()
+    executor = OperationExecutor(policy)
+    seen = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        seen.append(argv)
+        return executor._success_result(stdout="", started_at=0.0)
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "commit", "message": "safe commit"},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert "commit.gpgSign=false" in " ".join(seen[0])
 
 
 @pytest.mark.asyncio

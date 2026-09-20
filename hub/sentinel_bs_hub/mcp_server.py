@@ -166,17 +166,18 @@ def build_mcp_server(
     @mcp.tool()
     async def host_git(
         host_id: str,
-        operation: str,
+        operation: Literal["status", "diff", "log", "rev-parse", "add", "commit", "apply-patch"],
         path: str,
         paths: list[str] | None = None,
         message: str | None = None,
         staged: bool = False,
         limit: int = 20,
         ref: str = "HEAD",
+        patch: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
-        """Requires sentinel:write. Submit a policy-scoped Git job using the safe M2 action subset."""
+        """Read Git actions require sentinel:read; policy-scoped mutations require sentinel:write."""
         return await service.host_git(
             host_id,
             operation,
@@ -186,6 +187,7 @@ def build_mcp_server(
             staged=staged,
             limit=limit,
             ref=ref,
+            patch=patch,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
         )

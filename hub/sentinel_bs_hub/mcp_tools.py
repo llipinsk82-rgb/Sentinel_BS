@@ -13,7 +13,11 @@ from .mcp_oauth import actor_from_principal, get_oauth_principal
 
 
 _MAX_INLINE_TRANSFER_BYTES = 512 * 1024
+_MAX_INLINE_GIT_PATCH_BYTES = 512 * 1024
 _READ_ONLY_SERVICE_ACTIONS = frozenset({"status", "is-active", "is-enabled"})
+_READ_ONLY_GIT_ACTIONS = frozenset({"status", "diff", "log", "rev-parse"})
+_MUTATING_GIT_ACTIONS = frozenset({"add", "commit", "apply-patch"})
+_GIT_ACTIONS = _READ_ONLY_GIT_ACTIONS | _MUTATING_GIT_ACTIONS
 _SERVICE_ACTIONS = _READ_ONLY_SERVICE_ACTIONS | frozenset({"start", "stop", "restart", "reload"})
 
 
@@ -338,23 +342,49 @@ class MCPToolService:
         staged: bool = False,
         limit: int = 20,
         ref: str = "HEAD",
+        patch: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
-        self._require_scope("sentinel:write")
+        if operation not in _GIT_ACTIONS:
+            raise MCPToolError("unsupported_git_action")
+        self._require_scope(
+            "sentinel:read" if operation in _READ_ONLY_GIT_ACTIONS else "sentinel:write"
+        )
         self._validate_operation_key(operation_key)
         args: dict[str, Any] = {"repo_path": path, "action": operation}
-        if operation == "diff" and staged:
-            args["staged"] = True
+        if operation == "diff":
+            if staged:
+                args["staged"] = True
         elif operation == "log":
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+                raise MCPToolError("git log limit must be 1..100")
             args["limit"] = limit
         elif operation == "rev-parse":
+            if not isinstance(ref, str) or not ref or ref.startswith("-"):
+                raise MCPToolError("invalid git ref")
             args["ref"] = ref
-        elif operation == "add" and paths is not None:
+        elif operation == "add":
+            if not isinstance(paths, list) or not paths or not all(isinstance(item, str) for item in paths):
+                raise MCPToolError("git add paths required")
             args["paths"] = paths
-        elif operation == "commit" and message is not None:
+        elif operation == "commit":
+            if not isinstance(message, str) or not message.strip() or len(message) > 2000:
+                raise MCPToolError("invalid commit message")
             args["message"] = message
-        return await self._submit(host_id, "git", args, timeout_seconds=timeout_seconds, idempotency_key=operation_key)
+        elif operation == "apply-patch":
+            if not isinstance(patch, str) or not patch:
+                raise MCPToolError("git patch is required")
+            if len(patch.encode("utf-8")) > _MAX_INLINE_GIT_PATCH_BYTES:
+                raise MCPToolError("inline git patch is limited to 512 KiB")
+            args["patch"] = patch
+        return await self._submit(
+            host_id,
+            "git",
+            args,
+            timeout_seconds=timeout_seconds,
+            idempotency_key=operation_key,
+        )
 
     def job_get(self, job_id: str) -> dict[str, object]:
         self._require_scope("sentinel:read")
