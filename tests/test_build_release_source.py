@@ -52,9 +52,10 @@ def test_release_builder_requires_exact_constraints_file(tmp_path) -> None:
     constraints.write_text("uvicorn==0.52.4\nfastapi==0.141.1\n", encoding="utf-8")
 
     assert release_constraints_path(repo) == constraints
-    command = wheel_build_command(repo, tmp_path / "wheelhouse")
+    runtime_python = tmp_path / "runtime/bin/python3.12"
+    command = wheel_build_command(repo, tmp_path / "wheelhouse", runtime_python)
 
-    assert command[:4] == [__import__("sys").executable, "-m", "pip", "wheel"]
+    assert command[:4] == [str(runtime_python), "-m", "pip", "wheel"]
     assert command[4:6] == ["--constraint", str(constraints)]
     assert command[-1] == str(repo)
 

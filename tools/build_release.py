@@ -99,10 +99,10 @@ def source_date_epoch(repo_root: Path, revision: str = "HEAD") -> str:
     return value
 
 
-def wheel_build_command(repo_root: Path, wheelhouse: Path) -> list[str]:
+def wheel_build_command(repo_root: Path, wheelhouse: Path, runtime_python: Path) -> list[str]:
     constraints = release_constraints_path(repo_root)
     return [
-        sys.executable,
+        str(runtime_python),
         "-m",
         "pip",
         "wheel",
@@ -167,7 +167,7 @@ def build_release(
         wheel_env = os.environ.copy()
         wheel_env["SOURCE_DATE_EPOCH"] = source_date_epoch(repo_root, release_id)
         subprocess.run(
-            wheel_build_command(source_root, wheelhouse),
+            wheel_build_command(source_root, wheelhouse, runtime / "bin/python3.12"),
             check=True,
             env=wheel_env,
         )
