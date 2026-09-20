@@ -1,4 +1,5 @@
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 
 from sentinel_bs_hub.mcp_server import build_mcp_server
 
@@ -58,6 +59,9 @@ class DummyService:
         destination=None,
         overwrite=False,
         backup_path=None,
+        file_mode=None,
+        uid=None,
+        gid=None,
         timeout_seconds=30,
         operation_key=None,
     ):
@@ -69,6 +73,12 @@ class DummyService:
         }
         if backup_path is not None:
             result["backup_path"] = backup_path
+        if file_mode is not None:
+            result["file_mode"] = file_mode
+        if uid is not None:
+            result["uid"] = uid
+        if gid is not None:
+            result["gid"] = gid
         return result
 
     async def host_service(self, host_id, service, action, timeout_seconds=30, operation_key=None):
@@ -196,6 +206,60 @@ async def test_host_edit_exposes_delete_with_required_recovery_path() -> None:
         "overwrite": False,
         "backup_path": "/tmp/recovery/delete-me.bak",
     }
+
+
+@pytest.mark.asyncio
+async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    chmod_result = await server.call_tool(
+        "host_edit",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/metadata",
+            "operation": "chmod",
+            "file_mode": "0600",
+            "operation_key": "chmod-1",
+        },
+    )
+    _content, chmod_structured = chmod_result
+    assert chmod_structured["operation"] == "chmod"
+    assert chmod_structured["file_mode"] == "0600"
+
+    chown_result = await server.call_tool(
+        "host_edit",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/metadata",
+            "operation": "chown",
+            "uid": 1234,
+            "gid": 2345,
+            "operation_key": "chown-1",
+        },
+    )
+    _content, chown_structured = chown_result
+    assert chown_structured["operation"] == "chown"
+    assert chown_structured["uid"] == 1234
+    assert chown_structured["gid"] == 2345
+
+
+@pytest.mark.asyncio
+async def test_host_edit_rejects_boolean_chown_ids_before_service() -> None:
+    server = build_mcp_server(DummyService())
+
+    with pytest.raises(ToolError, match="validation error"):
+        await server.call_tool(
+            "host_edit",
+            {
+                "host_id": "host-1",
+                "path": "/tmp/metadata",
+                "operation": "chown",
+                "uid": True,
+                "operation_key": "bool-uid-check",
+            },
+        )
 
 
 @pytest.mark.asyncio

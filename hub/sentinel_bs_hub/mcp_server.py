@@ -4,6 +4,7 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import StrictInt
 
 from .mcp_tools import MCPToolService
 
@@ -100,16 +101,28 @@ def build_mcp_server(
     async def host_edit(
         host_id: str,
         path: str,
-        operation: Literal["write", "append", "replace", "copy", "move", "delete"],
+        operation: Literal[
+            "write",
+            "append",
+            "replace",
+            "copy",
+            "move",
+            "delete",
+            "chmod",
+            "chown",
+        ],
         content: str | None = None,
         old: str | None = None,
         destination: str | None = None,
         overwrite: bool = False,
         backup_path: str | None = None,
+        file_mode: str | None = None,
+        uid: StrictInt | None = None,
+        gid: StrictInt | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
-        """Requires sentinel:write. Policy-scoped text edit, file transfer, or delete with recovery backup."""
+        """Requires sentinel:write. Policy-scoped text/file mutation with typed recovery and metadata operations."""
         return await service.host_edit(
             host_id,
             path,
@@ -119,6 +132,9 @@ def build_mcp_server(
             destination=destination,
             overwrite=overwrite,
             backup_path=backup_path,
+            file_mode=file_mode,
+            uid=uid,
+            gid=gid,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
         )

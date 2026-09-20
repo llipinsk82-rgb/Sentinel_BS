@@ -48,6 +48,30 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
         mode = args.get("mode")
         if not isinstance(path, str) or not isinstance(mode, str):
             return {"kind": "invalid_edit_args"}
+        if mode == "chmod":
+            file_mode = args.get("file_mode")
+            if not isinstance(file_mode, str):
+                return {"kind": "invalid_edit_args"}
+            return {
+                "path": path,
+                "mode": mode,
+                "file_mode": file_mode,
+            }
+        if mode == "chown":
+            uid = args.get("uid")
+            gid = args.get("gid")
+            if uid is None and gid is None:
+                return {"kind": "invalid_edit_args"}
+            if uid is not None and type(uid) is not int:
+                return {"kind": "invalid_edit_args"}
+            if gid is not None and type(gid) is not int:
+                return {"kind": "invalid_edit_args"}
+            result: dict[str, Any] = {"path": path, "mode": mode}
+            if uid is not None:
+                result["uid"] = uid
+            if gid is not None:
+                result["gid"] = gid
+            return result
         if mode == "delete":
             backup_path = args.get("backup_path")
             if not isinstance(backup_path, str):

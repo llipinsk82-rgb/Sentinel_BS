@@ -365,8 +365,51 @@ class OperationExecutor:
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
         path = request.args.get("path")
         mode = request.args.get("mode")
-        if not isinstance(path, str) or mode not in {"write", "append", "replace", "copy", "move", "delete"}:
+        if not isinstance(path, str) or mode not in {
+            "write",
+            "append",
+            "replace",
+            "copy",
+            "move",
+            "delete",
+            "chmod",
+            "chown",
+        }:
             raise ValueError("invalid edit path/mode")
+
+        if mode in {"chmod", "chown"}:
+            target = self.policy.authorize_write(path)
+            if mode == "chmod":
+                metadata_value: int | tuple[int, int] = self._parse_safe_file_mode(
+                    request.args.get("file_mode")
+                )
+            else:
+                uid = request.args.get("uid")
+                gid = request.args.get("gid")
+                if uid is None and gid is None:
+                    raise ValueError("chown requires uid or gid")
+                for name, value in (("uid", uid), ("gid", gid)):
+                    if value is not None and (
+                        type(value) is not int or not 0 <= value <= 2**31 - 1
+                    ):
+                        raise ValueError(f"invalid chown {name}")
+                metadata_value = (
+                    -1 if uid is None else uid,
+                    -1 if gid is None else gid,
+                )
+            routed = await self._route_privileged(
+                request,
+                privileged=True,
+                started=started,
+            )
+            if routed is not None:
+                return routed
+            return self._privileged_metadata_mutation(
+                target,
+                mode=mode,
+                value=metadata_value,
+                started=started,
+            )
 
         if mode == "delete":
             backup_path = request.args.get("backup_path")
@@ -456,6 +499,53 @@ class OperationExecutor:
             self._atomic_write(target, updated)
 
         return self._success_result(started_at=started)
+
+    @staticmethod
+    def _parse_safe_file_mode(value: object) -> int:
+        if not isinstance(value, str):
+            raise ValueError("chmod file_mode is required")
+        digits = value[1:] if len(value) == 4 and value.startswith("0") else value
+        if len(digits) != 3 or any(char not in "01234567" for char in digits):
+            raise ValueError("chmod file_mode must be 000..777 with optional leading zero")
+        return int(digits, 8)
+
+    def _privileged_metadata_mutation(
+        self,
+        target: Path,
+        *,
+        mode: str,
+        value: int | tuple[int, int],
+        started: float,
+    ) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(target)
+        fd = -1
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=parent_fd)
+            except OSError as exc:
+                raise PolicyDenied("unsafe metadata target") from exc
+            info = os.fstat(fd)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                raise PolicyDenied("metadata target must be a regular file or directory")
+            if mode == "chmod":
+                if type(value) is not int:
+                    raise ValueError("invalid chmod value")
+                os.fchmod(fd, value)
+            else:
+                if not isinstance(value, tuple) or len(value) != 2:
+                    raise ValueError("invalid chown value")
+                os.fchown(fd, value[0], value[1])
+            return self._success_result(started_at=started)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            os.close(parent_fd)
 
     def _file_transfer(
         self,

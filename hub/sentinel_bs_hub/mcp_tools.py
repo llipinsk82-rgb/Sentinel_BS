@@ -139,18 +139,72 @@ class MCPToolService:
         destination: str | None = None,
         overwrite: bool = False,
         backup_path: str | None = None,
+        file_mode: str | None = None,
+        uid: int | None = None,
+        gid: int | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
-        if operation not in {"write", "append", "replace", "copy", "move", "delete"}:
-            raise MCPToolError("edit operation must be write, append, replace, copy, move, or delete")
+        if operation not in {
+            "write",
+            "append",
+            "replace",
+            "copy",
+            "move",
+            "delete",
+            "chmod",
+            "chown",
+        }:
+            raise MCPToolError(
+                "edit operation must be write, append, replace, copy, move, delete, chmod, or chown"
+            )
         args: dict[str, Any] = {"path": path, "mode": operation}
-        if operation == "delete":
+        if operation == "chmod":
+            digits = (
+                file_mode[1:]
+                if isinstance(file_mode, str)
+                and len(file_mode) == 4
+                and file_mode.startswith("0")
+                else file_mode
+            )
+            if (
+                not isinstance(digits, str)
+                or len(digits) != 3
+                or any(char not in "01234567" for char in digits)
+            ):
+                raise MCPToolError("file_mode must be 000..777 with optional leading zero")
+            if any(
+                value is not None
+                for value in (content, old, destination, backup_path, uid, gid)
+            ) or overwrite:
+                raise MCPToolError("chmod accepts only file_mode")
+            args["file_mode"] = file_mode
+        elif operation == "chown":
+            if uid is None and gid is None:
+                raise MCPToolError("uid or gid is required for chown")
+            for name, value in (("uid", uid), ("gid", gid)):
+                if value is not None and (
+                    type(value) is not int or not 0 <= value <= 2**31 - 1
+                ):
+                    raise MCPToolError(f"invalid {name}")
+            if any(
+                value is not None
+                for value in (content, old, destination, backup_path, file_mode)
+            ) or overwrite:
+                raise MCPToolError("chown accepts only uid/gid")
+            if uid is not None:
+                args["uid"] = uid
+            if gid is not None:
+                args["gid"] = gid
+        elif operation == "delete":
             if not isinstance(backup_path, str) or not backup_path:
                 raise MCPToolError("backup_path is required for delete")
-            if content is not None or old is not None or destination is not None or overwrite:
+            if (
+                any(value is not None for value in (content, old, destination, file_mode, uid, gid))
+                or overwrite
+            ):
                 raise MCPToolError("delete accepts only backup_path")
             args["backup_path"] = backup_path
         elif operation in {"copy", "move"}:
@@ -160,15 +214,25 @@ class MCPToolService:
                 raise MCPToolError("overwrite must be boolean")
             if operation == "move" and overwrite:
                 raise MCPToolError("move overwrite is not supported without recovery backup")
+            if any(value is not None for value in (content, old, backup_path, file_mode, uid, gid)):
+                raise MCPToolError("copy/move accepts only destination and overwrite")
             args["destination"] = destination
             args["overwrite"] = overwrite
         else:
             if not isinstance(content, str):
                 raise MCPToolError("content is required for text edit")
+            if any(value is not None for value in (destination, backup_path, file_mode, uid, gid)) or overwrite:
+                raise MCPToolError("text edit received incompatible fields")
             args["content"] = content
             if old is not None:
                 args["old"] = old
-        return await self._submit(host_id, "edit", args, timeout_seconds=timeout_seconds, idempotency_key=operation_key)
+        return await self._submit(
+            host_id,
+            "edit",
+            args,
+            timeout_seconds=timeout_seconds,
+            idempotency_key=operation_key,
+        )
 
     async def host_service(
         self,

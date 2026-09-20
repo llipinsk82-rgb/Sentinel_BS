@@ -544,6 +544,79 @@ async def test_move_and_delete_preserve_source_owner_for_recovery(
 
 
 @pytest.mark.asyncio
+async def test_chmod_changes_authorized_file_mode(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "chmod-me.txt"
+    target.write_text("mode", encoding="utf-8")
+    target.chmod(0o644)
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(target), "mode": "chmod", "file_mode": "0600"},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_chmod_rejects_special_permission_bits(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "no-setuid.txt"
+    target.write_text("mode", encoding="utf-8")
+    target.chmod(0o644)
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(target), "mode": "chmod", "file_mode": "4755"},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "invalid_request"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+@pytest.mark.asyncio
+async def test_chown_uses_explicit_numeric_owner_on_authorized_target(
+    tmp_path, monkeypatch
+) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "chown-me.txt"
+    target.write_text("owner", encoding="utf-8")
+    seen: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: seen.append((uid, gid)))
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(target), "mode": "chown", "uid": 1234, "gid": 2345},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert seen == [(1234, 2345)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,args", [("chmod", {"file_mode": "0600"}), ("chown", {"uid": 1234})])
+async def test_metadata_mutations_require_write_policy(tmp_path, mode, args) -> None:
+    policy, _root = _policy(tmp_path)
+    outside = tmp_path / "outside-metadata.txt"
+    outside.write_text("outside", encoding="utf-8")
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest("edit", {"path": str(outside), "mode": mode, **args})
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
 async def test_copy_and_move_enforce_source_and_destination_policy(tmp_path) -> None:
     readable = tmp_path / "readable"
     writable = tmp_path / "writable"

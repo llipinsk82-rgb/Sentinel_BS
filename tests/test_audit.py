@@ -97,6 +97,29 @@ def test_delete_summary_records_recovery_path_without_content() -> None:
     }
 
 
+def test_metadata_summary_records_only_typed_mode_or_owner_fields() -> None:
+    chmod_summary = safe_args_summary(
+        "edit",
+        {"path": "/safe/metadata", "mode": "chmod", "file_mode": "0600"},
+    )
+    chown_summary = safe_args_summary(
+        "edit",
+        {"path": "/safe/metadata", "mode": "chown", "uid": 1234, "gid": 2345},
+    )
+
+    assert chmod_summary == {
+        "path": "/safe/metadata",
+        "mode": "chmod",
+        "file_mode": "0600",
+    }
+    assert chown_summary == {
+        "path": "/safe/metadata",
+        "mode": "chown",
+        "uid": 1234,
+        "gid": 2345,
+    }
+
+
 def test_exec_summary_hashes_full_argv_but_does_not_store_arguments() -> None:
     summary = safe_args_summary("exec", {"argv": ["curl", "-H", "Authorization: Bearer secret"]})
     assert summary["command"] == "curl"

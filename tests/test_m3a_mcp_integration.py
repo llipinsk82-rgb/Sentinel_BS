@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import socket
 import sys
 from pathlib import Path
@@ -332,6 +333,55 @@ limits:
                 }
                 assert not moved_path.exists()
                 assert recovery_path.read_text(encoding="utf-8") == "alpha"
+
+                chmod_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(recovery_path),
+                        "operation": "chmod",
+                        "file_mode": "0600",
+                        "operation_key": "integration-chmod-1",
+                    },
+                )
+                assert not chmod_submit.isError
+                chmod_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": chmod_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert chmod_job["args_summary"] == {
+                    "path": str(recovery_path),
+                    "mode": "chmod",
+                    "file_mode": "0600",
+                }
+                assert (recovery_path.stat().st_mode & 0o777) == 0o600
+
+                chown_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(recovery_path),
+                        "operation": "chown",
+                        "uid": os.getuid(),
+                        "gid": os.getgid(),
+                        "operation_key": "integration-chown-1",
+                    },
+                )
+                assert not chown_submit.isError
+                chown_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": chown_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert chown_job["args_summary"] == {
+                    "path": str(recovery_path),
+                    "mode": "chown",
+                    "uid": os.getuid(),
+                    "gid": os.getgid(),
+                }
 
                 await _stop_agent(stop1, agent1)
                 agent1 = None

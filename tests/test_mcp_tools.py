@@ -229,6 +229,46 @@ async def test_host_edit_delete_requires_explicit_recovery_backup() -> None:
         await service.host_edit("host-1", "/tmp/delete-me", "delete")
 
 
+@pytest.mark.asyncio
+async def test_host_edit_chmod_and_chown_use_typed_metadata_contract() -> None:
+    service, jobs = _service()
+
+    await service.host_edit(
+        "host-1",
+        "/tmp/metadata",
+        "chmod",
+        file_mode="0600",
+        operation_key="chmod-1",
+    )
+    await service.host_edit(
+        "host-1",
+        "/tmp/metadata",
+        "chown",
+        uid=1234,
+        gid=2345,
+        operation_key="chown-1",
+    )
+
+    assert jobs.calls[-2][2] == {
+        "path": "/tmp/metadata",
+        "mode": "chmod",
+        "file_mode": "0600",
+    }
+    assert jobs.calls[-1][2] == {
+        "path": "/tmp/metadata",
+        "mode": "chown",
+        "uid": 1234,
+        "gid": 2345,
+    }
+
+    with pytest.raises(MCPToolError, match="file_mode"):
+        await service.host_edit("host-1", "/tmp/metadata", "chmod", file_mode="4755")
+    with pytest.raises(MCPToolError, match="uid or gid"):
+        await service.host_edit("host-1", "/tmp/metadata", "chown")
+    with pytest.raises(MCPToolError, match="uid"):
+        await service.host_edit("host-1", "/tmp/metadata", "chown", uid=True)
+
+
 def test_job_get_and_audit_are_safely_serialized() -> None:
     service, _ = _service()
     job = service.job_get("job-1")

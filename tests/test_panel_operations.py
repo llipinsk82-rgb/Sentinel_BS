@@ -301,6 +301,67 @@ def test_operations_rejects_move_overwrite_without_recovery_backup():
     assert operations.calls == []
 
 
+def test_operations_dispatches_typed_chmod_and_chown():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+
+    cases = [
+        ("chmod", '{"path":"/tmp/metadata","operation":"chmod","file_mode":"0600","operation_key":"chmod-1"}'),
+        ("chown", '{"path":"/tmp/metadata","operation":"chown","uid":1234,"gid":2345,"operation_key":"chown-1"}'),
+    ]
+    for _name, payload_json in cases:
+        token = _csrf(client.get("/operations").text)
+        response = client.post(
+            "/operations/run",
+            data={
+                "csrf_token": token,
+                "host_id": "host-alpha",
+                "operation": "host_edit",
+                "payload_json": payload_json,
+                "confirmation": "CONFIRM",
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    assert operations.calls[-2][2] == {
+        "host_id": "host-alpha",
+        "path": "/tmp/metadata",
+        "operation": "chmod",
+        "file_mode": "0600",
+        "operation_key": "chmod-1",
+    }
+    assert operations.calls[-1][2] == {
+        "host_id": "host-alpha",
+        "path": "/tmp/metadata",
+        "operation": "chown",
+        "uid": 1234,
+        "gid": 2345,
+        "operation_key": "chown-1",
+    }
+
+
+def test_operations_rejects_unsafe_chmod_and_empty_chown():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    for payload_json in (
+        '{"path":"/tmp/metadata","operation":"chmod","file_mode":"4755"}',
+        '{"path":"/tmp/metadata","operation":"chown"}',
+    ):
+        token = _csrf(client.get("/operations").text)
+        response = client.post(
+            "/operations/run",
+            data={
+                "csrf_token": token,
+                "host_id": "host-alpha",
+                "operation": "host_edit",
+                "payload_json": payload_json,
+                "confirmation": "CONFIRM",
+            },
+        )
+        assert response.status_code == 400
+    assert operations.calls == []
+
+
 def test_operations_dispatches_complete_daily_matrix():
     operations = RecordingOperations()
     client = _client(subject="owner-sub", operations=operations)
