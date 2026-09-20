@@ -22,6 +22,13 @@ OPERATIONS = (
     "audit_recent",
 )
 MUTATING_OPERATIONS = frozenset({"host_exec", "host_script_run", "host_edit", "host_service", "host_git"})
+READ_ONLY_SERVICE_ACTIONS = frozenset({"status", "is-active", "is-enabled"})
+
+
+def is_mutating_operation(operation: str, payload: dict[str, Any]) -> bool:
+    if operation == "host_service":
+        return payload.get("action") not in READ_ONLY_SERVICE_ACTIONS
+    return operation in MUTATING_OPERATIONS
 OPERATION_EXAMPLES = {
     "hosts_list": {},
     "host_capabilities": {},

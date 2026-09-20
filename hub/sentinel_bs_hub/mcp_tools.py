@@ -13,6 +13,8 @@ from .mcp_oauth import actor_from_principal, get_oauth_principal
 
 
 _MAX_INLINE_TRANSFER_BYTES = 512 * 1024
+_READ_ONLY_SERVICE_ACTIONS = frozenset({"status", "is-active", "is-enabled"})
+_SERVICE_ACTIONS = _READ_ONLY_SERVICE_ACTIONS | frozenset({"start", "stop", "restart", "reload"})
 
 
 class MCPToolError(ValueError):
@@ -303,6 +305,18 @@ class MCPToolService:
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
+        if action not in _SERVICE_ACTIONS:
+            raise MCPToolError("unsupported_service_action")
+        if action in _READ_ONLY_SERVICE_ACTIONS:
+            self._require_scope("sentinel:read")
+            self._validate_operation_key(operation_key)
+            return await self._submit(
+                host_id,
+                "service",
+                {"service": service, "action": action},
+                timeout_seconds=timeout_seconds,
+                idempotency_key=operation_key,
+            )
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
         return await self._submit(

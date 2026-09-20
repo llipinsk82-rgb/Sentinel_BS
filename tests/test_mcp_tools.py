@@ -439,6 +439,12 @@ async def test_read_scope_allows_host_read_but_denies_mutation_tools() -> None:
     service, _ = _service()
     with OAuthContext(subject="user-123", scopes={"sentinel:read"}):
         assert (await service.host_read("host-1", "/tmp/a"))["job_id"] == "job-1"
+        for action in ("status", "is-active", "is-enabled"):
+            assert (await service.host_service("host-1", "app", action))["job_id"] == "job-1"
+        await service.host_service(
+            "host-1", "app", "is-active", operation_key="read-check-1"
+        )
+        assert service.jobs.calls[-1][6] == "read-check-1"
         for call in (
             lambda: service.host_exec("host-1", ["echo", "ok"]),
             lambda: service.host_script_run("host-1", "bash", "true"),

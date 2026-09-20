@@ -31,6 +31,7 @@ from .operations import (
     OPERATIONS,
     PanelOperationsError,
     dispatch_operation,
+    is_mutating_operation,
     issue_operations_csrf,
     parse_payload,
     verify_operations_csrf,
@@ -429,7 +430,11 @@ def build_panel_app(
         operation = _one_field(fields, "operation")
         host_id = _one_field(fields, "host_id", required=False) if "host_id" in fields else ""
         raw_payload = _one_field(fields, "payload_json", required=False) if "payload_json" in fields else "{}"
-        if operation in MUTATING_OPERATIONS:
+        try:
+            payload = parse_payload(raw_payload)
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=400, detail="invalid operation") from exc
+        if is_mutating_operation(operation, payload):
             try:
                 app.state.policy_security.require_owner(subject)
             except PolicySecurityError as exc:
@@ -438,7 +443,6 @@ def build_panel_app(
             if confirmation != "CONFIRM":
                 raise HTTPException(status_code=400, detail="confirmation required")
         try:
-            payload = parse_payload(raw_payload)
             result = await dispatch_operation(
                 service,
                 actor=f"panel:{subject}",

@@ -29,7 +29,7 @@ file_ops:
 services:
   demo:
     unit: demo.service
-    actions: [status, restart]
+    actions: [status, is-active, is-enabled, restart]
 features:
   exec: true
   script_run: true
@@ -1058,8 +1058,15 @@ async def test_service_uses_logical_mapping(tmp_path, monkeypatch) -> None:
     result = await executor.execute(
         OperationRequest("service", {"service": "demo", "action": "status"})
     )
+    enabled = await executor.execute(
+        OperationRequest("service", {"service": "demo", "action": "is-enabled"})
+    )
     assert result.status is ExecutionStatus.SUCCESS
-    assert seen == [["systemctl", "status", "demo.service"]]
+    assert enabled.status is ExecutionStatus.SUCCESS
+    assert seen == [
+        ["systemctl", "status", "demo.service"],
+        ["systemctl", "is-enabled", "demo.service"],
+    ]
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,7 @@ file_ops:
 services:
   sentinel-agent:
     unit: sentinel-bs-agent.service
-    actions: [status, is-active]
+    actions: [status, is-active, is-enabled]
     privileged: true
 
 features:

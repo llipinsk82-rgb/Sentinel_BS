@@ -306,6 +306,34 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
 
 
 @pytest.mark.asyncio
+async def test_host_service_schema_exposes_read_checks_and_rejects_unknown_actions() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    result = await server.call_tool(
+        "host_service",
+        {
+            "host_id": "host-1",
+            "service": "sentinel-agent",
+            "action": "is-enabled",
+        },
+    )
+    _content, structured = result
+    assert structured == {"job_id": "job-service"}
+
+    with pytest.raises(ToolError, match="validation error"):
+        await server.call_tool(
+            "host_service",
+            {
+                "host_id": "host-1",
+                "service": "sentinel-agent",
+                "action": "destroy",
+            },
+        )
+
+
+@pytest.mark.asyncio
 async def test_host_edit_rejects_boolean_chown_ids_before_service() -> None:
     server = build_mcp_server(DummyService())
 

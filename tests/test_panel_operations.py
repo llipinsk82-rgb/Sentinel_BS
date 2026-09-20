@@ -165,6 +165,31 @@ def test_operations_mutation_requires_owner_but_read_only_operations_do_not():
     )
     assert read_only.status_code == 200
 
+    service_token = _csrf(client.get("/operations").text)
+    service_read = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": service_token,
+            "host_id": "host-alpha",
+            "operation": "host_service",
+            "payload_json": '{"service":"sentinel-agent","action":"is-active"}',
+        },
+    )
+    assert service_read.status_code == 200, service_read.text
+
+    restart_token = _csrf(client.get("/operations").text)
+    denied_service = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": restart_token,
+            "host_id": "host-alpha",
+            "operation": "host_service",
+            "payload_json": '{"service":"sentinel-agent","action":"restart"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert denied_service.status_code == 403
+
     denied = client.post(
         "/operations/run",
         data={
@@ -176,7 +201,7 @@ def test_operations_mutation_requires_owner_but_read_only_operations_do_not():
         },
     )
     assert denied.status_code == 403
-    assert [call[1] for call in operations.calls] == ["hosts_list"]
+    assert [call[1] for call in operations.calls] == ["hosts_list", "host_service"]
 
 
 def test_operations_dispatches_with_panel_actor_and_renders_result():
@@ -492,7 +517,9 @@ def test_operations_page_is_browser_automation_ready():
         for fragment in example.replace('\\"', '"').strip('{}').split(','):
             if fragment:
                 assert fragment.split(':', 1)[0].strip('"') in html
-    for operation in ("host_exec", "host_script_run", "host_edit", "host_service", "host_git"):
+    for operation in ("host_exec", "host_script_run", "host_edit", "host_git"):
         assert f'data-operation="{operation}" data-mutating="true"' in html
+    assert 'data-operation="host_service" data-mutating="conditional"' in html
+    assert "read checks do not require CONFIRM; mutations require CONFIRM" in html
     for operation in ("hosts_list", "host_capabilities", "host_read", "job_get", "audit_recent"):
         assert f'data-operation="{operation}" data-mutating="false"' in html

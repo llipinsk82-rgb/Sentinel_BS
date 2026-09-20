@@ -36,8 +36,8 @@
 <section id="operations-contract" class="panel-card" aria-label="Operation payload examples">
   <h2>Operation payload examples</h2>
   {% for operation in operations %}
-  <div data-operation-hint="1" data-operation="{{ operation }}" data-mutating="{{ 'true' if operation in mutating_operations else 'false' }}">
-    <strong>{{ operation }}</strong>{% if operation in mutating_operations %} <span>· requires CONFIRM</span>{% endif %}
+  <div data-operation-hint="1" data-operation="{{ operation }}" data-mutating="{{ 'conditional' if operation == 'host_service' else ('true' if operation in mutating_operations else 'false') }}">
+    <strong>{{ operation }}</strong>{% if operation == 'host_service' %} <span>· read checks do not require CONFIRM; mutations require CONFIRM</span>{% elif operation in mutating_operations %} <span>· requires CONFIRM</span>{% endif %}
     <pre id="operation-example-{{ operation }}" class="mono">{{ operation_examples[operation] | tojson }}</pre>
   </div>
   {% endfor %}

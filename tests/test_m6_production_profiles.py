@@ -22,5 +22,5 @@ def test_production_profiles_do_not_expose_unrestricted_interpreter_escape() -> 
         services = {rule.name: rule for rule in policy.service_rules}
         agent = services["sentinel-agent"]
         assert agent.unit == "sentinel-bs-agent.service"
-        assert agent.actions == frozenset({"status", "is-active"})
+        assert agent.actions == frozenset({"status", "is-active", "is-enabled"})
         assert agent.privileged is True

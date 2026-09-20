@@ -150,11 +150,11 @@ def build_mcp_server(
     async def host_service(
         host_id: str,
         service: str,
-        action: str,
+        action: Literal["status", "is-active", "is-enabled", "start", "stop", "restart", "reload"],
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
-        """Requires sentinel:write. Submit an allowlisted service action job to a host."""
+        """Read checks require sentinel:read; policy-scoped service mutations require sentinel:write."""
         return await tool_service.host_service(
             host_id,
             service,
