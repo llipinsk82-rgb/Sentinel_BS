@@ -1,5 +1,16 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-20 CTO continuation — safe copy/move slice
+
+- Exact pushed source HEAD: `34ccbaa87fe3e7384f93fe54e248de9479907f64` (`feat(admin): add safe file copy and move`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
+- Task 3 structured-admin parity now includes typed regular-file `copy` and `move` through the existing public `host_edit`; MCP public tool count remains exactly 10. Copy requires source read + destination write policy. Move requires source write + destination write. Agent runtime sends both mutations through the real `UnixPrivilegedClient`; helper reloads/revalidates root-owned canonical config before execution. No shell/`cp`/`mv` bypass exists.
+- Transfers are binary-safe and bounded by `min(max_read_bytes,max_write_bytes)`. Copy supports explicit overwrite; move overwrite is deliberately fail-closed (`overwrite_not_supported`) until delete/recovery-backup semantics exist. Destination publication is staged. Move verifies source `dev/ino/size/mtime/ctime` before publication and again before unlink; if source mutates during transfer it returns `source_changed`, preserves the source, and does not publish the destination. TDD caught and fixed the pre-fix data-loss case where a growing source was unlinked after only its initial bytes were copied.
+- Audit/job summaries for file transfer are typed and redacted: only `path`, `mode`, `destination`, and `overwrite`; no file content. Panel and MCP service reject move overwrite before dispatch.
+- Real acceptance includes Hub -> MCP -> broker -> Agent -> Unix privileged helper -> executor -> `job_get` for copy and move on Python 3.12 and 3.13. Focused executor/MCP/panel/audit/real-agent bundle: `59/59 PASS` x2. Fresh full source gate: `680/680 PASS` on Python 3.12 and `680/680 PASS` on Python 3.13; `pip check` x2, forced compileall x2 with bytecode outside worktree, `systemd-analyze verify`, and `git diff --check` PASS. Only two known upstream Starlette/httpx deprecation warnings remain.
+- Production mutation: NONE. CT103 remains on previously verified `e1513975c3657707d6e998835d7eba01b90201a8`; Policy Manager remains OFF. Exact-head independent Codex whole-branch review is still unavailable due review quota, therefore `RELEASE_READY` remains NOT_VERIFIED and this source MUST NOT be deployed as the finish-line release.
+- Asana M7.3 has commit/evidence. The broad PR filesystem-parity finding remains OPEN: delete-with-recovery-backup, chmod/chown, upload/download/host-to-host transfer and other remaining Task 3 primitives are not complete.
+- NEXT: implement `delete` only with mandatory recovery backup as a separate TDD slice; then chmod/chown separately. Do not broaden to arbitrary shell and do not deploy production.
+
 ## 2026-09-20 CTO continuation — structured discovery slice
 
 - Exact pushed source HEAD: `f4d022a235f11f91f00d37456ff487187071433d` (`feat(admin): add structured file discovery`); branch `feature/m5b-policy-manager`; source commit pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
