@@ -1443,3 +1443,102 @@ def test_configure_hub_rejects_malformed_env_before_security_bootstrap(tmp_path)
     assert not (root / "etc/sentinel-bs/panel-owner-subjects.json").exists()
     assert not (root / "etc/sentinel-bs/panel-csrf.secret").exists()
     assert not (root / "etc/sentinel-bs/policy-signing.seed").exists()
+
+
+def test_configure_hub_validates_retained_panel_env_before_creating_security_material(tmp_path) -> None:
+    source = _release(tmp_path, "f4" * 20)
+    root = tmp_path / "root-configure-hub-invalid-retained-env"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    hub_env = etc / "hub.env"
+    hub_env.write_text(
+        hub_env.read_text(encoding="utf-8").replace(
+            "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=192.168.1.100/32\n",
+            "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS=\n",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="panel Cloudflare Access configuration is incomplete"):
+        configure_hub(
+            target_root=root,
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+    assert not (etc / "panel-owner-subjects.json").exists()
+    assert not (etc / "panel-csrf.secret").exists()
+    assert not (etc / "policy-signing.seed").exists()
+
+
+def test_configure_hub_preserves_custom_policy_security_paths(tmp_path) -> None:
+    source = _release(tmp_path, "f5" * 20)
+    root = tmp_path / "root-configure-hub-custom-security-paths"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    custom = etc / "custom-policy-security"
+    custom.mkdir(mode=0o750)
+    owner_path = "/etc/sentinel-bs/custom-policy-security/owners.json"
+    csrf_path = "/etc/sentinel-bs/custom-policy-security/csrf.key"
+    signing_path = "/etc/sentinel-bs/custom-policy-security/signing.seed"
+    signing = root / signing_path.lstrip("/")
+    signing.write_bytes(b"z" * 32)
+    signing.chmod(0o640)
+    before_signing = signing.read_bytes()
+
+    hub_env = etc / "hub.env"
+    env = hub_env.read_text(encoding="utf-8")
+    env = env.replace(
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n",
+        f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE={owner_path}\n",
+    ).replace(
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n",
+        f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE={csrf_path}\n",
+    ).replace(
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n",
+        f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE={signing_path}\n",
+    )
+    hub_env.write_text(env, encoding="utf-8")
+
+    configure_hub(
+        target_root=root,
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects=["owner-sub"],
+        no_systemctl=True,
+    )
+
+    after_env = hub_env.read_text(encoding="utf-8")
+    assert f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE={owner_path}\n" in after_env
+    assert f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE={csrf_path}\n" in after_env
+    assert f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE={signing_path}\n" in after_env
+    assert (root / owner_path.lstrip("/")).read_text(encoding="utf-8") == '{"subjects":["owner-sub"],"version":1}\n'
+    assert len((root / csrf_path.lstrip("/")).read_bytes()) == 32
+    assert signing.read_bytes() == before_signing
+    assert not (etc / "panel-owner-subjects.json").exists()
+    assert not (etc / "panel-csrf.secret").exists()
+    assert not (etc / "policy-signing.seed").exists()

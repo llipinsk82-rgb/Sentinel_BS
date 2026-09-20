@@ -144,30 +144,33 @@ def _validate_panel_public_origin(value: str) -> None:
         raise InstallError("invalid panel public origin")
 
 
-def _validate_existing_policy_security(root: Path) -> None:
-    etc_dir = _under(root, "/etc/sentinel-bs")
-    if not etc_dir.exists() and not etc_dir.is_symlink():
-        return
-    try:
-        parent_stat = etc_dir.lstat()
-    except OSError as exc:
-        raise InstallError("invalid policy security parent") from exc
+def _policy_security_path(root: Path, value: str) -> Path:
+    raw = str(value)
+    path = Path(raw)
     if (
-        stat.S_ISLNK(parent_stat.st_mode)
-        or not stat.S_ISDIR(parent_stat.st_mode)
-        or stat.S_IMODE(parent_stat.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+        not raw
+        or not path.is_absolute()
+        or "\x00" in raw
+        or ".." in path.parts
+        or str(path) != raw
     ):
-        raise InstallError("invalid policy security parent")
+        raise InstallError("invalid policy security path")
+    return _under(root, raw)
 
+
+def _validate_existing_policy_security(
+    root: Path,
+    *,
+    owner_subjects_file: str = "/etc/sentinel-bs/panel-owner-subjects.json",
+    csrf_secret_file: str = "/etc/sentinel-bs/panel-csrf.secret",
+    signing_key_file: str = "/etc/sentinel-bs/policy-signing.seed",
+    allow_missing_parent: bool = False,
+) -> None:
     paths = (
-        (etc_dir / "panel-owner-subjects.json", None, True),
-        (etc_dir / "panel-csrf.secret", 32, False),
-        (etc_dir / "policy-signing.seed", 32, False),
+        (_policy_security_path(root, owner_subjects_file), None, True),
+        (_policy_security_path(root, csrf_secret_file), 32, False),
+        (_policy_security_path(root, signing_key_file), 32, False),
     )
-    existing = [item for item in paths if item[0].exists() or item[0].is_symlink()]
-    if not existing:
-        return
-
     enforce_live_ownership = _live_root(root)
     expected_uid: int | None = None
     expected_gid: int | None = None
@@ -177,10 +180,31 @@ def _validate_existing_policy_security(root: Path) -> None:
             expected_gid = grp.getgrnam("sentinel-bs-hub").gr_gid
         except KeyError as exc:
             raise InstallError("policy security ownership unavailable") from exc
-        if parent_stat.st_uid != expected_uid:
-            raise InstallError("invalid policy security parent owner")
 
-    for path, expected_size, is_owner_file in existing:
+    checked_parents: set[Path] = set()
+    for path, expected_size, is_owner_file in paths:
+        parent = path.parent
+        if parent not in checked_parents:
+            try:
+                parent_stat = parent.lstat()
+            except FileNotFoundError:
+                if allow_missing_parent and not path.exists() and not path.is_symlink():
+                    continue
+                raise InstallError("invalid policy security parent")
+            except OSError as exc:
+                raise InstallError("invalid policy security parent") from exc
+            if (
+                stat.S_ISLNK(parent_stat.st_mode)
+                or not stat.S_ISDIR(parent_stat.st_mode)
+                or stat.S_IMODE(parent_stat.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                raise InstallError("invalid policy security parent")
+            if enforce_live_ownership and parent_stat.st_uid != expected_uid:
+                raise InstallError("invalid policy security parent owner")
+            checked_parents.add(parent)
+
+        if not path.exists() and not path.is_symlink():
+            continue
         try:
             file_stat = path.lstat()
         except OSError as exc:
@@ -579,6 +603,9 @@ def _prepare_persistent_layout(
     panel_cf_access_aud: str,
     policy_manager_mode: str,
     panel_public_origin: str,
+    panel_owner_subjects_file: str,
+    panel_csrf_secret_file: str,
+    policy_signing_key_file: str,
     panel_owner_subjects_source: Path | None,
     panel_owner_subjects: Sequence[str] | None,
     enrollment_value: str | None,
@@ -617,13 +644,26 @@ def _prepare_persistent_layout(
             _validate_mcp_oauth_url(oauth_jwks_uri, "MCP OAuth JWKS URI")
         if policy_manager_mode not in {"off", "enabled"}:
             raise InstallError("policy manager mode must be off or enabled")
+        if panel_auth_mode not in {"off", "cloudflare-access"}:
+            raise InstallError("panel auth mode must be off or cloudflare-access")
+        if panel_auth_mode == "cloudflare-access":
+            if not panel_trusted_proxy_cidrs.strip() or not panel_cf_team_domain.strip() or not panel_cf_access_aud.strip():
+                raise InstallError("panel Cloudflare Access configuration is incomplete")
+            if cf_access_aud.strip() and panel_cf_access_aud.strip() == cf_access_aud.strip():
+                raise InstallError("panel Access AUD must differ from MCP Access AUD")
         if policy_manager_mode == "enabled":
             if panel_auth_mode != "cloudflare-access" or not panel_public_origin.strip():
                 raise InstallError("enabled policy manager requires Cloudflare panel auth and public origin")
             _validate_panel_public_origin(panel_public_origin)
-            owner_path = etc_dir / "panel-owner-subjects.json"
-            csrf_path = etc_dir / "panel-csrf.secret"
-            signing_path = etc_dir / "policy-signing.seed"
+            _validate_existing_policy_security(
+                root,
+                owner_subjects_file=panel_owner_subjects_file,
+                csrf_secret_file=panel_csrf_secret_file,
+                signing_key_file=policy_signing_key_file,
+            )
+            owner_path = _policy_security_path(root, panel_owner_subjects_file)
+            csrf_path = _policy_security_path(root, panel_csrf_secret_file)
+            signing_path = _policy_security_path(root, policy_signing_key_file)
             if not owner_path.exists():
                 if panel_owner_subjects and panel_owner_subjects_source is not None:
                     raise InstallError("choose panel owner subjects flags or source, not both")
@@ -638,13 +678,6 @@ def _prepare_persistent_layout(
                 _write_bytes_atomic(csrf_path, os.urandom(32), 0o640)
             if not signing_path.exists():
                 _write_bytes_atomic(signing_path, os.urandom(32), 0o640)
-        if panel_auth_mode not in {"off", "cloudflare-access"}:
-            raise InstallError("panel auth mode must be off or cloudflare-access")
-        if panel_auth_mode == "cloudflare-access":
-            if not panel_trusted_proxy_cidrs.strip() or not panel_cf_team_domain.strip() or not panel_cf_access_aud.strip():
-                raise InstallError("panel Cloudflare Access configuration is incomplete")
-            if cf_access_aud.strip() and panel_cf_access_aud.strip() == cf_access_aud.strip():
-                raise InstallError("panel Access AUD must differ from MCP Access AUD")
         oauth_env = ""
         if mcp_public_auth == "oauth":
             oauth_env = (
@@ -672,9 +705,9 @@ def _prepare_persistent_layout(
                 f"SENTINEL_BS_PANEL_CF_ACCESS_AUD={panel_cf_access_aud}\n"
                 f"SENTINEL_BS_POLICY_MANAGER_MODE={policy_manager_mode}\n"
                 f"SENTINEL_BS_PANEL_PUBLIC_ORIGIN={panel_public_origin}\n"
-                f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n"
-                f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n"
-                f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n"
+                f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE={panel_owner_subjects_file}\n"
+                f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE={panel_csrf_secret_file}\n"
+                f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE={policy_signing_key_file}\n"
             ),
             0o640,
         )
@@ -684,11 +717,7 @@ def _prepare_persistent_layout(
             os.chown(etc_dir, uid_root, gid_hub)
             _chown(etc_dir / "hub.env", "root", "sentinel-bs-hub")
             if policy_manager_mode == "enabled":
-                for security_path in (
-                    etc_dir / "panel-owner-subjects.json",
-                    etc_dir / "panel-csrf.secret",
-                    etc_dir / "policy-signing.seed",
-                ):
+                for security_path in (owner_path, csrf_path, signing_path):
                     _chown(security_path, "root", "sentinel-bs-hub")
 
     if role == "agent":
@@ -811,7 +840,7 @@ def install_release(
     root = Path(target_root).resolve()
     if role == "hub" and policy_manager_mode == "enabled":
         _validate_panel_public_origin(panel_public_origin)
-        _validate_existing_policy_security(root)
+        _validate_existing_policy_security(root, allow_missing_parent=True)
     try:
         manifest = verify_manifest(source)
     except ReleaseVerificationError as exc:
@@ -869,6 +898,9 @@ def install_release(
             panel_cf_access_aud=panel_cf_access_aud,
             policy_manager_mode=policy_manager_mode,
             panel_public_origin=panel_public_origin,
+            panel_owner_subjects_file="/etc/sentinel-bs/panel-owner-subjects.json",
+            panel_csrf_secret_file="/etc/sentinel-bs/panel-csrf.secret",
+            policy_signing_key_file="/etc/sentinel-bs/policy-signing.seed",
             panel_owner_subjects_source=Path(panel_owner_subjects_source) if panel_owner_subjects_source is not None else None,
             panel_owner_subjects=panel_owner_subjects,
             enrollment_value=enrollment_value,
@@ -943,6 +975,9 @@ def configure_hub(
         "SENTINEL_BS_PANEL_CF_ACCESS_AUD",
         "SENTINEL_BS_POLICY_MANAGER_MODE",
         "SENTINEL_BS_PANEL_PUBLIC_ORIGIN",
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE",
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE",
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
     )
     if any(key not in env for key in required):
         raise InstallError("invalid current hub environment")
@@ -958,7 +993,12 @@ def configure_hub(
     )
     if policy_manager_mode == "enabled":
         _validate_panel_public_origin(public_origin)
-        _validate_existing_policy_security(root)
+        _validate_existing_policy_security(
+            root,
+            owner_subjects_file=env["SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE"],
+            csrf_secret_file=env["SENTINEL_BS_PANEL_CSRF_SECRET_FILE"],
+            signing_key_file=env["SENTINEL_BS_POLICY_SIGNING_KEY_FILE"],
+        )
 
     _prepare_persistent_layout(
         root,
@@ -986,6 +1026,9 @@ def configure_hub(
         panel_cf_access_aud=env["SENTINEL_BS_PANEL_CF_ACCESS_AUD"],
         policy_manager_mode=policy_manager_mode,
         panel_public_origin=public_origin,
+        panel_owner_subjects_file=env["SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE"],
+        panel_csrf_secret_file=env["SENTINEL_BS_PANEL_CSRF_SECRET_FILE"],
+        policy_signing_key_file=env["SENTINEL_BS_POLICY_SIGNING_KEY_FILE"],
         panel_owner_subjects_source=(
             Path(panel_owner_subjects_source)
             if panel_owner_subjects_source is not None
