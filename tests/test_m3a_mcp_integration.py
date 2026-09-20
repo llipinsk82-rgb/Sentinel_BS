@@ -251,6 +251,31 @@ limits:
                 assert [row["path"] for row in discovery_payload["matches"]] == ["logs/alpha.log"]
                 assert discovery_payload["truncated"] is False
 
+                snapshot = await session.call_tool(
+                    "host_read",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(managed),
+                        "operation": "project_snapshot",
+                        "max_depth": 3,
+                        "max_entries": 25,
+                    },
+                )
+                assert not snapshot.isError
+                snapshot_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": snapshot.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                snapshot_payload = json.loads(snapshot_job["stdout"])
+                assert snapshot_payload["operation"] == "project_snapshot"
+                assert snapshot_payload["path"] == str(managed.resolve())
+                assert snapshot_payload["kind"] == "directory"
+                assert snapshot_payload["git"] is None
+                assert snapshot_payload["top_level_dirs"] == ["logs"]
+                assert snapshot_payload["extensions"][".log"] == 1
+
                 copied_path = managed / "logs" / "alpha.copy"
                 moved_path = managed / "logs" / "alpha.moved"
                 copy_submit = await session.call_tool(

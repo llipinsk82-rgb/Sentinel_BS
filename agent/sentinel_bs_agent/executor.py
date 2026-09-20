@@ -174,8 +174,8 @@ class OperationExecutor:
         if not isinstance(path, str):
             raise ValueError("read.path is required")
         mode = request.args.get("mode", "read")
-        if mode not in {"read", "stat", "list", "search"}:
-            raise ValueError("read.mode must be read, stat, list, or search")
+        if mode not in {"read", "stat", "list", "search", "project_snapshot"}:
+            raise ValueError("read.mode must be read, stat, list, search, or project_snapshot")
         target = self.policy.authorize_read(path)
 
         if mode == "read":
@@ -212,6 +212,22 @@ class OperationExecutor:
             or not 1 <= max_entries <= 1000
         ):
             raise ValueError("max_entries must be 1..1000")
+
+        if mode == "project_snapshot":
+            max_depth = request.args.get("max_depth", 3)
+            if (
+                isinstance(max_depth, bool)
+                or not isinstance(max_depth, int)
+                or not 1 <= max_depth <= 8
+            ):
+                raise ValueError("max_depth must be 1..8")
+            return await self._project_snapshot(
+                target,
+                started,
+                max_depth=max_depth,
+                max_entries=max_entries,
+                timeout_seconds=self._effective_timeout(request.timeout_seconds),
+            )
 
         if mode == "list":
             entries: list[dict[str, object]] = []
@@ -324,6 +340,220 @@ class OperationExecutor:
             "mode": f"{stat.S_IMODE(info.st_mode):04o}",
             "mtime_ns": info.st_mtime_ns,
         }
+
+    async def _project_snapshot(
+        self,
+        target: Path,
+        started: float,
+        *,
+        max_depth: int,
+        max_entries: int,
+        timeout_seconds: float,
+    ) -> ExecutionResult:
+        top_level_dirs, extensions, scan_truncated = self._project_scan(
+            target,
+            max_depth=max_depth,
+            max_entries=max_entries,
+        )
+        payload: dict[str, object] = {
+            "operation": "project_snapshot",
+            "path": str(target),
+            "kind": "directory",
+            "git": None,
+            "changes": None,
+            "diff": None,
+            "tracked_files": None,
+            "top_level_dirs": top_level_dirs,
+            "extensions": extensions,
+            "truncated": scan_truncated,
+        }
+
+        git_marker = target / ".git"
+        if git_marker.exists() or git_marker.is_symlink():
+            try:
+                repo = self.policy.authorize_git(target, "status")
+            except PolicyDenied:
+                repo = None
+            if repo is not None:
+                base = [
+                    "git",
+                    "-c",
+                    f"safe.directory={repo}",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "submodule.recurse=false",
+                    "-C",
+                    str(repo),
+                ]
+                head = await self._run_process(
+                    base + ["rev-parse", "HEAD"],
+                    timeout_seconds=timeout_seconds,
+                )
+                status_result = await self._run_process(
+                    base + ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                    timeout_seconds=timeout_seconds,
+                )
+                if head.status is ExecutionStatus.SUCCESS and status_result.status is ExecutionStatus.SUCCESS:
+                    branch_result = await self._run_process(
+                        base + ["symbolic-ref", "--short", "-q", "HEAD"],
+                        timeout_seconds=timeout_seconds,
+                    )
+                    tracked_result = await self._run_process(
+                        base + ["ls-files", "-z"],
+                        timeout_seconds=timeout_seconds,
+                    )
+                    upstream_result = await self._run_process(
+                        base + ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+                        timeout_seconds=timeout_seconds,
+                    )
+                    unstaged_numstat = await self._run_process(
+                        base + ["diff", "--no-ext-diff", "--no-textconv", "--numstat"],
+                        timeout_seconds=timeout_seconds,
+                    )
+                    staged_numstat = await self._run_process(
+                        base
+                        + ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--numstat"],
+                        timeout_seconds=timeout_seconds,
+                    )
+                    staged, unstaged, untracked = self._parse_git_status_counts(status_result.stdout)
+                    insertions, deletions = self._parse_numstat(unstaged_numstat.stdout)
+                    staged_insertions, staged_deletions = self._parse_numstat(staged_numstat.stdout)
+                    ahead: int | None = None
+                    behind: int | None = None
+                    if upstream_result.status is ExecutionStatus.SUCCESS:
+                        parts = upstream_result.stdout.strip().split()
+                        if len(parts) == 2 and all(part.isdigit() for part in parts):
+                            ahead = int(parts[0])
+                            behind = int(parts[1])
+                    tracked_files: int | None = None
+                    if tracked_result.status is ExecutionStatus.SUCCESS:
+                        tracked_files = len([item for item in tracked_result.stdout.split("\x00") if item])
+                    payload.update(
+                        {
+                            "kind": "git",
+                            "git": {
+                                "branch": (
+                                    branch_result.stdout.strip()
+                                    if branch_result.status is ExecutionStatus.SUCCESS
+                                    and branch_result.stdout.strip()
+                                    else None
+                                ),
+                                "head": head.stdout.strip(),
+                                "detached": branch_result.status is not ExecutionStatus.SUCCESS,
+                                "dirty": any((staged, unstaged, untracked)),
+                                "ahead": ahead,
+                                "behind": behind,
+                            },
+                            "changes": {
+                                "staged": staged,
+                                "unstaged": unstaged,
+                                "untracked": untracked,
+                            },
+                            "diff": {
+                                "insertions": insertions + staged_insertions,
+                                "deletions": deletions + staged_deletions,
+                            },
+                            "tracked_files": tracked_files,
+                            "truncated": bool(
+                                scan_truncated
+                                or status_result.truncated
+                                or tracked_result.truncated
+                                or unstaged_numstat.truncated
+                                or staged_numstat.truncated
+                            ),
+                        }
+                    )
+
+        return self._structured_read_result(payload, started)
+
+    @staticmethod
+    def _project_scan(
+        target: Path,
+        *,
+        max_depth: int,
+        max_entries: int,
+    ) -> tuple[list[str], dict[str, int], bool]:
+        noise = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
+        top_level_dirs: list[str] = []
+        extensions: dict[str, int] = {}
+        truncated = False
+        scanned = 0
+        counted_files = 0
+        queue: list[tuple[Path, int]] = [(target, 1)]
+        while queue:
+            directory, depth = queue.pop(0)
+            children: list[os.DirEntry[str]] = []
+            with os.scandir(directory) as iterator:
+                for entry in iterator:
+                    if scanned >= _MAX_DISCOVERY_SCAN_ENTRIES:
+                        truncated = True
+                        queue.clear()
+                        break
+                    scanned += 1
+                    children.append(entry)
+            children.sort(key=lambda item: item.name)
+            for entry in children:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if directory == target and is_dir and entry.name not in noise:
+                    if len(top_level_dirs) < max_entries:
+                        top_level_dirs.append(entry.name)
+                    else:
+                        truncated = True
+                if is_dir:
+                    if (
+                        entry.name not in noise
+                        and depth < max_depth
+                        and scanned < _MAX_DISCOVERY_SCAN_ENTRIES
+                    ):
+                        queue.append((Path(entry.path), depth + 1))
+                    continue
+                if entry.is_symlink():
+                    continue
+                if counted_files >= max_entries:
+                    truncated = True
+                    queue.clear()
+                    break
+                counted_files += 1
+                suffix = Path(entry.name).suffix.lower()
+                if suffix:
+                    extensions[suffix] = extensions.get(suffix, 0) + 1
+        top_level_dirs.sort()
+        return top_level_dirs, dict(sorted(extensions.items())), truncated
+
+    @staticmethod
+    def _parse_git_status_counts(value: str) -> tuple[int, int, int]:
+        staged = 0
+        unstaged = 0
+        untracked = 0
+        for record in value.split("\x00"):
+            if len(record) < 3:
+                continue
+            xy = record[:2]
+            if xy == "??":
+                untracked += 1
+                continue
+            if xy[0] != " ":
+                staged += 1
+            if xy[1] != " ":
+                unstaged += 1
+        return staged, unstaged, untracked
+
+    @staticmethod
+    def _parse_numstat(value: str) -> tuple[int, int]:
+        insertions = 0
+        deletions = 0
+        for line in value.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) < 2:
+                continue
+            if parts[0].isdigit():
+                insertions += int(parts[0])
+            if parts[1].isdigit():
+                deletions += int(parts[1])
+        return insertions, deletions
 
     def _structured_read_result(
         self,

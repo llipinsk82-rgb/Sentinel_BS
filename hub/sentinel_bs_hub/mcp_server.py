@@ -78,14 +78,14 @@ def build_mcp_server(
     async def host_read(
         host_id: str,
         path: str,
-        operation: Literal["read", "stat", "list", "search"] = "read",
+        operation: Literal["read", "stat", "list", "search", "project_snapshot"] = "read",
         pattern: str | None = None,
         max_depth: int = 3,
         max_entries: int = 200,
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Requires sentinel:read. Policy-scoped read/stat/list/search without adding another MCP tool."""
+        """Requires sentinel:read. Policy-scoped read/stat/list/search/project snapshot without adding another MCP tool."""
         return await service.host_read(
             host_id,
             path,

@@ -155,6 +155,25 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
         "max_entries": 25,
     }
 
+    snapshot_result = await server.call_tool(
+        "host_read",
+        {
+            "host_id": "host-1",
+            "path": "/opt/project",
+            "operation": "project_snapshot",
+            "max_depth": 4,
+            "max_entries": 50,
+        },
+    )
+    _snapshot_content, snapshot_structured = snapshot_result
+    assert snapshot_structured == {
+        "job_id": "job-read",
+        "operation": "project_snapshot",
+        "pattern": None,
+        "max_depth": 4,
+        "max_entries": 50,
+    }
+
 
 @pytest.mark.asyncio
 async def test_host_edit_exposes_copy_move_without_changing_tool_count() -> None:

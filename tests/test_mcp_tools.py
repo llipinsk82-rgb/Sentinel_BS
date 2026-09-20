@@ -163,6 +163,29 @@ async def test_submit_tools_map_to_job_broker_without_shell_strings() -> None:
 
 
 @pytest.mark.asyncio
+async def test_host_read_project_snapshot_uses_bounded_typed_contract() -> None:
+    service, jobs = _service()
+
+    await service.host_read(
+        "host-1",
+        "/opt/project",
+        operation="project_snapshot",
+        max_depth=4,
+        max_entries=50,
+        timeout_seconds=12,
+    )
+
+    assert jobs.calls[-1][0:2] == ("host-1", "read")
+    assert jobs.calls[-1][2] == {
+        "path": "/opt/project",
+        "mode": "project_snapshot",
+        "max_depth": 4,
+        "max_entries": 50,
+    }
+    assert jobs.calls[-1][4] == 12
+
+
+@pytest.mark.asyncio
 async def test_host_edit_copy_and_move_use_typed_destination_contract() -> None:
     service, jobs = _service()
 

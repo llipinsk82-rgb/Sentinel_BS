@@ -362,6 +362,35 @@ def test_operations_rejects_unsafe_chmod_and_empty_chown():
     assert operations.calls == []
 
 
+def test_operations_dispatches_project_snapshot_as_read_only_host_read():
+    operations = RecordingOperations()
+    client = _client(subject="reader-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_read",
+            "payload_json": '{"path":"/opt/project","operation":"project_snapshot","max_depth":4,"max_entries":50}',
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert operations.calls == [
+        (
+            "panel:reader-sub",
+            "host_read",
+            {
+                "host_id": "host-alpha",
+                "path": "/opt/project",
+                "operation": "project_snapshot",
+                "max_depth": 4,
+                "max_entries": 50,
+            },
+        )
+    ]
+
+
 def test_operations_dispatches_complete_daily_matrix():
     operations = RecordingOperations()
     client = _client(subject="owner-sub", operations=operations)

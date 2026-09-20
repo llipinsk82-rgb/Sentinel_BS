@@ -282,6 +282,193 @@ async def test_read_search_scan_budget_truncates_before_unbounded_directory_mate
 
 
 @pytest.mark.asyncio
+async def test_project_snapshot_orients_git_repo_without_arbitrary_shell(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "project"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    (repo / "README.md").write_text("demo\n", encoding="utf-8")
+
+    async def git(*args: str) -> None:
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "-C",
+            str(repo),
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        assert process.returncode == 0, (stdout, stderr)
+
+    await git("init", "-q", "-b", "main")
+    await git("config", "user.email", "snapshot@example.test")
+    await git("config", "user.name", "Snapshot Test")
+    await git("add", "README.md", "src/app.py")
+    await git("commit", "-q", "-m", "initial")
+    (repo / "src" / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("untracked\n", encoding="utf-8")
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(repo),
+                "mode": "project_snapshot",
+                "max_depth": 3,
+                "max_entries": 100,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    payload = json.loads(result.stdout)
+    assert payload["operation"] == "project_snapshot"
+    assert payload["path"] == str(repo.resolve())
+    assert payload["kind"] == "git"
+    assert payload["git"]["branch"] == "main"
+    assert len(payload["git"]["head"]) == 40
+    assert payload["git"]["detached"] is False
+    assert payload["git"]["dirty"] is True
+    assert payload["changes"] == {"staged": 0, "unstaged": 1, "untracked": 1}
+    assert payload["tracked_files"] == 2
+    assert payload["top_level_dirs"] == ["src"]
+    assert payload["extensions"][".py"] == 1
+    assert payload["extensions"][".md"] == 1
+    assert payload["extensions"][".txt"] == 1
+    assert payload["truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_project_snapshot_falls_back_to_bounded_directory_orientation(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    project = root / "plain"
+    project.mkdir()
+    (project / "pkg").mkdir()
+    (project / "pkg" / "a.py").write_text("a\n", encoding="utf-8")
+    (project / "pkg" / "b.py").write_text("b\n", encoding="utf-8")
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(project),
+                "mode": "project_snapshot",
+                "max_depth": 3,
+                "max_entries": 1,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    payload = json.loads(result.stdout)
+    assert payload["kind"] == "directory"
+    assert payload["git"] is None
+    assert payload["top_level_dirs"] == ["pkg"]
+    assert payload["truncated"] is True
+    assert sum(payload["extensions"].values()) <= 1
+
+
+@pytest.mark.asyncio
+async def test_project_snapshot_git_commands_disable_repo_configured_execution(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    repo = root / "safe-project"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    executor = OperationExecutor(policy)
+    calls: list[list[str]] = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        calls.append(argv)
+        if argv[-2:] == ["rev-parse", "HEAD"]:
+            stdout = "a" * 40 + "\n"
+        elif "status" in argv:
+            stdout = ""
+        elif "symbolic-ref" in argv:
+            stdout = "main\n"
+        elif "ls-files" in argv:
+            stdout = ""
+        elif "rev-list" in argv:
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                exit_code=128,
+                stdout="",
+                stderr="no upstream",
+                truncated=False,
+                duration_ms=1,
+                error_code="process_failed",
+            )
+        else:
+            stdout = ""
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            truncated=False,
+            duration_ms=1,
+            error_code=None,
+        )
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest("read", {"path": str(repo), "mode": "project_snapshot"})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert calls
+    for argv in calls:
+        joined = " ".join(argv)
+        assert "core.fsmonitor=false" in joined
+        assert "core.hooksPath=/dev/null" in joined
+        assert "submodule.recurse=false" in joined
+    for argv in calls:
+        if "diff" in argv:
+            assert "--no-ext-diff" in argv
+            assert "--no-textconv" in argv
+
+
+@pytest.mark.asyncio
+async def test_project_snapshot_scan_budget_stops_before_opening_queued_directories(
+    tmp_path, monkeypatch
+) -> None:
+    policy, root = _policy(tmp_path)
+    project = root / "wide"
+    project.mkdir()
+    for index in range(5):
+        child = project / f"dir-{index}"
+        child.mkdir()
+        (child / "file.py").write_text("x\n", encoding="utf-8")
+
+    monkeypatch.setattr("sentinel_bs_agent.executor._MAX_DISCOVERY_SCAN_ENTRIES", 3)
+    original_scandir = os.scandir
+    calls: list[Path] = []
+
+    def counting_scandir(path):
+        calls.append(Path(path))
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(project),
+                "mode": "project_snapshot",
+                "max_depth": 4,
+                "max_entries": 100,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    payload = json.loads(result.stdout)
+    assert payload["truncated"] is True
+    assert calls == [project.resolve()]
+
+
+@pytest.mark.asyncio
 async def test_privileged_copy_and_move_regular_files_with_explicit_overwrite(tmp_path) -> None:
     policy, root = _policy(tmp_path)
     source = root / "source.bin"

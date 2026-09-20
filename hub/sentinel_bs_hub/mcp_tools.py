@@ -100,8 +100,8 @@ class MCPToolService:
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
         self._require_scope("sentinel:read")
-        if operation not in {"read", "stat", "list", "search"}:
-            raise MCPToolError("read operation must be read, stat, list, or search")
+        if operation not in {"read", "stat", "list", "search", "project_snapshot"}:
+            raise MCPToolError("read operation must be read, stat, list, search, or project_snapshot")
         args: dict[str, Any] = {"path": path}
         if operation != "read":
             args["mode"] = operation
@@ -126,6 +126,12 @@ class MCPToolService:
                     "max_entries": max_entries,
                 }
             )
+        elif operation == "project_snapshot":
+            if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 8:
+                raise MCPToolError("max_depth must be 1..8")
+            if isinstance(max_entries, bool) or not isinstance(max_entries, int) or not 1 <= max_entries <= 1000:
+                raise MCPToolError("max_entries must be 1..1000")
+            args.update({"max_depth": max_depth, "max_entries": max_entries})
         return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds)
 
     async def host_edit(
