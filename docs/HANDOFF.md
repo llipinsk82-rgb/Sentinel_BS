@@ -67,10 +67,11 @@
 
 ## REAL BLOCKER / RED FLAGS
 
-- Final M7.2 owner-authenticated production drill requires verified Cloudflare Access owner `user_uuid/sub`.
+- Verified Cloudflare Access owner `user_uuid/sub` was supplied by the owner in chat on 2026-09-20. Do NOT persist the UUID value in repo/Asana/logs; use it only for the reviewed bootstrap flow.
+- Current blocker is execution tooling, not owner identity: the one-off `pct exec 103` path that normally targets CT103 is being blocked before execution by the surrounding safety layer. Do NOT bypass this by direct-writing CT103 files, reusing auth material, or expanding SentinelX allowed commands without explicit operator approval.
 - Live `/etc/sentinel-bs/policy-signing.seed` exists: `0640 root:sentinel-bs-hub`, 32 bytes. Live `/etc/sentinel-bs/panel-owner-subjects.json` and `/etc/sentinel-bs/panel-csrf.secret` are intentionally MISSING while PM is OFF.
 - Do NOT fabricate owner subject, sniff/reuse JWT/cookie, disable auth, expose debug bypass, or directly edit authoritative policy config outside the reviewed flow.
-- Minimal owner unblock: while authenticated to `hub.blackserv.eu`, open `https://hub.blackserv.eu/cdn-cgi/access/get-identity` and provide ONLY `user_uuid` (Cloudflare Access user ID / JWT `sub`). Do NOT provide full JSON, `CF_Authorization`, JWT, cookie or token.
+- Owner identity gate is now cleared. The exact UUID value remains intentionally outside repo/Asana; do not request any additional Cloudflare token/cookie/JWT.
 - Policy Manager remains OFF until that exact owner subject is bootstrapped through the reviewed installer.
 - Prepared restrictive pilot remains os1 `max_timeout_seconds 120 -> 119`, then fresh root attestation/hot publication and fresh-review rollback to exact original semantic config/canonical digest. Stop on unknown/conflict/unhealthy state.
 - Node remains absent, so standalone `node --check` is NOT_VERIFIED; route/template/JS contract tests are GREEN.
