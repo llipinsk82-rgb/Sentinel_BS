@@ -435,3 +435,21 @@ async def test_unknown_kid_refresh_recovers_after_bounded_cooldown() -> None:
     now[0] += 31.0
     assert await verifier.verify(_oauth_token(new_private, kid="rotated")) is not None
     assert fetch_count == 2
+
+
+def test_oauth_actor_field_boundaries_are_collision_free() -> None:
+    split_left = mcp_oauth.OAuthPrincipal(
+        subject="a:b", client_id="c", issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+    split_right = mcp_oauth.OAuthPrincipal(
+        subject="a", client_id="b:c", issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+    absent_client = mcp_oauth.OAuthPrincipal(
+        subject="alice", client_id=None, issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+    literal_dash_client = mcp_oauth.OAuthPrincipal(
+        subject="alice", client_id="-", issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+
+    assert mcp_oauth.actor_from_principal(split_left) != mcp_oauth.actor_from_principal(split_right)
+    assert mcp_oauth.actor_from_principal(absent_client) != mcp_oauth.actor_from_principal(literal_dash_client)

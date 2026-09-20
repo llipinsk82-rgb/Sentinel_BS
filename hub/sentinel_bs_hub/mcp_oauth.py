@@ -68,13 +68,23 @@ def actor_from_principal(principal: OAuthPrincipal, *, max_length: int = 160) ->
     if max_length < 48:
         raise ValueError("max_length too small")
     subject = _actor_component(principal.subject)
-    client = _actor_component(principal.client_id or "-")
-    actor = f"mcp:oauth:{subject}:{client}"
+    if principal.client_id is None:
+        client_marker = "n"
+        client = ""
+    else:
+        client_marker = "v"
+        client = _actor_component(principal.client_id)
+    actor = (
+        f"mcp:oauth:s{len(subject)}:{subject}:"
+        f"c{client_marker}{len(client)}:{client}"
+    )
     if len(actor) <= max_length:
         return actor
-    digest = hashlib.sha256(actor.encode("utf-8")).hexdigest()[:16]
+    digest = base64.urlsafe_b64encode(
+        hashlib.sha256(actor.encode("utf-8")).digest()
+    ).rstrip(b"=").decode("ascii")
     keep = max_length - len(digest) - 1
-    return f"{actor[:keep]}#{digest}"
+    return f"{actor[:keep]}~{digest}"
 
 
 def principal_from_claims(claims: dict[str, object], *, expected_issuer: str) -> OAuthPrincipal:
