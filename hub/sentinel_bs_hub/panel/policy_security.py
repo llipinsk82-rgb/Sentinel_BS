@@ -96,6 +96,38 @@ def _strict_file(
     if size is not None and len(data) != size: raise ValueError("invalid policy security file size")
     return data
 
+
+def _load_owner_subjects(
+    path: Path,
+    *,
+    enforce_root_owner: bool,
+    expected_group_gid: int,
+) -> frozenset[str]:
+    raw = _strict_file(
+        path,
+        size=None,
+        enforce_root_owner=enforce_root_owner,
+        expected_group_gid=expected_group_gid,
+    )
+    try:
+        doc = json.loads(raw)
+    except Exception as exc:
+        raise ValueError("invalid owner subjects file") from exc
+    if set(doc) != {"version", "subjects"} or doc["version"] != 1 or not isinstance(doc["subjects"], list):
+        raise ValueError("invalid owner subjects file")
+    subjects: list[str] = []
+    for value in doc["subjects"]:
+        if not isinstance(value, str):
+            raise ValueError("invalid owner subject")
+        normalized = unicodedata.normalize("NFC", value)
+        if normalized != value or not value or len(value) > 256:
+            raise ValueError("invalid owner subject")
+        subjects.append(value)
+    if not 1 <= len(subjects) <= 32 or len(set(subjects)) != len(subjects):
+        raise ValueError("invalid owner subjects file")
+    return frozenset(subjects)
+
+
 @dataclass(frozen=True, slots=True)
 class PolicyManagerSecuritySettings:
     mode: str
@@ -107,7 +139,28 @@ class PolicyManagerSecuritySettings:
     @classmethod
     def from_values(cls, *, mode: str="off", panel_auth_mode: str="off", public_origin: str|None=None, owner_subjects_file: Path|str|None=None, csrf_secret_file: Path|str|None=None, signing_key_file: Path|str|None=None, enforce_root_owner: bool=True, expected_group_gid: int|None=None):
         if mode not in {"off","enabled"}: raise ValueError("unsupported policy manager mode")
-        if mode == "off": return cls(mode,None,frozenset(),b"",None)
+        if mode == "off":
+            subjects = frozenset()
+            if owner_subjects_file:
+                owner_path = Path(owner_subjects_file)
+                if owner_path.exists() or owner_path.is_symlink():
+                    if expected_group_gid is None:
+                        try:
+                            expected_group_gid = grp.getgrnam("sentinel-bs-hub").gr_gid
+                        except KeyError as exc:
+                            raise ValueError("policy security group unavailable") from exc
+                    subjects = _load_owner_subjects(
+                        owner_path,
+                        enforce_root_owner=enforce_root_owner,
+                        expected_group_gid=expected_group_gid,
+                    )
+            return cls(
+                mode,
+                None,
+                subjects,
+                b"",
+                Path(signing_key_file) if signing_key_file else None,
+            )
         if panel_auth_mode != "cloudflare-access": raise ValueError("policy manager requires Cloudflare Access")
         if not public_origin or not owner_subjects_file or not csrf_secret_file or not signing_key_file: raise ValueError("incomplete policy manager security settings")
         origin=_origin(public_origin)
@@ -116,22 +169,11 @@ class PolicyManagerSecuritySettings:
                 expected_group_gid = grp.getgrnam("sentinel-bs-hub").gr_gid
             except KeyError as exc:
                 raise ValueError("policy security group unavailable") from exc
-        raw=_strict_file(
+        subjects = _load_owner_subjects(
             Path(owner_subjects_file),
-            size=None,
             enforce_root_owner=enforce_root_owner,
             expected_group_gid=expected_group_gid,
         )
-        try: doc=json.loads(raw)
-        except Exception as exc: raise ValueError("invalid owner subjects file") from exc
-        if set(doc) != {"version","subjects"} or doc["version"] != 1 or not isinstance(doc["subjects"],list): raise ValueError("invalid owner subjects file")
-        subjects=[]
-        for value in doc["subjects"]:
-            if not isinstance(value,str): raise ValueError("invalid owner subject")
-            normalized=unicodedata.normalize("NFC",value)
-            if normalized != value or not value or len(value)>256: raise ValueError("invalid owner subject")
-            subjects.append(value)
-        if not 1 <= len(subjects) <= 32 or len(set(subjects)) != len(subjects): raise ValueError("invalid owner subjects file")
         secret=_strict_file(
             Path(csrf_secret_file),
             size=32,
@@ -144,19 +186,22 @@ class PolicyManagerSecuritySettings:
             enforce_root_owner=enforce_root_owner,
             expected_group_gid=expected_group_gid,
         )
-        return cls(mode,origin,frozenset(subjects),secret,Path(signing_key_file))
+        return cls(mode,origin,subjects,secret,Path(signing_key_file))
 
     def require_owner(self, subject: str) -> str:
-        if self.mode != "enabled" or subject not in self.owner_subjects: raise PolicySecurityError(_FORBIDDEN)
+        if subject not in self.owner_subjects: raise PolicySecurityError(_FORBIDDEN)
         return f"cf-access:{subject}"
 
+
 def issue_csrf_token(settings: PolicyManagerSecuritySettings, subject: str, *, now: int|None=None) -> str:
+    if settings.mode != "enabled": raise PolicySecurityError(_FORBIDDEN)
     settings.require_owner(subject); issued=int(time.time()) if now is None else int(now)
     payload={"expires_at":issued+900,"issued_at":issued,"nonce_b64u":_b64u(os.urandom(16)),"sub":subject,"version":"panel-csrf-v1"}
     raw=json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     return _b64u(raw)+"."+_b64u(hmac.new(settings.csrf_secret,raw,hashlib.sha256).digest())
 
 def verify_csrf_request(settings: PolicyManagerSecuritySettings, *, subject: str, origins: list[bytes], tokens: list[str], now: int|None=None) -> None:
+    if settings.mode != "enabled": raise PolicySecurityError(_FORBIDDEN)
     settings.require_owner(subject)
     if len(origins)!=1 or len(tokens)!=1: raise PolicySecurityError(_FORBIDDEN)
     try: origin=origins[0].decode("ascii")

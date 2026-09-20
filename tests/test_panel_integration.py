@@ -192,3 +192,26 @@ def test_main_wires_policy_manager_security_from_installer_env(monkeypatch, tmp_
     assert app.state.policy_security.public_origin == "https://hub.example"
     assert app.state.policy_service is not None
     assert app.state.policy_backend is not None
+
+
+def test_main_keeps_read_only_policy_backend_when_mutations_are_off(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(app, **kwargs) -> None:
+        captured["app"] = app
+
+    signing = tmp_path / "policy-signing.seed"
+    signing.write_bytes(bytes(range(32)))
+    signing.chmod(0o640)
+
+    monkeypatch.setattr("sentinel_bs_hub.main.uvicorn.run", fake_run)
+    monkeypatch.setenv("SENTINEL_BS_POLICY_MANAGER_MODE", "off")
+    monkeypatch.setenv("SENTINEL_BS_POLICY_SIGNING_KEY_FILE", str(signing))
+
+    main(["serve", "--db", str(tmp_path / "hub.db")])
+
+    app = captured["app"]
+    assert app.state.policy_security.mode == "off"
+    assert app.state.policy_security.signing_key_file == signing
+    assert app.state.policy_service is not None
+    assert app.state.policy_backend is not None

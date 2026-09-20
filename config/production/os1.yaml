@@ -7,7 +7,6 @@ allowed_commands:
   - df
   - free
   - journalctl
-  - python3
 
 file_ops:
   paths:
@@ -31,7 +30,7 @@ services:
     privileged: true
 
 features:
-  script_run: true
+  script_run: false
   services: true
   exec: true
   files: true

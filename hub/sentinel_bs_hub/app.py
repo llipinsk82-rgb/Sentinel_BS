@@ -178,6 +178,23 @@ def create_app(
         ):
             raise ValueError("Policy Manager authority key mismatch")
         effective_authority_public_key = derived_public
+    elif resolved_policy_security.signing_key_file is not None:
+        try:
+            seed = resolved_policy_security.signing_key_file.read_bytes()
+        except OSError:
+            seed = b""
+        if len(seed) == 32:
+            candidate = Ed25519PrivateKey.from_private_bytes(seed)
+            derived_public = candidate.public_key().public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw,
+            )
+            if (
+                policy_authority_public_key is None
+                or policy_authority_public_key == derived_public
+            ):
+                authority_private_key = candidate
+                effective_authority_public_key = derived_public
 
     enrollment = EnrollmentService(
         storage,

@@ -6,7 +6,6 @@ allowed_commands:
   - uptime
   - df
   - free
-  - python3
   - command: pct
     allowed_subcommands: [list, status, start, reboot]
     privileged: true
@@ -34,7 +33,7 @@ services:
     privileged: true
 
 features:
-  script_run: true
+  script_run: false
   services: true
   exec: true
   files: true

@@ -25,6 +25,21 @@ def test_owner_membership_fail_closed(tmp_path):
     s=_settings(tmp_path); assert s.require_owner('owner-sub')=='cf-access:owner-sub'
     with pytest.raises(PolicySecurityError): s.require_owner('other-sub')
 
+
+def test_owner_membership_is_available_while_policy_mutations_are_off(tmp_path):
+    owners, _csrf, signing = _files(tmp_path)
+    settings = PolicyManagerSecuritySettings.from_values(
+        mode="off",
+        owner_subjects_file=owners,
+        signing_key_file=signing,
+        enforce_root_owner=False,
+        expected_group_gid=os.getgid(),
+    )
+    assert settings.require_owner("owner-sub") == "cf-access:owner-sub"
+    with pytest.raises(PolicySecurityError):
+        issue_csrf_token(settings, "owner-sub")
+
+
 def test_csrf_exact_origin_and_subject_binding(tmp_path):
     s=_settings(tmp_path); now=int(time.time()); token=issue_csrf_token(s,'owner-sub',now=now)
     verify_csrf_request(s,subject='owner-sub',origins=[b'https://hub.example'],tokens=[token],now=now+1)

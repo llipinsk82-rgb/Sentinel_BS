@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
@@ -429,6 +430,10 @@ def build_panel_app(
         host_id = _one_field(fields, "host_id", required=False) if "host_id" in fields else ""
         raw_payload = _one_field(fields, "payload_json", required=False) if "payload_json" in fields else "{}"
         if operation in MUTATING_OPERATIONS:
+            try:
+                app.state.policy_security.require_owner(subject)
+            except PolicySecurityError as exc:
+                raise HTTPException(status_code=403, detail="forbidden") from exc
             confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
             if confirmation != "CONFIRM":
                 raise HTTPException(status_code=400, detail="confirmation required")
@@ -486,7 +491,7 @@ def build_panel_app(
         security = app.state.policy_security
         backend = app.state.policy_backend
         display_name = str(host.get("label") or host.get("hostname") or host_id)
-        if security.mode == "off":
+        if backend is None:
             snapshot = PolicyPanelSnapshot(
                 host_id=host_id,
                 display_name=display_name,
@@ -494,44 +499,41 @@ def build_panel_app(
                 config_digest=None,
                 config_revision=int(host.get("config_revision") or 0) or None,
                 editable=False,
-                read_only_reason="Policy Manager is disabled",
-                state="read_only",
-            )
-            owner = False
-        elif backend is None:
-            snapshot = PolicyPanelSnapshot(
-                host_id=host_id,
-                display_name=display_name,
-                policy=None,
-                config_digest=None,
-                config_revision=int(host.get("config_revision") or 0) or None,
-                editable=False,
-                read_only_reason="Policy state is unavailable",
-                state="error",
+                read_only_reason=(
+                    "Policy Manager is disabled"
+                    if security.mode == "off"
+                    else "Policy state is unavailable"
+                ),
+                state="read_only" if security.mode == "off" else "error",
             )
             owner = False
         else:
             snapshot = await backend.snapshot(host_id)
-            subject = _request_subject(request)
-            try:
-                security.require_owner(subject)
-                owner = True
-            except PolicySecurityError:
+            if security.mode == "off":
                 owner = False
-            if snapshot.editable and not owner:
-                snapshot = PolicyPanelSnapshot(
-                    host_id=snapshot.host_id,
-                    display_name=snapshot.display_name,
-                    policy=snapshot.policy,
-                    config_digest=snapshot.config_digest,
-                    config_revision=snapshot.config_revision,
+                snapshot = replace(
+                    snapshot,
                     editable=False,
-                    read_only_reason="Your account has read-only access",
+                    read_only_reason="Policy Manager is disabled",
                     state="read_only",
-                    config=snapshot.config,
                 )
+            else:
+                subject = _request_subject(request)
+                try:
+                    security.require_owner(subject)
+                    owner = True
+                except PolicySecurityError:
+                    owner = False
+                if snapshot.editable and not owner:
+                    snapshot = replace(
+                        snapshot,
+                        editable=False,
+                        read_only_reason="Your account has read-only access",
+                        state="read_only",
+                    )
 
         csrf_token = None
+
         if (
             security.mode == "enabled"
             and owner

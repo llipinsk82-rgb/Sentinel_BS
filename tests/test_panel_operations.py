@@ -4,6 +4,7 @@ import re
 
 from fastapi.testclient import TestClient
 
+from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.routes import build_panel_app
 
 
@@ -89,13 +90,21 @@ class SubjectMiddleware:
         await self.app(scope, receive, send)
 
 
-def _client(*, subject: str | None, operations=None):
+def _client(*, subject: str | None, operations=None, owners=("owner-sub",)):
+    policy_security = PolicyManagerSecuritySettings(
+        mode="enabled",
+        public_origin="https://hub.example",
+        owner_subjects=frozenset(owners),
+        csrf_secret=b"c" * 32,
+        signing_key_file=None,
+    )
     app = build_panel_app(
         registry=EmptyRegistry(),
         jobs=EmptyJobs(),
         audit=EmptyAudit(),
         storage=None,
         operations_service=operations,
+        policy_security=policy_security,
     )
     if subject is not None:
         app = SubjectMiddleware(app, subject)
@@ -103,6 +112,7 @@ def _client(*, subject: str | None, operations=None):
 
 
 def _csrf(html: str) -> str:
+
     match = re.search(r'name="csrf_token" value="([^"]+)"', html)
     assert match is not None
     return match.group(1)
@@ -139,6 +149,31 @@ def test_operations_mutation_requires_valid_csrf_and_explicit_confirmation():
     missing_confirmation = client.post("/operations/run", data={**common, "csrf_token": token})
     assert missing_confirmation.status_code == 400
     assert operations.calls == []
+
+
+def test_operations_mutation_requires_owner_but_read_only_operations_do_not():
+    operations = RecordingOperations()
+    client = _client(subject="reader-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+
+    read_only = client.post(
+        "/operations/run",
+        data={"csrf_token": token, "operation": "hosts_list", "payload_json": "{}"},
+    )
+    assert read_only.status_code == 200
+
+    denied = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_exec",
+            "payload_json": '{"argv":["hostname"]}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert denied.status_code == 403
+    assert [call[1] for call in operations.calls] == ["hosts_list"]
 
 
 def test_operations_dispatches_with_panel_actor_and_renders_result():

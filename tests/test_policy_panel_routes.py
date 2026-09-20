@@ -256,10 +256,14 @@ def _desired_json(backend: _Backend) -> str:
 
 
 def test_policy_mode_off_has_read_only_page_and_no_mutation_routes(tmp_path):
-    client, _ = _client(tmp_path, enabled=False)
+    client, backend = _client(tmp_path, enabled=False)
     page = client.get(f"/policy/{HOST_ID}/commands")
     assert page.status_code == 200
     assert "Policy Manager is disabled" in page.text
+    assert "Policy version aaaaaaaa" in page.text
+    assert "Config rev 7" in page.text
+    assert "Review changes" not in page.text
+    assert backend.snapshot_value.policy.allowed_commands[0].command in html.unescape(page.text)
     assert client.post(f"/policy/{HOST_ID}/review").status_code in {404, 405}
     assert client.post(f"/policy/{HOST_ID}/apply").status_code in {404, 405}
 
