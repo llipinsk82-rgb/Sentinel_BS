@@ -1699,3 +1699,72 @@ async def test_quarantined_unknown_schedules_reconciliation_after_authorization_
 
     assert result == [("00000000-0000-0000-0000-0000000008b1", "unknown")]
     assert scheduled == [(host_id, expires_at)]
+
+
+@pytest.mark.asyncio
+async def test_helper_success_base_digest_quarantines_until_authorization_expiry(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000008c0"
+    actor = "cf-access:owner-review7"
+    storage = SQLiteStorage(tmp_path / "base-digest-quarantine.db")
+    storage.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    desired = AgentConfigV1.model_validate(
+        {"agent": {"label": "pilot"}, "limits": {"max_timeout_seconds": 119}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="a" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome(
+            "unknown",
+            state.config_digest,
+            defer_reconciliation=True,
+        )
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    scheduled: list[tuple[str, object, int | None]] = []
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, expires_at, **kwargs: scheduled.append(
+            (candidate_host_id, expires_at, kwargs.get("now"))
+        ),
+    )
+
+    outcome = await service.apply(
+        host_id,
+        review.review_id,
+        actor,
+        confirmation_token=review.confirmation_token,
+        now=now,
+    )
+
+    assert outcome.status == "unknown"
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == host_id
+    assert int(scheduled[0][1].timestamp()) == now + 60
+    assert scheduled[0][2] == now
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"

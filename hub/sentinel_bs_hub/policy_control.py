@@ -403,22 +403,6 @@ class PolicyControlService:
         self.coordinator = PolicyApplyCoordinator(storage, sessions)
         self.audit = audit
         self._quarantine_reconciliation_handles: dict[str, asyncio.TimerHandle] = {}
-        self._deferred_reconciliation_handles: dict[str, asyncio.Handle] = {}
-
-    def _schedule_generic_unknown_reconciliation(self, host_id: str) -> None:
-        existing = self._deferred_reconciliation_handles.get(host_id)
-        if existing is not None and not existing.cancelled():
-            return
-        loop = asyncio.get_running_loop()
-
-        def launch() -> None:
-            self._deferred_reconciliation_handles.pop(host_id, None)
-            task = loop.create_task(self._retry_generic_unknown_reconciliation(host_id))
-            task.add_done_callback(
-                lambda completed: completed.exception() if not completed.cancelled() else None
-            )
-
-        self._deferred_reconciliation_handles[host_id] = loop.call_soon(launch)
 
     def _schedule_quarantined_unknown_reconciliation(
         self,
@@ -1111,7 +1095,11 @@ class PolicyControlService:
                         now=current,
                     )
                 elif outcome.defer_reconciliation:
-                    self._schedule_generic_unknown_reconciliation(host_id)
+                    self._schedule_quarantined_unknown_reconciliation(
+                        host_id,
+                        datetime.fromtimestamp(signed.expires_at, tz=UTC),
+                        now=current,
+                    )
                 elif outcome.retry_reconciliation:
                     await self._retry_generic_unknown_reconciliation(host_id)
             return PolicyApplyOutcome(
