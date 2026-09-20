@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import contextvars
 import hashlib
 import re
@@ -51,11 +53,15 @@ def reset_oauth_principal(token) -> None:
 
 def _actor_component(value: str, *, max_length: int = 64) -> str:
     safe = re.sub(r"[^A-Za-z0-9@._:+-]", "_", value)
-    if len(safe) <= max_length:
+    if safe == value and len(safe) <= max_length:
         return safe
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    digest = base64.urlsafe_b64encode(
+        hashlib.sha256(value.encode("utf-8")).digest()
+    ).rstrip(b"=").decode("ascii")
+    if max_length < len(digest) + 1:
+        raise ValueError("max_length too small for collision-resistant actor component")
     keep = max_length - len(digest) - 1
-    return f"{safe[:keep]}#{digest}"
+    return f"{safe[:keep]}~{digest}"
 
 
 def actor_from_principal(principal: OAuthPrincipal, *, max_length: int = 160) -> str:
@@ -117,6 +123,7 @@ class JWTBearerVerifier:
         audience: str,
         jwks_uri: str,
         jwks_ttl_seconds: float = 300,
+        jwks_refresh_cooldown_seconds: float = 30,
         jwks_fetcher: JWKSFetcher | None = None,
         clock: Clock = time.monotonic,
     ) -> None:
@@ -127,11 +134,17 @@ class JWTBearerVerifier:
             raise ValueError("issuer_url, audience and jwks_uri are required")
         if jwks_ttl_seconds <= 0:
             raise ValueError("jwks_ttl_seconds must be greater than zero")
+        if jwks_refresh_cooldown_seconds <= 0:
+            raise ValueError("jwks_refresh_cooldown_seconds must be greater than zero")
         self.jwks_ttl_seconds = float(jwks_ttl_seconds)
+        self.jwks_refresh_cooldown_seconds = float(jwks_refresh_cooldown_seconds)
         self._clock = clock
         self._jwks_fetcher = jwks_fetcher or self._fetch_jwks
         self._keys: dict[str, jwt.PyJWK] = {}
         self._fetched_at: float | None = None
+        self._refresh_lock = asyncio.Lock()
+        self._last_refresh_attempt_at: float | None = None
+        self._last_refresh_failed = False
 
     async def verify(self, token: str) -> dict[str, object] | None:
         if not token:
@@ -176,16 +189,37 @@ class JWTBearerVerifier:
         now = self._clock()
         stale = self._fetched_at is None or now - self._fetched_at >= self.jwks_ttl_seconds
         if stale:
-            await self._refresh_keys()
+            await self._refresh_keys_bounded()
         key = self._keys.get(kid)
         if key is not None:
             return key
-        if not stale:
-            await self._refresh_keys()
+
+        now = self._clock()
+        last_attempt = self._last_refresh_attempt_at
+        if last_attempt is None or now - last_attempt >= self.jwks_refresh_cooldown_seconds:
+            await self._refresh_keys_bounded()
             key = self._keys.get(kid)
             if key is not None:
                 return key
         raise OAuthTokenError("jwks_unavailable")
+
+    async def _refresh_keys_bounded(self) -> None:
+        async with self._refresh_lock:
+            now = self._clock()
+            if (
+                self._last_refresh_attempt_at is not None
+                and now - self._last_refresh_attempt_at < self.jwks_refresh_cooldown_seconds
+            ):
+                if self._last_refresh_failed:
+                    raise OAuthTokenError("jwks_unavailable")
+                return
+            self._last_refresh_attempt_at = now
+            try:
+                await self._refresh_keys()
+            except Exception:
+                self._last_refresh_failed = True
+                raise
+            self._last_refresh_failed = False
 
     async def _refresh_keys(self) -> None:
         try:

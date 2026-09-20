@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import asyncio
+
 import httpx
 import jwt
 import pytest
@@ -329,3 +331,107 @@ async def test_oauth_issuer_spelling_is_preserved_exactly_in_settings_and_verifi
     claims = await verifier.verify(_oauth_token(private, issuer=issuer))
     assert claims is not None
     assert claims["iss"] == issuer
+
+
+def test_oauth_actor_sanitization_preserves_principal_uniqueness() -> None:
+    first = mcp_oauth.OAuthPrincipal(
+        subject="alice/a", client_id="chatgpt?one", issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+    second = mcp_oauth.OAuthPrincipal(
+        subject="alice?a", client_id="chatgpt/one", issuer=OAUTH_ISSUER, scopes=frozenset({"sentinel:write"})
+    )
+
+    first_actor = mcp_oauth.actor_from_principal(first)
+    second_actor = mcp_oauth.actor_from_principal(second)
+
+    assert first_actor != second_actor
+    assert first_actor == mcp_oauth.actor_from_principal(first)
+    assert len(first_actor) <= 160
+    assert len(second_actor) <= 160
+
+
+@pytest.mark.asyncio
+async def test_unknown_jwt_kids_do_not_trigger_unbounded_jwks_refreshes() -> None:
+    _, known_jwk = _oauth_key("known")
+    attacker, _ = _oauth_key("attacker")
+    fetch_count = 0
+
+    async def fetcher():
+        nonlocal fetch_count
+        fetch_count += 1
+        await asyncio.sleep(0)
+        return {"keys": [known_jwk]}
+
+    verifier = mcp_oauth.JWTBearerVerifier(
+        issuer_url=OAUTH_ISSUER,
+        audience=OAUTH_AUDIENCE,
+        jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        jwks_fetcher=fetcher,
+    )
+
+    for kid in ("unknown-1", "unknown-2", "unknown-3"):
+        with pytest.raises(mcp_oauth.OAuthTokenError, match="jwks_unavailable"):
+            await verifier.verify(_oauth_token(attacker, kid=kid))
+
+    assert fetch_count == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_unknown_jwt_kids_share_one_jwks_refresh() -> None:
+    _, known_jwk = _oauth_key("known")
+    attacker, _ = _oauth_key("attacker")
+    fetch_count = 0
+
+    async def fetcher():
+        nonlocal fetch_count
+        fetch_count += 1
+        await asyncio.sleep(0.02)
+        return {"keys": [known_jwk]}
+
+    verifier = mcp_oauth.JWTBearerVerifier(
+        issuer_url=OAUTH_ISSUER,
+        audience=OAUTH_AUDIENCE,
+        jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        jwks_fetcher=fetcher,
+    )
+
+    results = await asyncio.gather(
+        verifier.verify(_oauth_token(attacker, kid="unknown-a")),
+        verifier.verify(_oauth_token(attacker, kid="unknown-b")),
+        return_exceptions=True,
+    )
+
+    assert all(isinstance(item, mcp_oauth.OAuthTokenError) for item in results)
+    assert fetch_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_kid_refresh_recovers_after_bounded_cooldown() -> None:
+    old_private, old_jwk = _oauth_key("old")
+    new_private, new_jwk = _oauth_key("rotated")
+    now = [100.0]
+    published = [old_jwk]
+    fetch_count = 0
+
+    async def fetcher():
+        nonlocal fetch_count
+        fetch_count += 1
+        return {"keys": list(published)}
+
+    verifier = mcp_oauth.JWTBearerVerifier(
+        issuer_url=OAUTH_ISSUER,
+        audience=OAUTH_AUDIENCE,
+        jwks_uri="https://auth.example.test/.well-known/jwks.json",
+        jwks_fetcher=fetcher,
+        clock=lambda: now[0],
+    )
+
+    assert await verifier.verify(_oauth_token(old_private, kid="old")) is not None
+    published[:] = [old_jwk, new_jwk]
+    with pytest.raises(mcp_oauth.OAuthTokenError, match="jwks_unavailable"):
+        await verifier.verify(_oauth_token(new_private, kid="rotated"))
+    assert fetch_count == 1
+
+    now[0] += 31.0
+    assert await verifier.verify(_oauth_token(new_private, kid="rotated")) is not None
+    assert fetch_count == 2
