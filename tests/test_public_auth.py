@@ -85,3 +85,21 @@ def test_oauth_mode_requires_read_and_write_scopes(oauth_scopes: str) -> None:
             oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
             oauth_scopes=oauth_scopes,
         )
+
+@pytest.mark.parametrize(
+    "issuer_url",
+    [
+        "HTTPS://auth.example.test/",
+        "https://Auth.example.test/",
+        "https://auth.\texample.test/",
+    ],
+)
+def test_oauth_mode_rejects_noncanonical_url_spellings(issuer_url: str) -> None:
+    with pytest.raises(ValueError, match="OAuth issuer must be a valid HTTPS URL"):
+        PublicAuthSettings.from_values(
+            mode="oauth",
+            oauth_issuer_url=issuer_url,
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes="sentinel:read,sentinel:write",
+        )

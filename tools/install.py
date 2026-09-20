@@ -68,6 +68,8 @@ def _owner_subjects_from_source(path: Path) -> str:
 
 
 def _validate_mcp_oauth_url(value: str, label: str) -> None:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise InstallError(f"{label} must be a valid HTTPS URL")
     raw = value.strip()
     try:
         parsed = urlsplit(raw)
@@ -76,7 +78,13 @@ def _validate_mcp_oauth_url(value: str, label: str) -> None:
         raise InstallError(f"{label} must be a valid HTTPS URL") from exc
     if (
         parsed.scheme != "https"
+        or not raw.startswith("https://")
         or not parsed.hostname
+        or parsed.netloc != parsed.netloc.lower()
+        or any(ord(char) > 127 for char in parsed.hostname)
+        or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname))
+        or "%" in parsed.netloc
+        or "\\" in raw
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment

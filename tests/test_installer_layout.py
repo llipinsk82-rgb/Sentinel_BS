@@ -1666,3 +1666,27 @@ def test_configure_hub_rejects_custom_security_parent_not_traversable_by_hub(tmp
     assert not (root / owner_path.lstrip("/")).exists()
     assert not (root / csrf_path.lstrip("/")).exists()
     assert signing.read_bytes() == b"z" * 32
+
+@pytest.mark.parametrize(
+    "issuer_url",
+    [
+        "HTTPS://auth.example.test/",
+        "https://Auth.example.test/",
+        "https://auth.\texample.test/",
+    ],
+)
+def test_hub_oauth_public_auth_rejects_noncanonical_url_spellings(tmp_path, issuer_url: str) -> None:
+    source = _release(tmp_path, "36" * 20)
+    with pytest.raises(InstallError, match="MCP OAuth issuer must be a valid HTTPS URL"):
+        install_release(
+            source,
+            target_root=tmp_path / "root-oauth-noncanonical-url",
+            role="hub",
+            mcp_public_auth="oauth",
+            oauth_issuer_url=issuer_url,
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes="sentinel:read,sentinel:write",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
