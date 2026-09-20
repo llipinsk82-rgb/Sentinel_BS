@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -168,6 +169,115 @@ async def test_read_and_atomic_edit_are_scoped(tmp_path) -> None:
         OperationRequest("read", {"path": str(tmp_path / "outside.txt")})
     )
     assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_read_stat_and_list_are_structured_bounded_and_policy_scoped(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    (root / "alpha.txt").write_text("alpha", encoding="utf-8")
+    (root / "beta").mkdir()
+    (root / "beta" / "nested.txt").write_text("nested", encoding="utf-8")
+    executor = OperationExecutor(policy)
+
+    stat_result = await executor.execute(
+        OperationRequest("read", {"path": str(root / "alpha.txt"), "mode": "stat"})
+    )
+    assert stat_result.status is ExecutionStatus.SUCCESS
+    stat_payload = json.loads(stat_result.stdout)
+    assert stat_payload["operation"] == "stat"
+    assert stat_payload["path"] == str((root / "alpha.txt").resolve())
+    assert stat_payload["kind"] == "file"
+    assert stat_payload["size"] == 5
+
+    list_result = await executor.execute(
+        OperationRequest("read", {"path": str(root), "mode": "list", "max_entries": 1})
+    )
+    assert list_result.status is ExecutionStatus.SUCCESS
+    list_payload = json.loads(list_result.stdout)
+    assert list_payload["operation"] == "list"
+    assert len(list_payload["entries"]) == 1
+    assert list_payload["truncated"] is True
+    assert list_result.truncated is True
+
+    denied = await executor.execute(
+        OperationRequest("read", {"path": str(tmp_path), "mode": "list"})
+    )
+    assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_read_search_is_depth_and_scan_bounded_without_following_symlinks(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    (root / "logs").mkdir()
+    (root / "logs" / "one.log").write_text("one", encoding="utf-8")
+    (root / "logs" / "deep").mkdir()
+    (root / "logs" / "deep" / "two.log").write_text("two", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.log").write_text("secret", encoding="utf-8")
+    (root / "logs" / "escape").symlink_to(outside, target_is_directory=True)
+    executor = OperationExecutor(policy)
+
+    shallow = await executor.execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(root),
+                "mode": "search",
+                "pattern": "*.log",
+                "max_depth": 2,
+                "max_entries": 10,
+            },
+        )
+    )
+    assert shallow.status is ExecutionStatus.SUCCESS
+    shallow_payload = json.loads(shallow.stdout)
+    assert [row["path"] for row in shallow_payload["matches"]] == ["logs/one.log"]
+    assert "secret.log" not in shallow.stdout
+
+    deep = await executor.execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(root),
+                "mode": "search",
+                "pattern": "*.log",
+                "max_depth": 3,
+                "max_entries": 1,
+            },
+        )
+    )
+    deep_payload = json.loads(deep.stdout)
+    assert len(deep_payload["matches"]) == 1
+    assert deep_payload["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_read_search_scan_budget_truncates_before_unbounded_directory_materialization(
+    tmp_path, monkeypatch
+) -> None:
+    policy, root = _policy(tmp_path)
+    for index in range(5):
+        (root / f"entry-{index}.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setattr("sentinel_bs_agent.executor._MAX_DISCOVERY_SCAN_ENTRIES", 3)
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "read",
+            {
+                "path": str(root),
+                "mode": "search",
+                "pattern": "*.log",
+                "max_depth": 1,
+                "max_entries": 10,
+            },
+        )
+    )
+    assert result.status is ExecutionStatus.SUCCESS
+    payload = json.loads(result.stdout)
+    assert payload["matches"] == []
+    assert payload["truncated"] is True
+    assert result.truncated is True
 
 
 def test_privileged_atomic_write_preserves_existing_owner(tmp_path, monkeypatch) -> None:

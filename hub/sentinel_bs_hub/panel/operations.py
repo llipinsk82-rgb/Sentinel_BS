@@ -166,8 +166,23 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
         _only(payload, set())
         return scoped.host_capabilities(_host(host_id))
     if operation == "host_read":
-        _only(payload, {"path", "max_bytes", "timeout_seconds"})
+        _only(
+            payload,
+            {
+                "path",
+                "operation",
+                "pattern",
+                "max_depth",
+                "max_entries",
+                "max_bytes",
+                "timeout_seconds",
+            },
+        )
         _require_str(payload, "path")
+        _optional_str(payload, "operation")
+        _optional_str(payload, "pattern")
+        _optional_int(payload, "max_depth")
+        _optional_int(payload, "max_entries")
         _optional_int(payload, "max_bytes")
         _optional_timeout(payload)
         return await scoped.host_read(_host(host_id), **payload)

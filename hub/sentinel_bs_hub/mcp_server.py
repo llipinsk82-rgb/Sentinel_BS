@@ -77,19 +77,28 @@ def build_mcp_server(
     async def host_read(
         host_id: str,
         path: str,
+        operation: Literal["read", "stat", "list", "search"] = "read",
+        pattern: str | None = None,
+        max_depth: int = 3,
+        max_entries: int = 200,
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
-        """Requires sentinel:read. Submit a policy-scoped file read job to a host."""
+        """Requires sentinel:read. Policy-scoped read/stat/list/search without adding another MCP tool."""
         return await service.host_read(
             host_id,
             path,
+            operation=operation,
+            pattern=pattern,
+            max_depth=max_depth,
+            max_entries=max_entries,
             max_bytes=max_bytes,
             timeout_seconds=timeout_seconds,
         )
 
     @mcp.tool()
     async def host_edit(
+
         host_id: str,
         path: str,
         operation: Literal["write", "append", "replace"],

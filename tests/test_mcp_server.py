@@ -29,8 +29,24 @@ class DummyService:
     async def host_script_run(self, host_id, interpreter, content, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-script"}
 
-    async def host_read(self, host_id, path, max_bytes=None, timeout_seconds=30):
-        return {"job_id": "job-read"}
+    async def host_read(
+        self,
+        host_id,
+        path,
+        operation="read",
+        pattern=None,
+        max_depth=3,
+        max_entries=200,
+        max_bytes=None,
+        timeout_seconds=30,
+    ):
+        return {
+            "job_id": "job-read",
+            "operation": operation,
+            "pattern": pattern,
+            "max_depth": max_depth,
+            "max_entries": max_entries,
+        }
 
     async def host_edit(self, host_id, path, operation, content, old=None, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-edit"}
@@ -81,6 +97,33 @@ async def test_registered_tools_delegate_to_service() -> None:
     content, structured = result
     assert content
     assert structured == {"job_id": "job-exec"}
+
+
+@pytest.mark.asyncio
+async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    result = await server.call_tool(
+        "host_read",
+        {
+            "host_id": "host-1",
+            "path": "/var/log",
+            "operation": "search",
+            "pattern": "*.log",
+            "max_depth": 2,
+            "max_entries": 25,
+        },
+    )
+    _content, structured = result
+    assert structured == {
+        "job_id": "job-read",
+        "operation": "search",
+        "pattern": "*.log",
+        "max_depth": 2,
+        "max_entries": 25,
+    }
 
 
 @pytest.mark.asyncio

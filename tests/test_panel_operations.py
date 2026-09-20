@@ -225,7 +225,12 @@ def test_operations_dispatches_complete_daily_matrix():
     cases = [
         ("hosts_list", "", {}, False),
         ("host_capabilities", "host-alpha", {}, False),
-        ("host_read", "host-alpha", {"path": "/etc/os-release"}, False),
+        (
+            "host_read",
+            "host-alpha",
+            {"path": "/var/log", "operation": "search", "pattern": "*.log", "max_depth": 2, "max_entries": 25},
+            False,
+        ),
         ("host_exec", "host-alpha", {"argv": ["hostname"]}, True),
         ("host_script_run", "host-alpha", {"interpreter": "python3", "content": "print('ok')"}, True),
         ("host_edit", "host-alpha", {"path": "/opt/test", "operation": "write", "content": "ok"}, True),

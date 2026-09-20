@@ -1,4 +1,5 @@
 import asyncio
+import json
 import socket
 import sys
 from pathlib import Path
@@ -61,6 +62,9 @@ async def _stop_agent(stop: asyncio.Event, task: asyncio.Task | None) -> None:
 async def test_real_mcp_control_plane_survives_capability_reload_and_agent_restart(tmp_path) -> None:
     managed = tmp_path / "managed"
     managed.mkdir()
+    (managed / "logs").mkdir()
+    (managed / "logs" / "alpha.log").write_text("alpha", encoding="utf-8")
+    (managed / "logs" / "ignore.txt").write_text("ignore", encoding="utf-8")
     config_path = tmp_path / "agent.yaml"
     config_path.write_text(
         f"""
@@ -215,6 +219,30 @@ limits:
                 assert caps["status"] == "online"
                 tools_after_reload = await session.list_tools()
                 assert {tool.name for tool in tools_after_reload.tools} == EXPECTED_TOOLS
+
+                discovery = await session.call_tool(
+                    "host_read",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(managed),
+                        "operation": "search",
+                        "pattern": "*.log",
+                        "max_depth": 2,
+                        "max_entries": 10,
+                    },
+                )
+                assert not discovery.isError
+                discovery_job_id = discovery.structuredContent["job_id"]
+                discovery_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": discovery_job_id},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                discovery_payload = json.loads(discovery_job["stdout"])
+                assert discovery_payload["operation"] == "search"
+                assert [row["path"] for row in discovery_payload["matches"]] == ["logs/alpha.log"]
+                assert discovery_payload["truncated"] is False
 
                 await _stop_agent(stop1, agent1)
                 agent1 = None

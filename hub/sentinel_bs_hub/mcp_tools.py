@@ -92,16 +92,44 @@ class MCPToolService:
         host_id: str,
         path: str,
         *,
+        operation: str = "read",
+        pattern: str | None = None,
+        max_depth: int = 3,
+        max_entries: int = 200,
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
     ) -> dict[str, object]:
         self._require_scope("sentinel:read")
+        if operation not in {"read", "stat", "list", "search"}:
+            raise MCPToolError("read operation must be read, stat, list, or search")
         args: dict[str, Any] = {"path": path}
-        if max_bytes is not None:
-            args["max_bytes"] = max_bytes
+        if operation != "read":
+            args["mode"] = operation
+        if operation == "read":
+            if max_bytes is not None:
+                args["max_bytes"] = max_bytes
+        elif operation == "list":
+            if isinstance(max_entries, bool) or not isinstance(max_entries, int) or not 1 <= max_entries <= 1000:
+                raise MCPToolError("max_entries must be 1..1000")
+            args["max_entries"] = max_entries
+        elif operation == "search":
+            if not isinstance(pattern, str) or not pattern or len(pattern) > 256:
+                raise MCPToolError("search pattern must be 1..256 characters")
+            if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 8:
+                raise MCPToolError("max_depth must be 1..8")
+            if isinstance(max_entries, bool) or not isinstance(max_entries, int) or not 1 <= max_entries <= 1000:
+                raise MCPToolError("max_entries must be 1..1000")
+            args.update(
+                {
+                    "pattern": pattern,
+                    "max_depth": max_depth,
+                    "max_entries": max_entries,
+                }
+            )
         return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds)
 
     async def host_edit(
+
         self,
         host_id: str,
         path: str,

@@ -121,7 +121,15 @@ async def test_submit_tools_map_to_job_broker_without_shell_strings() -> None:
 
     result = await service.host_exec("host-1", ["echo", "ok"], timeout_seconds=12)
     await service.host_script_run("host-1", "python3", "print('x')", timeout_seconds=13)
-    await service.host_read("host-1", "/tmp/a", max_bytes=123, timeout_seconds=14)
+    await service.host_read(
+        "host-1",
+        "/tmp/a",
+        operation="search",
+        pattern="*.log",
+        max_depth=3,
+        max_entries=7,
+        timeout_seconds=14,
+    )
     await service.host_edit("host-1", "/tmp/a", "replace", "new", old="old", timeout_seconds=15)
     await service.host_service("host-1", "app", "restart", timeout_seconds=16)
     await service.host_git(
@@ -141,7 +149,13 @@ async def test_submit_tools_map_to_job_broker_without_shell_strings() -> None:
     assert jobs.calls[0][3] == "mcp:internal"
     assert jobs.calls[0][4] == 12
     assert jobs.calls[1][2] == {"interpreter": "python3", "content": "print('x')"}
-    assert jobs.calls[2][2] == {"path": "/tmp/a", "max_bytes": 123}
+    assert jobs.calls[2][2] == {
+        "path": "/tmp/a",
+        "mode": "search",
+        "pattern": "*.log",
+        "max_depth": 3,
+        "max_entries": 7,
+    }
     assert jobs.calls[3][2] == {"path": "/tmp/a", "mode": "replace", "content": "new", "old": "old"}
     assert jobs.calls[4][2] == {"service": "app", "action": "restart"}
     assert jobs.calls[5][2]["repo_path"] == "/opt/repo"

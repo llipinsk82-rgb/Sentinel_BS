@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from fnmatch import fnmatchcase
+import json
 import os
 import signal
 import stat
@@ -12,6 +14,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .policy import LocalPolicy, PolicyDenied
+
+
+_MAX_DISCOVERY_SCAN_ENTRIES = 5000
 
 
 class ExecutionStatus(StrEnum):
@@ -168,25 +173,197 @@ class OperationExecutor:
         path = request.args.get("path")
         if not isinstance(path, str):
             raise ValueError("read.path is required")
+        mode = request.args.get("mode", "read")
+        if mode not in {"read", "stat", "list", "search"}:
+            raise ValueError("read.mode must be read, stat, list, or search")
         target = self.policy.authorize_read(path)
-        requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
-        if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
-            raise ValueError("max_bytes must be positive integer")
-        limit = min(requested, self.policy.limits.max_read_bytes)
-        with target.open("rb") as handle:
-            data = handle.read(limit + 1)
-        truncated = len(data) > limit
-        data = data[:limit]
+
+        if mode == "read":
+            requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
+            if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
+                raise ValueError("max_bytes must be positive integer")
+            limit = min(requested, self.policy.limits.max_read_bytes)
+            with target.open("rb") as handle:
+                data = handle.read(limit + 1)
+            truncated = len(data) > limit
+            data = data[:limit]
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout=data.decode("utf-8", errors="replace"),
+                stderr="",
+                truncated=truncated,
+                duration_ms=self._duration_ms(started),
+            )
+
+        if mode == "stat":
+            metadata = self._path_metadata(target, str(target))
+            return self._structured_read_result(
+                {"operation": "stat", **metadata},
+                started,
+            )
+
+        if not target.is_dir():
+            return self._failure_result("not_directory", started)
+        max_entries = request.args.get("max_entries", 200)
+        if (
+            isinstance(max_entries, bool)
+            or not isinstance(max_entries, int)
+            or not 1 <= max_entries <= 1000
+        ):
+            raise ValueError("max_entries must be 1..1000")
+
+        if mode == "list":
+            entries: list[dict[str, object]] = []
+            truncated = False
+            with os.scandir(target) as iterator:
+                for entry in iterator:
+                    entries.append(self._direntry_metadata(entry, entry.name))
+                    if len(entries) > max_entries:
+                        truncated = True
+                        entries = entries[:max_entries]
+                        break
+            entries.sort(key=lambda item: str(item["path"]))
+            return self._structured_read_result(
+                {
+                    "operation": "list",
+                    "path": str(target),
+                    "entries": entries,
+                    "truncated": truncated,
+                },
+                started,
+                collection_key="entries",
+            )
+
+        pattern = request.args.get("pattern")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 256:
+            raise ValueError("search.pattern must be 1..256 characters")
+        max_depth = request.args.get("max_depth", 3)
+        if (
+            isinstance(max_depth, bool)
+            or not isinstance(max_depth, int)
+            or not 1 <= max_depth <= 8
+        ):
+            raise ValueError("max_depth must be 1..8")
+        matches: list[dict[str, object]] = []
+        queue: list[tuple[Path, int]] = [(target, 1)]
+        scanned = 0
+        truncated = False
+        while queue:
+            directory, depth = queue.pop(0)
+            remaining_scan = _MAX_DISCOVERY_SCAN_ENTRIES - scanned
+            if remaining_scan <= 0:
+                truncated = True
+                break
+            children: list[os.DirEntry[str]] = []
+            scan_budget_exhausted = False
+            with os.scandir(directory) as iterator:
+                for entry in iterator:
+                    if len(children) >= remaining_scan:
+                        scan_budget_exhausted = True
+                        truncated = True
+                        break
+                    children.append(entry)
+            children.sort(key=lambda item: item.name)
+            for entry in children:
+                scanned += 1
+                relative = str(Path(entry.path).relative_to(target))
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if fnmatchcase(entry.name, pattern) or fnmatchcase(relative, pattern):
+                    matches.append(self._direntry_metadata(entry, relative))
+                    if len(matches) > max_entries:
+                        matches = matches[:max_entries]
+                        truncated = True
+                        queue.clear()
+                        break
+                if is_dir and depth < max_depth and not scan_budget_exhausted:
+                    queue.append((Path(entry.path), depth + 1))
+            if scan_budget_exhausted:
+                queue.clear()
+        return self._structured_read_result(
+            {
+                "operation": "search",
+                "path": str(target),
+                "pattern": pattern,
+                "max_depth": max_depth,
+                "matches": matches,
+                "truncated": truncated,
+            },
+            started,
+            collection_key="matches",
+        )
+
+    @staticmethod
+    def _path_kind(mode: int) -> str:
+        if stat.S_ISREG(mode):
+            return "file"
+        if stat.S_ISDIR(mode):
+            return "directory"
+        if stat.S_ISLNK(mode):
+            return "symlink"
+        return "other"
+
+    @classmethod
+    def _path_metadata(cls, target: Path, display_path: str) -> dict[str, object]:
+        info = target.lstat()
+        return {
+            "path": display_path,
+            "kind": cls._path_kind(info.st_mode),
+            "size": info.st_size,
+            "mode": f"{stat.S_IMODE(info.st_mode):04o}",
+            "mtime_ns": info.st_mtime_ns,
+        }
+
+    @classmethod
+    def _direntry_metadata(cls, entry: os.DirEntry[str], display_path: str) -> dict[str, object]:
+        info = entry.stat(follow_symlinks=False)
+        return {
+            "path": display_path,
+            "kind": cls._path_kind(info.st_mode),
+            "size": info.st_size,
+            "mode": f"{stat.S_IMODE(info.st_mode):04o}",
+            "mtime_ns": info.st_mtime_ns,
+        }
+
+    def _structured_read_result(
+        self,
+        payload: dict[str, object],
+        started: float,
+        *,
+        collection_key: str | None = None,
+    ) -> ExecutionResult:
+        limit = self.policy.limits.max_output_bytes
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        while len(encoded) > limit and collection_key is not None:
+            collection = payload.get(collection_key)
+            if not isinstance(collection, list) or not collection:
+                break
+            collection.pop()
+            payload["truncated"] = True
+            encoded = json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        if len(encoded) > limit:
+            return self._failure_result("output_too_large", started)
         return ExecutionResult(
             status=ExecutionStatus.SUCCESS,
             exit_code=0,
-            stdout=data.decode("utf-8", errors="replace"),
+            stdout=encoded.decode("utf-8"),
             stderr="",
-            truncated=truncated,
+            truncated=bool(payload.get("truncated", False)),
             duration_ms=self._duration_ms(started),
         )
 
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
+
         path = request.args.get("path")
         mode = request.args.get("mode")
         content = request.args.get("content")
