@@ -811,7 +811,7 @@ def test_live_hub_policy_manager_security_files_are_owned_by_hub_group(tmp_path,
         lambda path, user, group: chowns.append((Path(path), user, group)),
     )
     monkeypatch.setattr(install_module.pwd, "getpwnam", lambda _name: types.SimpleNamespace(pw_uid=0))
-    monkeypatch.setattr(install_module.grp, "getgrnam", lambda _name: types.SimpleNamespace(gr_gid=777))
+    monkeypatch.setattr(install_module.grp, "getgrnam", lambda _name: types.SimpleNamespace(gr_gid=os.getgid()))
     monkeypatch.setattr(install_module.os, "chown", lambda *_args, **_kwargs: None)
 
     install_release(
@@ -1542,3 +1542,109 @@ def test_configure_hub_preserves_custom_policy_security_paths(tmp_path) -> None:
     assert not (etc / "panel-owner-subjects.json").exists()
     assert not (etc / "panel-csrf.secret").exists()
     assert not (etc / "policy-signing.seed").exists()
+
+
+def test_configure_hub_rejects_colliding_policy_security_paths_before_bootstrap(tmp_path) -> None:
+    source = _release(tmp_path, "f6" * 20)
+    root = tmp_path / "root-configure-hub-colliding-security-paths"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    hub_env = etc / "hub.env"
+    shared_path = "/etc/sentinel-bs/custom-policy-security/shared.key"
+    custom = etc / "custom-policy-security"
+    custom.mkdir(mode=0o750)
+    env = hub_env.read_text(encoding="utf-8")
+    env = env.replace(
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n",
+        f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE={shared_path}\n",
+    ).replace(
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n",
+        f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE={shared_path}\n",
+    ).replace(
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n",
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/custom-policy-security/signing.seed\n",
+    )
+    hub_env.write_text(env, encoding="utf-8")
+
+    with pytest.raises(InstallError, match="policy security paths must be distinct"):
+        configure_hub(
+            target_root=root,
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+    assert not (root / shared_path.lstrip("/")).exists()
+    assert not (custom / "signing.seed").exists()
+
+
+def test_configure_hub_rejects_custom_security_parent_not_traversable_by_hub(tmp_path, monkeypatch) -> None:
+    import types
+    import tools.install as install_module
+
+    source = _release(tmp_path, "f7" * 20)
+    root = tmp_path / "root-configure-hub-untraversable-security-parent"
+    install_release(
+        source,
+        target_root=root,
+        role="hub",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="off",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    custom = etc / "custom-policy-security"
+    custom.mkdir(mode=0o700)
+    owner_path = "/etc/sentinel-bs/custom-policy-security/owners.json"
+    csrf_path = "/etc/sentinel-bs/custom-policy-security/csrf.key"
+    signing_path = "/etc/sentinel-bs/custom-policy-security/signing.seed"
+    signing = root / signing_path.lstrip("/")
+    signing.write_bytes(b"z" * 32)
+    signing.chmod(0o640)
+
+    hub_env = etc / "hub.env"
+    env = hub_env.read_text(encoding="utf-8")
+    env = env.replace(
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json\n",
+        f"SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE={owner_path}\n",
+    ).replace(
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret\n",
+        f"SENTINEL_BS_PANEL_CSRF_SECRET_FILE={csrf_path}\n",
+    ).replace(
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE=/etc/sentinel-bs/policy-signing.seed\n",
+        f"SENTINEL_BS_POLICY_SIGNING_KEY_FILE={signing_path}\n",
+    )
+    hub_env.write_text(env, encoding="utf-8")
+
+    monkeypatch.setattr(install_module, "_live_root", lambda _root: True)
+    monkeypatch.setattr(install_module.pwd, "getpwnam", lambda _name: types.SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(install_module.grp, "getgrnam", lambda _name: types.SimpleNamespace(gr_gid=os.getgid()))
+
+    with pytest.raises(InstallError, match="policy security parent not accessible to hub"):
+        configure_hub(
+            target_root=root,
+            policy_manager_mode="enabled",
+            panel_public_origin="https://hub.blackserv.eu",
+            panel_owner_subjects=["owner-sub"],
+            no_systemctl=True,
+        )
+
+    assert not (root / owner_path.lstrip("/")).exists()
+    assert not (root / csrf_path.lstrip("/")).exists()
+    assert signing.read_bytes() == b"z" * 32

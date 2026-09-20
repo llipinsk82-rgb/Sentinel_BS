@@ -171,6 +171,8 @@ def _validate_existing_policy_security(
         (_policy_security_path(root, csrf_secret_file), 32, False),
         (_policy_security_path(root, signing_key_file), 32, False),
     )
+    if len({path for path, _expected_size, _is_owner_file in paths}) != len(paths):
+        raise InstallError("policy security paths must be distinct")
     enforce_live_ownership = _live_root(root)
     expected_uid: int | None = None
     expected_gid: int | None = None
@@ -182,26 +184,49 @@ def _validate_existing_policy_security(
             raise InstallError("policy security ownership unavailable") from exc
 
     checked_parents: set[Path] = set()
+
+    def validate_parent(parent: Path) -> None:
+        if parent in checked_parents:
+            return
+        try:
+            parent_stat = parent.lstat()
+        except OSError as exc:
+            raise InstallError("invalid policy security parent") from exc
+        parent_mode = stat.S_IMODE(parent_stat.st_mode)
+        if (
+            stat.S_ISLNK(parent_stat.st_mode)
+            or not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise InstallError("invalid policy security parent")
+        if enforce_live_ownership:
+            if parent_stat.st_uid != expected_uid:
+                raise InstallError("invalid policy security parent owner")
+            hub_can_traverse = bool(
+                (parent_stat.st_gid == expected_gid and parent_mode & stat.S_IXGRP)
+                or parent_mode & stat.S_IXOTH
+            )
+            if not hub_can_traverse:
+                raise InstallError("policy security parent not accessible to hub")
+        checked_parents.add(parent)
+
     for path, expected_size, is_owner_file in paths:
         parent = path.parent
-        if parent not in checked_parents:
-            try:
-                parent_stat = parent.lstat()
-            except FileNotFoundError:
-                if allow_missing_parent and not path.exists() and not path.is_symlink():
-                    continue
-                raise InstallError("invalid policy security parent")
-            except OSError as exc:
-                raise InstallError("invalid policy security parent") from exc
-            if (
-                stat.S_ISLNK(parent_stat.st_mode)
-                or not stat.S_ISDIR(parent_stat.st_mode)
-                or stat.S_IMODE(parent_stat.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
-            ):
-                raise InstallError("invalid policy security parent")
-            if enforce_live_ownership and parent_stat.st_uid != expected_uid:
-                raise InstallError("invalid policy security parent owner")
-            checked_parents.add(parent)
+        if not parent.exists() and not parent.is_symlink():
+            if allow_missing_parent and not path.exists() and not path.is_symlink():
+                continue
+            raise InstallError("invalid policy security parent")
+        if enforce_live_ownership:
+            current = parent
+            while True:
+                validate_parent(current)
+                if current == root:
+                    break
+                if root not in current.parents:
+                    raise InstallError("invalid policy security parent")
+                current = current.parent
+        else:
+            validate_parent(parent)
 
         if not path.exists() and not path.is_symlink():
             continue
@@ -626,6 +651,10 @@ def _prepare_persistent_layout(
         user = "sentinel-bs-hub" if role == "hub" else "sentinel-bs-agent"
         _ensure_system_user(user)
         _chown(state_dir, user, user)
+        if role == "hub":
+            uid_root = pwd.getpwnam("root").pw_uid
+            gid_hub = grp.getgrnam("sentinel-bs-hub").gr_gid
+            os.chown(etc_dir, uid_root, gid_hub)
 
     if role == "hub":
         if not hub_bind_host.strip():
@@ -712,9 +741,6 @@ def _prepare_persistent_layout(
             0o640,
         )
         if live:
-            uid_root = pwd.getpwnam("root").pw_uid
-            gid_hub = grp.getgrnam("sentinel-bs-hub").gr_gid
-            os.chown(etc_dir, uid_root, gid_hub)
             _chown(etc_dir / "hub.env", "root", "sentinel-bs-hub")
             if policy_manager_mode == "enabled":
                 for security_path in (owner_path, csrf_path, signing_path):
