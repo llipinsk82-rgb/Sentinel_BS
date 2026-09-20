@@ -1,5 +1,19 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-20 CTO continuation — service read-check parity slice
+
+- Exact pushed source HEAD: `fd708c568ebbb1d5a3ec7980aaa7c8838056bf80` (`feat(admin): add service read checks`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
+- Existing public `host_service` remains within the exact 10-tool MCP surface. Typed actions are now restricted at FastMCP/service boundary to `status`, `is-active`, `is-enabled`, `start`, `stop`, `restart`, `reload`. `status`/`is-active`/`is-enabled` require OAuth `sentinel:read`; mutations retain `sentinel:write`. Canonical Agent service policy still independently authorizes the specific logical service/action and controls privileged-helper delegation.
+- Operations panel authorization is action-aware: authenticated readers may run the three read checks; mutating service actions still require owner allowlist authorization, Operations CSRF and literal `CONFIRM`. UI contract now marks `host_service` conditional instead of falsely labeling all service actions as mutations.
+- Production profile source for `os1`, `os2`, `franek`, and `proxmox` now includes `is-enabled` for the existing privileged `sentinel-agent` logical service. No runtime/production config was changed or deployed.
+- Backward compatibility closure: full M6 acceptance caught an attempted rejection of `operation_key` on read-only service actions. Final behavior preserves the established public contract: a valid caller-supplied `operation_key` is accepted/forwarded for service read checks; invalid keys remain rejected by the existing validator.
+- Verification: focused service/MCP/panel/profile/M6 acceptance gate `92/92 PASS` on Python 3.12 and `92/92 PASS` on Python 3.13. Fresh full source gate `714/714 PASS` on Python 3.12 and `714/714 PASS` on Python 3.13. `pip check` x2, forced root-context compileall x2 with bytecode outside worktree, `systemd-analyze verify`, staged/current `git diff --check` PASS. Known Starlette/httpx deprecation warnings only.
+- Git integrity note: default Git status in this root-owned worktree failed to surface several fresh edits until checks were rerun with `-c core.fsmonitor=false`. All final status/diff/stage/commit verification for this slice explicitly disabled fsmonitor; the four production profiles and their regression test were included in the commit. Do not trust a default clean/status result here without `core.fsmonitor=false`.
+- Production mutation: NONE. Policy Manager remains OFF; no finish-line release/deploy performed. Independent exact-head Codex review remains unavailable while review quota is exhausted, therefore `RELEASE_READY` remains NOT_VERIFIED.
+- Host-to-host/media remains intentionally omitted for now: bounded download -> upload composes secure small transfers and a dedicated coordinator would add state/retry surface without a demonstrated requirement. NEXT: continue Task 3 with Git diff/apply-patch/project parity, preserving the 10-tool surface, policy boundaries, no-shell design and bounded output/mutation semantics.
+
+# M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
+
 ## 2026-09-20 CTO continuation — bounded inline upload/download slice
 
 - Exact pushed source HEAD: `58317d7f7cd65430be7312938be98ff9530fb5a4` (`feat(admin): add bounded inline file transfer`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
