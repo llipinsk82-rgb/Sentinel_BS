@@ -76,6 +76,7 @@ async def test_helper_success_with_base_digest_is_unknown_and_retried_live():
 
     assert out.status == 'unknown'
     assert out.observed_config_digest == signed.expected_config_digest
+    assert out.uncertainty_reason == 'policy_apply_authorization_quarantine'
     assert out.retry_reconciliation is False
     assert out.defer_reconciliation is True
 

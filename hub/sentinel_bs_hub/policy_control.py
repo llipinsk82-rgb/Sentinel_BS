@@ -37,7 +37,13 @@ from sentinel_bs_shared.policy_control import (
 )
 from .audit import AuditEvent, AuditLog
 from .sessions import AgentSessionRegistry, SessionUnavailable
-from .storage import ActivePolicyApplyConflict, SQLiteStorage
+from .storage import (
+    ActivePolicyApplyConflict,
+    POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,
+    POLICY_APPLY_QUARANTINE_REASONS,
+    POLICY_APPLY_STATE_UNKNOWN_REASON,
+    SQLiteStorage,
+)
 
 
 
@@ -130,7 +136,7 @@ class PolicyApplyCoordinator:
             return PolicyApplyOutcome(
                 "unknown",
                 result.observed_config_digest,
-                "policy_apply_state_unknown",
+                POLICY_APPLY_STATE_UNKNOWN_REASON,
             )
         generic_unknown = result.status == "unknown"
 
@@ -176,7 +182,10 @@ class PolicyApplyCoordinator:
             # auto-resolve. Preserve the security hold, but reconcile it on the
             # retained live session so the host cannot remain locked until reconnect.
             return PolicyApplyOutcome(
-                "unknown", attested.config_digest, defer_reconciliation=True
+                "unknown",
+                attested.config_digest,
+                POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON,
+                defer_reconciliation=True,
             )
         # A third, authoritative root digest is a genuine divergent state. Persist
         # unknown first, then reconcile it live into the owner-resolution conflict.
@@ -601,7 +610,7 @@ class PolicyControlService:
                 )
                 if (
                     not transitioned
-                    and record.uncertainty_reason == "policy_apply_state_unknown"
+                    and record.uncertainty_reason in POLICY_APPLY_QUARANTINE_REASONS
                     and record.authorization_expires_at is not None
                 ):
                     self._schedule_quarantined_unknown_reconciliation(
@@ -935,7 +944,7 @@ class PolicyControlService:
             )
             if not recovered:
                 return
-            if uncertainty_reason == "policy_apply_state_unknown":
+            if uncertainty_reason in POLICY_APPLY_QUARANTINE_REASONS:
                 recovered_record = self.storage.get_policy_apply(request_id)
                 if (
                     recovered_record is not None
@@ -1088,7 +1097,7 @@ class PolicyControlService:
                 )
                 raise
             if final_status == "unknown":
-                if outcome.uncertainty_reason == "policy_apply_state_unknown":
+                if outcome.uncertainty_reason in POLICY_APPLY_QUARANTINE_REASONS:
                     self._schedule_quarantined_unknown_reconciliation(
                         host_id,
                         datetime.fromtimestamp(signed.expires_at, tz=UTC),

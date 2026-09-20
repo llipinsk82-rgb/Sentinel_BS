@@ -1739,6 +1739,7 @@ async def test_helper_success_base_digest_quarantines_until_authorization_expiry
         return PolicyApplyOutcome(
             "unknown",
             state.config_digest,
+            uncertainty_reason="policy_apply_authorization_quarantine",
             defer_reconciliation=True,
         )
 
@@ -1768,3 +1769,109 @@ async def test_helper_success_base_digest_quarantines_until_authorization_expiry
     active = storage.get_active_policy_apply_for_host(host_id)
     assert active is not None
     assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_authorization_quarantine"
+
+    # A reconnect before the signed authorization can no longer be replayed must
+    # preserve the quarantine and the active mutation lock.
+    reconciled = await service.reconcile_unknown_for_host(host_id, now=now + 10)
+    assert reconciled == [(active.apply_id, "unknown")]
+    still_active = storage.get_active_policy_apply_for_host(host_id)
+    assert still_active is not None
+    assert still_active.status == "unknown"
+    assert still_active.uncertainty_reason == "policy_apply_authorization_quarantine"
+
+    reconciled = await service.reconcile_unknown_for_host(host_id, now=now + 100)
+    assert reconciled == [(active.apply_id, "not_applied")]
+    assert storage.get_active_policy_apply_for_host(host_id) is None
+
+
+@pytest.mark.asyncio
+async def test_base_digest_quarantine_survives_terminal_audit_recovery(monkeypatch, tmp_path) -> None:
+    import sqlite3
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000008d0"
+    actor = "cf-access:owner-review8"
+    storage = SQLiteStorage(tmp_path / "base-digest-audit-recovery.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    desired = AgentConfigV1.model_validate(
+        {"agent": {"label": "pilot"}, "limits": {"max_timeout_seconds": 119}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="c" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=now)
+
+    async def fake_apply(*args, **kwargs):
+        return PolicyApplyOutcome(
+            "unknown",
+            state.config_digest,
+            uncertainty_reason="policy_apply_authorization_quarantine",
+            defer_reconciliation=True,
+        )
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    original_append = audit.append_in_transaction
+    failures = {"remaining": 1}
+
+    def fail_once(connection, event):
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise sqlite3.OperationalError("transient audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_once)
+    scheduled = []
+    retry_calls = []
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, expires_at, **kwargs: scheduled.append(
+            (candidate_host_id, expires_at, kwargs.get("now"))
+        ),
+    )
+
+    async def fake_retry(candidate_host_id: str):
+        retry_calls.append(candidate_host_id)
+        return []
+
+    monkeypatch.setattr(service, "_retry_generic_unknown_reconciliation", fake_retry)
+
+    with pytest.raises(sqlite3.OperationalError):
+        await service.apply(
+            host_id,
+            review.review_id,
+            actor,
+            confirmation_token=review.confirmation_token,
+            now=now,
+        )
+
+    assert retry_calls == []
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == host_id
+    assert int(scheduled[0][1].timestamp()) == now + 60
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_authorization_quarantine"

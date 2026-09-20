@@ -10,6 +10,11 @@ from .models import HostRecord, HostStatus
 
 
 _POLICY_APPLY_CLOCK_SKEW_SECONDS = 30
+POLICY_APPLY_STATE_UNKNOWN_REASON = "policy_apply_state_unknown"
+POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON = "policy_apply_authorization_quarantine"
+POLICY_APPLY_QUARANTINE_REASONS = frozenset(
+    {POLICY_APPLY_STATE_UNKNOWN_REASON, POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +511,7 @@ class SQLiteStorage:
         }
         if status not in allowed:
             raise ValueError("invalid policy apply status")
-        if uncertainty_reason not in {None, "policy_apply_state_unknown"}:
+        if uncertainty_reason is not None and uncertainty_reason not in POLICY_APPLY_QUARANTINE_REASONS:
             raise ValueError("invalid policy apply uncertainty reason")
         if uncertainty_reason is not None and status != "unknown":
             raise ValueError("uncertainty reason requires unknown status")
@@ -613,7 +618,7 @@ class SQLiteStorage:
         terminal_error: str = "audit_persistence_failure",
         recovered_at: datetime | None = None,
     ) -> bool:
-        if uncertainty_reason not in {None, "policy_apply_state_unknown"}:
+        if uncertainty_reason is not None and uncertainty_reason not in POLICY_APPLY_QUARANTINE_REASONS:
             raise ValueError("invalid policy apply uncertainty reason")
         transitioned_at = recovered_at or datetime.now(UTC)
         connection = self._connect()
@@ -779,7 +784,7 @@ class SQLiteStorage:
         ).fetchone()
         if row is None or row["status"] != "unknown":
             raise ValueError("policy apply is not unknown")
-        if row["uncertainty_reason"] == "policy_apply_state_unknown":
+        if row["uncertainty_reason"] in POLICY_APPLY_QUARANTINE_REASONS:
             raw_expires_at = row["authorization_expires_at"]
             if raw_expires_at is None:
                 return "unknown", False
