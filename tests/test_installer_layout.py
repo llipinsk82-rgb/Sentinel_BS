@@ -1284,6 +1284,24 @@ def test_hub_oauth_public_auth_rejects_incomplete_configuration(tmp_path) -> Non
         )
 
 
+@pytest.mark.parametrize("oauth_scopes", ["", "sentinel:read", "sentinel:write", "sentinel:reed,sentinel:write"])
+def test_hub_oauth_public_auth_requires_read_and_write_scopes(tmp_path, oauth_scopes: str) -> None:
+    source = _release(tmp_path, "35" * 20)
+    with pytest.raises(InstallError, match="OAuth scopes must include sentinel:read and sentinel:write"):
+        install_release(
+            source,
+            target_root=tmp_path / ("root-oauth-scopes-" + (oauth_scopes or "empty").replace(":", "-").replace(",", "-")),
+            role="hub",
+            mcp_public_auth="oauth",
+            oauth_issuer_url="https://auth.example.test/",
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes=oauth_scopes,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+
 def test_hub_oauth_public_auth_rejects_non_https_urls(tmp_path) -> None:
     source = _release(tmp_path, "2" * 40)
     with pytest.raises(InstallError, match="OAuth issuer must be a valid HTTPS URL"):

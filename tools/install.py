@@ -671,6 +671,9 @@ def _prepare_persistent_layout(
             _validate_mcp_oauth_url(oauth_issuer_url, "MCP OAuth issuer")
             _validate_mcp_oauth_url(oauth_resource_url, "MCP OAuth resource URL")
             _validate_mcp_oauth_url(oauth_jwks_uri, "MCP OAuth JWKS URI")
+            configured_scopes = {item.strip() for item in oauth_scopes.split(",") if item.strip()}
+            if not {"sentinel:read", "sentinel:write"}.issubset(configured_scopes):
+                raise InstallError("OAuth scopes must include sentinel:read and sentinel:write")
         if policy_manager_mode not in {"off", "enabled"}:
             raise InstallError("policy manager mode must be off or enabled")
         if panel_auth_mode not in {"off", "cloudflare-access"}:

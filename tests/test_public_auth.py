@@ -73,3 +73,15 @@ def test_cloudflare_mode_requires_team_domain_and_audience(
 def test_malformed_peer_ip_is_untrusted() -> None:
     settings = PublicAuthSettings.from_values(mode="off")
     assert classify_peer("not-an-ip", settings) is PeerKind.UNTRUSTED
+
+
+@pytest.mark.parametrize("oauth_scopes", ["", "sentinel:read", "sentinel:write", "sentinel:reed,sentinel:write"])
+def test_oauth_mode_requires_read_and_write_scopes(oauth_scopes: str) -> None:
+    with pytest.raises(ValueError, match="OAuth scopes must include sentinel:read and sentinel:write"):
+        PublicAuthSettings.from_values(
+            mode="oauth",
+            oauth_issuer_url="https://auth.example.test/",
+            oauth_resource_url="https://mcp.blackserv.eu/mcp",
+            oauth_jwks_uri="https://auth.example.test/.well-known/jwks.json",
+            oauth_scopes=oauth_scopes,
+        )

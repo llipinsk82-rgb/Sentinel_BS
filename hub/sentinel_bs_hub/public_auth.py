@@ -82,6 +82,10 @@ class PublicAuthSettings:
             or not normalized_oauth_jwks
         ):
             raise ValueError("OAuth mode requires issuer, resource URL and JWKS URI")
+        if mode == "oauth" and not {"sentinel:read", "sentinel:write"}.issubset(
+            set(normalized_oauth_scopes)
+        ):
+            raise ValueError("OAuth scopes must include sentinel:read and sentinel:write")
 
         return cls(
             mode=mode,
