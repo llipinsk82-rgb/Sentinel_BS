@@ -50,6 +50,37 @@ def test_safe_args_summary_never_contains_script_or_edit_content() -> None:
     assert "sha256" in script and "sha256" in edit
 
 
+def test_file_transfer_summary_records_paths_and_mode_without_invalid_marker() -> None:
+    copy_summary = safe_args_summary(
+        "edit",
+        {
+            "path": "/safe/source.bin",
+            "mode": "copy",
+            "destination": "/safe/copied.bin",
+            "overwrite": False,
+        },
+    )
+    move_summary = safe_args_summary(
+        "edit",
+        {
+            "path": "/safe/copied.bin",
+            "mode": "move",
+            "destination": "/safe/moved.bin",
+            "overwrite": False,
+        },
+    )
+
+    assert copy_summary == {
+        "path": "/safe/source.bin",
+        "mode": "copy",
+        "destination": "/safe/copied.bin",
+        "overwrite": False,
+    }
+    assert move_summary["mode"] == "move"
+    assert move_summary["destination"] == "/safe/moved.bin"
+    assert "invalid" not in str(copy_summary)
+
+
 def test_exec_summary_hashes_full_argv_but_does_not_store_arguments() -> None:
     summary = safe_args_summary("exec", {"argv": ["curl", "-H", "Authorization: Bearer secret"]})
     assert summary["command"] == "curl"

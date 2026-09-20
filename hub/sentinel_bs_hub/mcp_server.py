@@ -98,22 +98,25 @@ def build_mcp_server(
 
     @mcp.tool()
     async def host_edit(
-
         host_id: str,
         path: str,
-        operation: Literal["write", "append", "replace"],
-        content: str,
+        operation: Literal["write", "append", "replace", "copy", "move"],
+        content: str | None = None,
         old: str | None = None,
+        destination: str | None = None,
+        overwrite: bool = False,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
-        """Requires sentinel:write. Submit a policy-scoped atomic file edit job to a host."""
+        """Requires sentinel:write. Policy-scoped text edit or typed regular-file copy/move."""
         return await service.host_edit(
             host_id,
             path,
             operation,
             content,
             old=old,
+            destination=destination,
+            overwrite=overwrite,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
         )

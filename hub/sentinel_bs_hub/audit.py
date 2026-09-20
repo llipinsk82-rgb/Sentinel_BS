@@ -46,8 +46,21 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
     if operation == "edit":
         path = args.get("path")
         mode = args.get("mode")
+        if not isinstance(path, str) or not isinstance(mode, str):
+            return {"kind": "invalid_edit_args"}
+        if mode in {"copy", "move"}:
+            destination = args.get("destination")
+            overwrite = args.get("overwrite", False)
+            if not isinstance(destination, str) or type(overwrite) is not bool:
+                return {"kind": "invalid_edit_args"}
+            return {
+                "path": path,
+                "mode": mode,
+                "destination": destination,
+                "overwrite": overwrite,
+            }
         content = args.get("content")
-        if not isinstance(path, str) or not isinstance(mode, str) or not isinstance(content, str):
+        if not isinstance(content, str):
             return {"kind": "invalid_edit_args"}
         return {
             "path": path,

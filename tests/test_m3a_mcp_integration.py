@@ -10,6 +10,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from sentinel_bs_agent.config import ConfigManager
+from sentinel_bs_agent.privileged import UnixPrivilegedClient, serve_privileged_socket
 from sentinel_bs_agent.runtime import AgentRuntime, enroll_once
 from sentinel_bs_hub.app import create_app
 from sentinel_bs_hub.storage import SQLiteStorage
@@ -101,6 +102,10 @@ limits:
         uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     )
     server_task = asyncio.create_task(server.serve())
+    helper_socket = tmp_path / "privileged.sock"
+    helper_server = await serve_privileged_socket(
+        socket_path=helper_socket, config_path=config_path
+    )
     stop1 = asyncio.Event()
     stop2 = asyncio.Event()
     agent1 = agent2 = None
@@ -127,6 +132,7 @@ limits:
             heartbeat_interval=0.03,
             config_poll_interval=0.01,
             jitter_fn=lambda: 0.0,
+            privileged_client=UnixPrivilegedClient(helper_socket),
         )
         agent1 = asyncio.create_task(runtime1.run(stop1))
 
@@ -244,6 +250,63 @@ limits:
                 assert [row["path"] for row in discovery_payload["matches"]] == ["logs/alpha.log"]
                 assert discovery_payload["truncated"] is False
 
+                copied_path = managed / "logs" / "alpha.copy"
+                moved_path = managed / "logs" / "alpha.moved"
+                copy_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(managed / "logs" / "alpha.log"),
+                        "operation": "copy",
+                        "destination": str(copied_path),
+                        "overwrite": False,
+                        "operation_key": "integration-copy-1",
+                    },
+                )
+                assert not copy_submit.isError
+                copy_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": copy_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert copy_job["host_id"] == identity.host_id
+                assert copy_job["args_summary"] == {
+                    "path": str(managed / "logs" / "alpha.log"),
+                    "mode": "copy",
+                    "destination": str(copied_path),
+                    "overwrite": False,
+                }
+                assert copied_path.read_text(encoding="utf-8") == "alpha"
+
+                move_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(copied_path),
+                        "operation": "move",
+                        "destination": str(moved_path),
+                        "overwrite": False,
+                        "operation_key": "integration-move-1",
+                    },
+                )
+                assert not move_submit.isError
+                move_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": move_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert move_job["host_id"] == identity.host_id
+                assert move_job["args_summary"] == {
+                    "path": str(copied_path),
+                    "mode": "move",
+                    "destination": str(moved_path),
+                    "overwrite": False,
+                }
+                assert not copied_path.exists()
+                assert moved_path.read_text(encoding="utf-8") == "alpha"
+
                 await _stop_agent(stop1, agent1)
                 agent1 = None
 
@@ -255,6 +318,7 @@ limits:
                     heartbeat_interval=0.03,
                     config_poll_interval=0.01,
                     jitter_fn=lambda: 0.0,
+                    privileged_client=UnixPrivilegedClient(helper_socket),
                 )
                 agent2 = asyncio.create_task(runtime2.run(stop2))
 
@@ -291,5 +355,7 @@ limits:
     finally:
         await _stop_agent(stop1, agent1)
         await _stop_agent(stop2, agent2)
+        helper_server.close()
+        await helper_server.wait_closed()
         server.should_exit = True
         await server_task

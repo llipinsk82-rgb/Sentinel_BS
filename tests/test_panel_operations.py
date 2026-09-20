@@ -58,8 +58,11 @@ class RecordingOperations:
         self.calls.append((self.actor, "host_read", {"host_id": host_id, "path": path, **kwargs}))
         return {"job_id": "job-read", "status": "succeeded", "stdout": "ok", "actor": self.actor}
 
-    async def host_edit(self, host_id, path, operation, content, **kwargs):
-        self.calls.append((self.actor, "host_edit", {"host_id": host_id, "path": path, "operation": operation, "content": content, **kwargs}))
+    async def host_edit(self, host_id, path, operation, content=None, **kwargs):
+        payload = {"host_id": host_id, "path": path, "operation": operation, **kwargs}
+        if content is not None:
+            payload["content"] = content
+        self.calls.append((self.actor, "host_edit", payload))
         return {"job_id": "job-edit", "status": "succeeded", "actor": self.actor}
 
     async def host_service(self, host_id, service, action, **kwargs):
@@ -216,6 +219,55 @@ def test_operations_rejects_unknown_operation_and_non_object_payload():
         },
     )
     assert bad_argv.status_code == 400
+    assert operations.calls == []
+
+
+def test_operations_dispatches_typed_copy_without_content_field():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_edit",
+            "payload_json": '{"path":"/tmp/source","operation":"copy","destination":"/tmp/copied","overwrite":false,"operation_key":"copy-1"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert operations.calls == [
+        (
+            "panel:owner-sub",
+            "host_edit",
+            {
+                "host_id": "host-alpha",
+                "path": "/tmp/source",
+                "operation": "copy",
+                "destination": "/tmp/copied",
+                "overwrite": False,
+                "operation_key": "copy-1",
+            },
+        )
+    ]
+
+
+def test_operations_rejects_move_overwrite_without_recovery_backup():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_edit",
+            "payload_json": '{"path":"/tmp/source","operation":"move","destination":"/tmp/existing","overwrite":true}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 400
     assert operations.calls == []
 
 

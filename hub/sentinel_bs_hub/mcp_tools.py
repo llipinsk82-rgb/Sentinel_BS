@@ -129,24 +129,38 @@ class MCPToolService:
         return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds)
 
     async def host_edit(
-
         self,
         host_id: str,
         path: str,
         operation: str,
-        content: str,
+        content: str | None = None,
         *,
         old: str | None = None,
+        destination: str | None = None,
+        overwrite: bool = False,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
-        if operation not in {"write", "append", "replace"}:
-            raise MCPToolError("edit operation must be write, append, or replace")
-        args: dict[str, Any] = {"path": path, "mode": operation, "content": content}
-        if old is not None:
-            args["old"] = old
+        if operation not in {"write", "append", "replace", "copy", "move"}:
+            raise MCPToolError("edit operation must be write, append, replace, copy, or move")
+        args: dict[str, Any] = {"path": path, "mode": operation}
+        if operation in {"copy", "move"}:
+            if not isinstance(destination, str) or not destination:
+                raise MCPToolError("destination is required for copy or move")
+            if type(overwrite) is not bool:
+                raise MCPToolError("overwrite must be boolean")
+            if operation == "move" and overwrite:
+                raise MCPToolError("move overwrite is not supported without recovery backup")
+            args["destination"] = destination
+            args["overwrite"] = overwrite
+        else:
+            if not isinstance(content, str):
+                raise MCPToolError("content is required for text edit")
+            args["content"] = content
+            if old is not None:
+                args["old"] = old
         return await self._submit(host_id, "edit", args, timeout_seconds=timeout_seconds, idempotency_key=operation_key)
 
     async def host_service(

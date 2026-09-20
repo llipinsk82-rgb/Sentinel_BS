@@ -48,8 +48,24 @@ class DummyService:
             "max_entries": max_entries,
         }
 
-    async def host_edit(self, host_id, path, operation, content, old=None, timeout_seconds=30, operation_key=None):
-        return {"job_id": "job-edit"}
+    async def host_edit(
+        self,
+        host_id,
+        path,
+        operation,
+        content=None,
+        old=None,
+        destination=None,
+        overwrite=False,
+        timeout_seconds=30,
+        operation_key=None,
+    ):
+        return {
+            "job_id": "job-edit",
+            "operation": operation,
+            "destination": destination,
+            "overwrite": overwrite,
+        }
 
     async def host_service(self, host_id, service, action, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-service"}
@@ -123,6 +139,32 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
         "pattern": "*.log",
         "max_depth": 2,
         "max_entries": 25,
+    }
+
+
+@pytest.mark.asyncio
+async def test_host_edit_exposes_copy_move_without_changing_tool_count() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    result = await server.call_tool(
+        "host_edit",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/source",
+            "operation": "copy",
+            "destination": "/tmp/copied",
+            "overwrite": False,
+            "operation_key": "copy-1",
+        },
+    )
+    _content, structured = result
+    assert structured == {
+        "job_id": "job-edit",
+        "operation": "copy",
+        "destination": "/tmp/copied",
+        "overwrite": False,
     }
 
 

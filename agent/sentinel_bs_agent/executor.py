@@ -363,12 +363,41 @@ class OperationExecutor:
         )
 
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
-
         path = request.args.get("path")
         mode = request.args.get("mode")
-        content = request.args.get("content")
-        if not isinstance(path, str) or mode not in {"write", "append", "replace"}:
+        if not isinstance(path, str) or mode not in {"write", "append", "replace", "copy", "move"}:
             raise ValueError("invalid edit path/mode")
+
+        if mode in {"copy", "move"}:
+            destination = request.args.get("destination")
+            overwrite = request.args.get("overwrite", False)
+            if not isinstance(destination, str) or not destination:
+                raise ValueError("edit.destination is required")
+            if type(overwrite) is not bool:
+                raise ValueError("edit.overwrite must be boolean")
+            source = (
+                self.policy.authorize_write(path)
+                if mode == "move"
+                else self.policy.authorize_read(path)
+            )
+            target = self.policy.authorize_write(destination)
+            if source == target:
+                raise ValueError("source and destination must differ")
+            if self.execution_context != "privileged" and self.privileged_client is not None:
+                routed = await self._route_privileged(
+                    request, privileged=True, started=started
+                )
+                if routed is not None:
+                    return routed
+            return self._file_transfer(
+                source,
+                target,
+                mode=mode,
+                overwrite=overwrite,
+                started=started,
+            )
+
+        content = request.args.get("content")
         if not isinstance(content, str):
             raise ValueError("edit.content must be text")
         if len(content.encode("utf-8")) > self.policy.limits.max_write_bytes:
@@ -405,6 +434,202 @@ class OperationExecutor:
             self._atomic_write(target, updated)
 
         return self._success_result(started_at=started)
+
+    def _file_transfer(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        mode: str,
+        overwrite: bool,
+        started: float,
+    ) -> ExecutionResult:
+        if mode == "move" and overwrite:
+            return self._failure_result("overwrite_not_supported", started)
+        source_parent_fd, source_name = self._open_parent_no_symlinks(source)
+        destination_parent_fd, destination_name = self._open_parent_no_symlinks(destination)
+        source_fd = -1
+        temp_name: str | None = None
+        try:
+            source_flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
+            try:
+                source_fd = os.open(source_name, source_flags, dir_fd=source_parent_fd)
+            except OSError as exc:
+                raise PolicyDenied("unsafe copy source") from exc
+            source_stat = os.fstat(source_fd)
+            if not stat.S_ISREG(source_stat.st_mode):
+                raise PolicyDenied("copy source must be a regular file")
+            transfer_limit = min(
+                self.policy.limits.max_read_bytes,
+                self.policy.limits.max_write_bytes,
+            )
+            if source_stat.st_size > transfer_limit:
+                return self._failure_result("input_too_large", started)
+
+            existing = self._existing_file_stat(destination_parent_fd, destination_name)
+            if existing is not None and not overwrite:
+                return self._failure_result("destination_exists", started)
+
+            temp_name = self._stage_copy_fd_at(
+                source_fd,
+                source_stat,
+                destination_parent_fd,
+                destination_name,
+                existing=existing,
+            )
+
+            if mode == "move" and not self._source_matches_snapshot(
+                source_parent_fd,
+                source_name,
+                source_fd,
+                source_stat,
+            ):
+                return self._failure_result("source_changed", started)
+
+            try:
+                if overwrite:
+                    os.replace(
+                        temp_name,
+                        destination_name,
+                        src_dir_fd=destination_parent_fd,
+                        dst_dir_fd=destination_parent_fd,
+                    )
+                    temp_name = None
+                else:
+                    os.link(
+                        temp_name,
+                        destination_name,
+                        src_dir_fd=destination_parent_fd,
+                        dst_dir_fd=destination_parent_fd,
+                        follow_symlinks=False,
+                    )
+            except FileExistsError:
+                return self._failure_result("destination_exists", started)
+
+            if mode == "move":
+                temp_stat = os.stat(
+                    temp_name,
+                    dir_fd=destination_parent_fd,
+                    follow_symlinks=False,
+                )
+                if not self._source_matches_snapshot(
+                    source_parent_fd,
+                    source_name,
+                    source_fd,
+                    source_stat,
+                ):
+                    self._unlink_if_same_inode(
+                        destination_parent_fd,
+                        destination_name,
+                        temp_stat,
+                    )
+                    return self._failure_result("source_changed", started)
+                os.unlink(source_name, dir_fd=source_parent_fd)
+
+            if temp_name is not None:
+                os.unlink(temp_name, dir_fd=destination_parent_fd)
+                temp_name = None
+            return self._success_result(started_at=started)
+        finally:
+            if temp_name is not None:
+                try:
+                    os.unlink(temp_name, dir_fd=destination_parent_fd)
+                except FileNotFoundError:
+                    pass
+            if source_fd >= 0:
+                os.close(source_fd)
+            os.close(source_parent_fd)
+            os.close(destination_parent_fd)
+
+    @staticmethod
+    def _source_matches_snapshot(
+        source_parent_fd: int,
+        source_name: str,
+        source_fd: int,
+        expected,
+    ) -> bool:
+        try:
+            opened = os.fstat(source_fd)
+            named = os.stat(
+                source_name,
+                dir_fd=source_parent_fd,
+                follow_symlinks=False,
+            )
+        except OSError:
+            return False
+        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        return (
+            stat.S_ISREG(opened.st_mode)
+            and stat.S_ISREG(named.st_mode)
+            and all(getattr(opened, field) == getattr(expected, field) for field in fields)
+            and all(getattr(named, field) == getattr(expected, field) for field in fields)
+        )
+
+    @staticmethod
+    def _unlink_if_same_inode(parent_fd: int, name: str, expected) -> None:
+        try:
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if current.st_dev == expected.st_dev and current.st_ino == expected.st_ino:
+            os.unlink(name, dir_fd=parent_fd)
+
+    def _stage_copy_fd_at(
+        self,
+        source_fd: int,
+        source_stat,
+        destination_parent_fd: int,
+        destination_name: str,
+        *,
+        existing,
+    ) -> str:
+        owner_stat = existing if existing is not None else os.fstat(destination_parent_fd)
+        destination_mode = (
+            stat.S_IMODE(existing.st_mode)
+            if existing is not None
+            else stat.S_IMODE(source_stat.st_mode)
+        )
+        temp_name = f".{destination_name}.copy.{os.getpid()}.{time.monotonic_ns()}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+        destination_fd = os.open(
+            temp_name,
+            flags,
+            0o600,
+            dir_fd=destination_parent_fd,
+        )
+        try:
+            if self.execution_context == "privileged":
+                os.fchown(destination_fd, owner_stat.st_uid, owner_stat.st_gid)
+            os.lseek(source_fd, 0, os.SEEK_SET)
+            remaining = source_stat.st_size
+            while remaining > 0:
+                chunk = os.read(source_fd, min(65536, remaining))
+                if not chunk:
+                    raise PolicyDenied("copy source changed")
+                remaining -= len(chunk)
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(destination_fd, view)
+                    view = view[written:]
+            os.fsync(destination_fd)
+            os.fchmod(destination_fd, destination_mode)
+            os.close(destination_fd)
+            destination_fd = -1
+            return temp_name
+        except Exception:
+            try:
+                os.unlink(temp_name, dir_fd=destination_parent_fd)
+            except FileNotFoundError:
+                pass
+            raise
+        finally:
+            if destination_fd >= 0:
+                os.close(destination_fd)
 
     async def _service(self, request: OperationRequest, started: float) -> ExecutionResult:
         service = request.args.get("service")

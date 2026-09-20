@@ -162,6 +162,52 @@ async def test_submit_tools_map_to_job_broker_without_shell_strings() -> None:
     assert jobs.calls[5][2]["action"] == "status"
 
 
+@pytest.mark.asyncio
+async def test_host_edit_copy_and_move_use_typed_destination_contract() -> None:
+    service, jobs = _service()
+
+    await service.host_edit(
+        "host-1",
+        "/tmp/source",
+        "copy",
+        destination="/tmp/copied",
+        overwrite=False,
+        operation_key="copy-1",
+    )
+    await service.host_edit(
+        "host-1",
+        "/tmp/source",
+        "move",
+        destination="/tmp/moved",
+        overwrite=False,
+        operation_key="move-1",
+    )
+
+    assert jobs.calls[-2][2] == {
+        "path": "/tmp/source",
+        "mode": "copy",
+        "destination": "/tmp/copied",
+        "overwrite": False,
+    }
+    assert jobs.calls[-1][2] == {
+        "path": "/tmp/source",
+        "mode": "move",
+        "destination": "/tmp/moved",
+        "overwrite": False,
+    }
+
+    with pytest.raises(MCPToolError, match="destination"):
+        await service.host_edit("host-1", "/tmp/source", "copy")
+    with pytest.raises(MCPToolError, match="overwrite"):
+        await service.host_edit(
+            "host-1",
+            "/tmp/source",
+            "move",
+            destination="/tmp/moved",
+            overwrite=True,
+        )
+
+
 def test_job_get_and_audit_are_safely_serialized() -> None:
     service, _ = _service()
     job = service.job_get("job-1")

@@ -154,6 +154,11 @@ def _optional_int(payload: dict[str, Any], name: str, *, minimum: int = 1) -> No
             raise PanelOperationsError("invalid_payload")
 
 
+def _optional_bool(payload: dict[str, Any], name: str) -> None:
+    if name in payload and type(payload[name]) is not bool:
+        raise PanelOperationsError("invalid_payload")
+
+
 async def dispatch_operation(service, *, actor: str, operation: str, host_id: str, payload: dict[str, Any]):
     if operation not in OPERATIONS:
         raise PanelOperationsError("unsupported_operation")
@@ -201,12 +206,37 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
         _optional_operation_key(payload)
         return await scoped.host_script_run(_host(host_id), **payload)
     if operation == "host_edit":
-        _only(payload, {"path", "operation", "content", "old", "timeout_seconds", "operation_key"})
+        _only(
+            payload,
+            {
+                "path",
+                "operation",
+                "content",
+                "old",
+                "destination",
+                "overwrite",
+                "timeout_seconds",
+                "operation_key",
+            },
+        )
         _require_str(payload, "path")
         _require_str(payload, "operation")
-        if not isinstance(payload.get("content"), str):
-            raise PanelOperationsError("invalid_payload")
-        _optional_str(payload, "old")
+        edit_mode = payload["operation"]
+        if edit_mode in {"copy", "move"}:
+            _require_str(payload, "destination")
+            _optional_bool(payload, "overwrite")
+            if edit_mode == "move" and payload.get("overwrite") is True:
+                raise PanelOperationsError("invalid_payload")
+            if "content" in payload or "old" in payload:
+                raise PanelOperationsError("invalid_payload")
+        else:
+            if edit_mode not in {"write", "append", "replace"}:
+                raise PanelOperationsError("invalid_payload")
+            if not isinstance(payload.get("content"), str):
+                raise PanelOperationsError("invalid_payload")
+            _optional_str(payload, "old")
+            if "destination" in payload or "overwrite" in payload:
+                raise PanelOperationsError("invalid_payload")
         _optional_timeout(payload)
         _optional_operation_key(payload)
         return await scoped.host_edit(_host(host_id), **payload)

@@ -280,6 +280,219 @@ async def test_read_search_scan_budget_truncates_before_unbounded_directory_mate
     assert result.truncated is True
 
 
+@pytest.mark.asyncio
+async def test_privileged_copy_and_move_regular_files_with_explicit_overwrite(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "source.bin"
+    copied = root / "copied.bin"
+    moved = root / "moved.bin"
+    source.write_bytes(b"alpha\x00beta")
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    copied_result = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "copy",
+                "destination": str(copied),
+                "overwrite": False,
+            },
+        )
+    )
+    assert copied_result.status is ExecutionStatus.SUCCESS
+    assert source.read_bytes() == b"alpha\x00beta"
+    assert copied.read_bytes() == b"alpha\x00beta"
+
+    copied.write_bytes(b"existing")
+    denied_overwrite = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "copy",
+                "destination": str(copied),
+                "overwrite": False,
+            },
+        )
+    )
+    assert denied_overwrite.status is ExecutionStatus.FAILED
+    assert denied_overwrite.error_code == "destination_exists"
+    assert copied.read_bytes() == b"existing"
+
+    moved_result = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "move",
+                "destination": str(moved),
+                "overwrite": False,
+            },
+        )
+    )
+    assert moved_result.status is ExecutionStatus.SUCCESS
+    assert not source.exists()
+    assert moved.read_bytes() == b"alpha\x00beta"
+
+
+@pytest.mark.asyncio
+async def test_copy_is_bounded_to_authorized_source_size_if_file_grows_during_transfer(
+    tmp_path, monkeypatch
+) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "growing.bin"
+    destination = root / "bounded.bin"
+    source.write_bytes(b"alpha")
+    original_read = os.read
+    grew = False
+
+    def grow_then_read(fd, size):
+        nonlocal grew
+        if not grew:
+            with source.open("ab") as handle:
+                handle.write(b"x" * 200)
+            grew = True
+        return original_read(fd, size)
+
+    monkeypatch.setattr(os, "read", grow_then_read)
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "copy", "destination": str(destination)},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert destination.read_bytes() == b"alpha"
+
+
+@pytest.mark.asyncio
+async def test_move_rejects_overwrite_until_recovery_backup_exists(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "source-overwrite.txt"
+    destination = root / "destination-overwrite.txt"
+    source.write_text("source", encoding="utf-8")
+    destination.write_text("destination", encoding="utf-8")
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "move",
+                "destination": str(destination),
+                "overwrite": True,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "overwrite_not_supported"
+    assert source.read_text(encoding="utf-8") == "source"
+    assert destination.read_text(encoding="utf-8") == "destination"
+
+
+@pytest.mark.asyncio
+async def test_move_preserves_source_and_destination_if_source_changes_during_transfer(
+    tmp_path, monkeypatch
+) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "changing.bin"
+    destination = root / "moved.bin"
+    source.write_bytes(b"alpha")
+    original_read = os.read
+    changed = False
+
+    def change_then_read(fd, size):
+        nonlocal changed
+        if not changed:
+            with source.open("ab") as handle:
+                handle.write(b"x")
+                handle.flush()
+                os.fsync(handle.fileno())
+            changed = True
+        return original_read(fd, size)
+
+    monkeypatch.setattr(os, "read", change_then_read)
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "move", "destination": str(destination)},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "source_changed"
+    assert source.read_bytes() == b"alphax"
+    assert not destination.exists()
+
+
+@pytest.mark.asyncio
+async def test_copy_and_move_enforce_source_and_destination_policy(tmp_path) -> None:
+    readable = tmp_path / "readable"
+    writable = tmp_path / "writable"
+    outside = tmp_path / "outside"
+    readable.mkdir()
+    writable.mkdir()
+    outside.mkdir()
+    source = readable / "source.txt"
+    source.write_text("alpha", encoding="utf-8")
+    config = tmp_path / "copy-move.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {readable}
+      access: r
+    - path: {writable}
+      access: rw
+features:
+  files: true
+limits:
+  max_timeout_seconds: 2
+  max_output_bytes: 4096
+  max_read_bytes: 4096
+  max_write_bytes: 4096
+  max_parallel_jobs: 1
+  job_cache_size: 8
+""",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    copied = writable / "copied.txt"
+    copy_result = await executor.execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "copy", "destination": str(copied)},
+        )
+    )
+    assert copy_result.status is ExecutionStatus.SUCCESS
+    assert copied.read_text(encoding="utf-8") == "alpha"
+
+    denied_move = await executor.execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "move", "destination": str(writable / "moved.txt")},
+        )
+    )
+    assert denied_move.status is ExecutionStatus.FAILED
+    assert denied_move.error_code == "policy_denied"
+    assert source.exists()
+
+    denied_destination = await executor.execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "copy", "destination": str(outside / "nope.txt")},
+        )
+    )
+    assert denied_destination.status is ExecutionStatus.FAILED
+    assert denied_destination.error_code == "policy_denied"
+    assert not (outside / "nope.txt").exists()
+
+
 def test_privileged_atomic_write_preserves_existing_owner(tmp_path, monkeypatch) -> None:
     policy, root = _policy(tmp_path)
     target = root / "owned.txt"
