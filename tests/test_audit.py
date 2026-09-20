@@ -81,6 +81,22 @@ def test_file_transfer_summary_records_paths_and_mode_without_invalid_marker() -
     assert "invalid" not in str(copy_summary)
 
 
+def test_delete_summary_records_recovery_path_without_content() -> None:
+    summary = safe_args_summary(
+        "edit",
+        {
+            "path": "/safe/delete-me.bin",
+            "mode": "delete",
+            "backup_path": "/safe/recovery/delete-me.bin",
+        },
+    )
+    assert summary == {
+        "path": "/safe/delete-me.bin",
+        "mode": "delete",
+        "backup_path": "/safe/recovery/delete-me.bin",
+    }
+
+
 def test_exec_summary_hashes_full_argv_but_does_not_store_arguments() -> None:
     summary = safe_args_summary("exec", {"argv": ["curl", "-H", "Authorization: Bearer secret"]})
     assert summary["command"] == "curl"

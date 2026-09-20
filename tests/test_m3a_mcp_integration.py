@@ -307,6 +307,32 @@ limits:
                 assert not copied_path.exists()
                 assert moved_path.read_text(encoding="utf-8") == "alpha"
 
+                recovery_path = managed / "logs" / "alpha.recovery"
+                delete_submit = await session.call_tool(
+                    "host_edit",
+                    {
+                        "host_id": identity.host_id,
+                        "path": str(moved_path),
+                        "operation": "delete",
+                        "backup_path": str(recovery_path),
+                        "operation_key": "integration-delete-1",
+                    },
+                )
+                assert not delete_submit.isError
+                delete_job = await _wait_for_tool_value(
+                    session,
+                    "job_get",
+                    {"job_id": delete_submit.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert delete_job["args_summary"] == {
+                    "path": str(moved_path),
+                    "mode": "delete",
+                    "backup_path": str(recovery_path),
+                }
+                assert not moved_path.exists()
+                assert recovery_path.read_text(encoding="utf-8") == "alpha"
+
                 await _stop_agent(stop1, agent1)
                 agent1 = None
 

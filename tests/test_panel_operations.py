@@ -253,6 +253,36 @@ def test_operations_dispatches_typed_copy_without_content_field():
     ]
 
 
+def test_operations_dispatches_delete_with_explicit_recovery_backup():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_edit",
+            "payload_json": '{"path":"/tmp/delete-me","operation":"delete","backup_path":"/tmp/recovery/delete-me.bak","operation_key":"delete-1"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert operations.calls == [
+        (
+            "panel:owner-sub",
+            "host_edit",
+            {
+                "host_id": "host-alpha",
+                "path": "/tmp/delete-me",
+                "operation": "delete",
+                "backup_path": "/tmp/recovery/delete-me.bak",
+                "operation_key": "delete-1",
+            },
+        )
+    ]
+
+
 def test_operations_rejects_move_overwrite_without_recovery_backup():
     operations = RecordingOperations()
     client = _client(subject="owner-sub", operations=operations)

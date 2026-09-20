@@ -215,6 +215,7 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
                 "old",
                 "destination",
                 "overwrite",
+                "backup_path",
                 "timeout_seconds",
                 "operation_key",
             },
@@ -222,12 +223,19 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
         _require_str(payload, "path")
         _require_str(payload, "operation")
         edit_mode = payload["operation"]
-        if edit_mode in {"copy", "move"}:
+        if edit_mode == "delete":
+            _require_str(payload, "backup_path")
+            if any(
+                key in payload
+                for key in ("content", "old", "destination", "overwrite")
+            ):
+                raise PanelOperationsError("invalid_payload")
+        elif edit_mode in {"copy", "move"}:
             _require_str(payload, "destination")
             _optional_bool(payload, "overwrite")
             if edit_mode == "move" and payload.get("overwrite") is True:
                 raise PanelOperationsError("invalid_payload")
-            if "content" in payload or "old" in payload:
+            if "content" in payload or "old" in payload or "backup_path" in payload:
                 raise PanelOperationsError("invalid_payload")
         else:
             if edit_mode not in {"write", "append", "replace"}:
@@ -235,7 +243,7 @@ async def dispatch_operation(service, *, actor: str, operation: str, host_id: st
             if not isinstance(payload.get("content"), str):
                 raise PanelOperationsError("invalid_payload")
             _optional_str(payload, "old")
-            if "destination" in payload or "overwrite" in payload:
+            if "destination" in payload or "overwrite" in payload or "backup_path" in payload:
                 raise PanelOperationsError("invalid_payload")
         _optional_timeout(payload)
         _optional_operation_key(payload)

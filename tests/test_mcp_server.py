@@ -57,15 +57,19 @@ class DummyService:
         old=None,
         destination=None,
         overwrite=False,
+        backup_path=None,
         timeout_seconds=30,
         operation_key=None,
     ):
-        return {
+        result = {
             "job_id": "job-edit",
             "operation": operation,
             "destination": destination,
             "overwrite": overwrite,
         }
+        if backup_path is not None:
+            result["backup_path"] = backup_path
+        return result
 
     async def host_service(self, host_id, service, action, timeout_seconds=30, operation_key=None):
         return {"job_id": "job-service"}
@@ -165,6 +169,32 @@ async def test_host_edit_exposes_copy_move_without_changing_tool_count() -> None
         "operation": "copy",
         "destination": "/tmp/copied",
         "overwrite": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_host_edit_exposes_delete_with_required_recovery_path() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    result = await server.call_tool(
+        "host_edit",
+        {
+            "host_id": "host-1",
+            "path": "/tmp/delete-me",
+            "operation": "delete",
+            "backup_path": "/tmp/recovery/delete-me.bak",
+            "operation_key": "delete-1",
+        },
+    )
+    _content, structured = result
+    assert structured == {
+        "job_id": "job-edit",
+        "operation": "delete",
+        "destination": None,
+        "overwrite": False,
+        "backup_path": "/tmp/recovery/delete-me.bak",
     }
 
 

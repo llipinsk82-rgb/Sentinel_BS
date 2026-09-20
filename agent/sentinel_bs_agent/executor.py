@@ -365,8 +365,30 @@ class OperationExecutor:
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
         path = request.args.get("path")
         mode = request.args.get("mode")
-        if not isinstance(path, str) or mode not in {"write", "append", "replace", "copy", "move"}:
+        if not isinstance(path, str) or mode not in {"write", "append", "replace", "copy", "move", "delete"}:
             raise ValueError("invalid edit path/mode")
+
+        if mode == "delete":
+            backup_path = request.args.get("backup_path")
+            if not isinstance(backup_path, str) or not backup_path:
+                raise ValueError("edit.backup_path is required")
+            source = self.policy.authorize_write(path)
+            backup = self.policy.authorize_write(backup_path)
+            if source == backup:
+                raise ValueError("source and backup must differ")
+            if self.execution_context != "privileged" and self.privileged_client is not None:
+                routed = await self._route_privileged(
+                    request, privileged=True, started=started
+                )
+                if routed is not None:
+                    return routed
+            return self._file_transfer(
+                source,
+                backup,
+                mode="move",
+                overwrite=False,
+                started=started,
+            )
 
         if mode in {"copy", "move"}:
             destination = request.args.get("destination")
@@ -481,6 +503,7 @@ class OperationExecutor:
                 destination_parent_fd,
                 destination_name,
                 existing=existing,
+                preserve_source_owner=mode == "move",
             )
 
             if mode == "move" and not self._source_matches_snapshot(
@@ -587,8 +610,13 @@ class OperationExecutor:
         destination_name: str,
         *,
         existing,
+        preserve_source_owner: bool,
     ) -> str:
-        owner_stat = existing if existing is not None else os.fstat(destination_parent_fd)
+        owner_stat = (
+            source_stat
+            if preserve_source_owner
+            else existing if existing is not None else os.fstat(destination_parent_fd)
+        )
         destination_mode = (
             stat.S_IMODE(existing.st_mode)
             if existing is not None

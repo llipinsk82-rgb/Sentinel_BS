@@ -138,15 +138,22 @@ class MCPToolService:
         old: str | None = None,
         destination: str | None = None,
         overwrite: bool = False,
+        backup_path: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
-        if operation not in {"write", "append", "replace", "copy", "move"}:
-            raise MCPToolError("edit operation must be write, append, replace, copy, or move")
+        if operation not in {"write", "append", "replace", "copy", "move", "delete"}:
+            raise MCPToolError("edit operation must be write, append, replace, copy, move, or delete")
         args: dict[str, Any] = {"path": path, "mode": operation}
-        if operation in {"copy", "move"}:
+        if operation == "delete":
+            if not isinstance(backup_path, str) or not backup_path:
+                raise MCPToolError("backup_path is required for delete")
+            if content is not None or old is not None or destination is not None or overwrite:
+                raise MCPToolError("delete accepts only backup_path")
+            args["backup_path"] = backup_path
+        elif operation in {"copy", "move"}:
             if not isinstance(destination, str) or not destination:
                 raise MCPToolError("destination is required for copy or move")
             if type(overwrite) is not bool:

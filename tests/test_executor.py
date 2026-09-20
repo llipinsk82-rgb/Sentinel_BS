@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -426,6 +427,120 @@ async def test_move_preserves_source_and_destination_if_source_changes_during_tr
     assert result.error_code == "source_changed"
     assert source.read_bytes() == b"alphax"
     assert not destination.exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_requires_non_clobbering_recovery_backup(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "delete-me.bin"
+    backup = root / "recovery" / "delete-me.bin"
+    backup.parent.mkdir()
+    source.write_bytes(b"recoverable\x00payload")
+    executor = OperationExecutor(policy, execution_context="privileged")
+
+    deleted = await executor.execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "delete", "backup_path": str(backup)},
+        )
+    )
+    assert deleted.status is ExecutionStatus.SUCCESS
+    assert not source.exists()
+    assert backup.read_bytes() == b"recoverable\x00payload"
+
+    replacement = root / "replacement.txt"
+    replacement.write_text("new", encoding="utf-8")
+    conflict_backup = root / "recovery" / "existing.bak"
+    conflict_backup.write_text("old-backup", encoding="utf-8")
+    conflict = await executor.execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(replacement),
+                "mode": "delete",
+                "backup_path": str(conflict_backup),
+            },
+        )
+    )
+    assert conflict.status is ExecutionStatus.FAILED
+    assert conflict.error_code == "destination_exists"
+    assert replacement.read_text(encoding="utf-8") == "new"
+    assert conflict_backup.read_text(encoding="utf-8") == "old-backup"
+
+
+@pytest.mark.asyncio
+async def test_delete_recovery_backup_is_write_policy_scoped(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "delete-policy.txt"
+    source.write_text("keep", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    backup = outside / "delete-policy.bak"
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": "delete", "backup_path": str(backup)},
+        )
+    )
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+    assert source.exists()
+    assert not backup.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "target_key"),
+    [("move", "destination"), ("delete", "backup_path")],
+)
+async def test_move_and_delete_preserve_source_owner_for_recovery(
+    tmp_path, monkeypatch, mode, target_key
+) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "owned-source.txt"
+    target = root / f"{mode}-target.txt"
+    source.write_text("recoverable", encoding="utf-8")
+    real_fstat = os.fstat
+    requested_owner: list[tuple[int, int]] = []
+    source_uid = 43210
+    source_gid = 43211
+
+    class SourceStat:
+        def __init__(self, value):
+            self._value = value
+
+        def __getattr__(self, name):
+            if name == "st_uid":
+                return source_uid
+            if name == "st_gid":
+                return source_gid
+            return getattr(self._value, name)
+
+    def fake_fstat(fd):
+        value = real_fstat(fd)
+        if stat.S_ISREG(value.st_mode):
+            return SourceStat(value)
+        return value
+
+    monkeypatch.setattr(os, "fstat", fake_fstat)
+    monkeypatch.setattr(
+        os,
+        "fchown",
+        lambda fd, uid, gid: requested_owner.append((uid, gid)),
+    )
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {"path": str(source), "mode": mode, target_key: str(target)},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert requested_owner
+    assert requested_owner[0] == (source_uid, source_gid)
+    assert target.read_text(encoding="utf-8") == "recoverable"
 
 
 @pytest.mark.asyncio

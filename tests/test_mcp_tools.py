@@ -208,6 +208,27 @@ async def test_host_edit_copy_and_move_use_typed_destination_contract() -> None:
         )
 
 
+@pytest.mark.asyncio
+async def test_host_edit_delete_requires_explicit_recovery_backup() -> None:
+    service, jobs = _service()
+
+    await service.host_edit(
+        "host-1",
+        "/tmp/delete-me",
+        "delete",
+        backup_path="/tmp/recovery/delete-me.bak",
+        operation_key="delete-1",
+    )
+    assert jobs.calls[-1][2] == {
+        "path": "/tmp/delete-me",
+        "mode": "delete",
+        "backup_path": "/tmp/recovery/delete-me.bak",
+    }
+
+    with pytest.raises(MCPToolError, match="backup"):
+        await service.host_edit("host-1", "/tmp/delete-me", "delete")
+
+
 def test_job_get_and_audit_are_safely_serialized() -> None:
     service, _ = _service()
     job = service.job_get("job-1")
