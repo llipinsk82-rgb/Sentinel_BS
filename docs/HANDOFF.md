@@ -1,5 +1,17 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-20 CTO continuation — safe chmod/chown slice
+
+- Exact pushed source HEAD: `19384fbd085f57ad6769334b829d71053261956f` (`feat(admin): add safe chmod and chown`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
+- Existing public `host_edit` now exposes typed `chmod` and `chown` without increasing the public MCP tool count (still exactly 10). Both require canonical `rw` file policy and always traverse the Unix privileged helper, which reloads/revalidates root-owned canonical config before mutation. Targets are opened descriptor-safely through pinned parent FDs + `O_NOFOLLOW`; only regular files/directories are accepted; no shell `chmod`/`chown` fallback exists.
+- `chmod` accepts only ordinary permission bits `000..777` with optional leading zero; setuid/setgid/sticky/special-bit requests such as `4755` are fail-closed. `chown` accepts explicit numeric uid and/or gid, at least one required, bounded to `0..2^31-1`; missing side is passed as `-1` to preserve it.
+- Security self-review found a FastMCP/Pydantic coercion gap before commit: boolean `uid=true` was being converted to integer `1` before service validation. TDD RED reproduced the bypass; final MCP boundary uses `StrictInt` for uid/gid while service/executor strict checks remain defense-in-depth.
+- Audit/job summaries contain only typed metadata (`path/mode/file_mode` or `path/mode/uid/gid`). Panel, MCP service, MCP schema and executor reject incompatible fields and unsafe values before/at mutation boundary.
+- Real Hub -> MCP -> broker -> Agent -> Unix privileged helper -> executor -> `job_get` chmod/chown acceptance PASS on Python 3.12 and 3.13. Final focused executor/MCP/panel/audit/real-Agent bundle: `78/78 PASS` x2. Fresh final full source gate: `699/699 PASS` on Python 3.12 and `699/699 PASS` on Python 3.13. `pip check` x2, forced compileall x2 outside worktree, `systemd-analyze verify`, staged/current `git diff --check` PASS. Only known upstream Starlette/httpx deprecation warnings plus harmless shell/MOTD terminal warnings remain.
+- Production mutation: NONE. Policy Manager remains OFF; no finish-line release/deploy performed. Independent exact-head Codex review remains unavailable while review quota is exhausted, therefore `RELEASE_READY` remains NOT_VERIFIED.
+- Task 3 typed file-mutation line now has copy/move/delete-with-backup/chmod/chown implemented in independently committed slices. Task 3 remains OPEN: canonical plan still includes project snapshot plus bounded upload/download/host-to-host/media and later service/git/project parity.
+- NEXT: close the still-unimplemented read-only `project snapshot` requirement before moving to upload/download; preserve the existing public tool-count contract and use a bounded typed operation rather than arbitrary shell.
+
 ## 2026-09-20 CTO continuation — recoverable delete slice
 
 - Exact pushed source HEAD: `7aaa2f95b7a540da1a9bb981f993413bd57bbad0` (`feat(admin): add recoverable file delete`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
