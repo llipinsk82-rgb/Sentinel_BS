@@ -13,6 +13,7 @@ from sentinel_bs_shared.protocol import (
     HostServiceStatePayload,
     HostTelemetryPayload,
 )
+from sentinel_bs_shared.release_runtime import current_release_id
 
 from .executor import OperationExecutor, OperationRequest, PrivilegedClient
 
@@ -161,6 +162,7 @@ def collect_host_telemetry(
         storage_total_bytes=storage_total,
         storage_free_bytes=storage_free,
         uptime_seconds=_uptime_seconds(),
+        release_id=current_release_id(),
         config=config_summary,
         service_health=service_health,
     )

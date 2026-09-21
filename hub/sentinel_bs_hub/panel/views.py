@@ -7,6 +7,9 @@ from typing import Any, Mapping, Sequence
 from .. import __version__ as HUB_VERSION
 from ..audit import AuditEvent
 from ..jobs import JobRecord
+from sentinel_bs_shared.release_runtime import current_release_id
+
+HUB_RELEASE_ID = current_release_id()
 
 _STATUS_PRIORITY = {
     "offline": 0,
@@ -235,7 +238,11 @@ def _service_health_summary(host: Mapping[str, object]) -> str:
     return summary
 
 
-def _control_view(host: Mapping[str, object], expected_agent_version: str) -> HostControlView:
+def _control_view(
+    host: Mapping[str, object],
+    expected_agent_version: str,
+    expected_release_id: str | None,
+) -> HostControlView:
     config = _config_mapping(host)
     digest = config.get("config_digest")
     digest_short = str(digest)[:12] if isinstance(digest, str) and digest else "—"
@@ -248,12 +255,20 @@ def _control_view(host: Mapping[str, object], expected_agent_version: str) -> Ho
         policy_counts = "—"
     compatible = config.get("policy_manager_compatible")
     policy_manager = "compatible" if compatible is True else ("incompatible" if compatible is False else "—")
-    agent_version = str(host.get("agent_version") or "—")
-    if agent_version == "—" or not expected_agent_version:
-        release_state = "—"
+    telemetry = _telemetry_mapping(host)
+    agent_release_id = telemetry.get("release_id")
+    if isinstance(agent_release_id, str) and expected_release_id:
+        state = "aligned" if agent_release_id == expected_release_id else "update available"
+        release_state = (
+            f"Agent {agent_release_id[:12]} · Hub {expected_release_id[:12]} · {state}"
+        )
     else:
-        state = "aligned" if agent_version == expected_agent_version else "version mismatch"
-        release_state = f"Agent {agent_version} · Hub {expected_agent_version} · {state}"
+        agent_version = str(host.get("agent_version") or "—")
+        if agent_version == "—" or not expected_agent_version:
+            release_state = "—"
+        else:
+            state = "aligned" if agent_version == expected_agent_version else "version mismatch"
+            release_state = f"Agent {agent_version} · Hub {expected_agent_version} · {state}"
     return HostControlView(
         config_digest=digest_short,
         policy_counts=policy_counts,
@@ -264,7 +279,11 @@ def _control_view(host: Mapping[str, object], expected_agent_version: str) -> Ho
 
 
 def _host_warnings(
-    host: Mapping[str, object], *, now: datetime, expected_agent_version: str
+    host: Mapping[str, object],
+    *,
+    now: datetime,
+    expected_agent_version: str,
+    expected_release_id: str | None,
 ) -> tuple[str, ...]:
     warnings: list[str] = []
     telemetry = _telemetry_mapping(host)
@@ -296,9 +315,14 @@ def _host_warnings(
         and free_storage / total_storage < 0.10
     ):
         warnings.append("Low free storage")
-    agent_version = str(host.get("agent_version") or "")
-    if agent_version and expected_agent_version and agent_version != expected_agent_version:
-        warnings.append("Agent version differs from Hub")
+    agent_release_id = telemetry.get("release_id")
+    if isinstance(agent_release_id, str) and expected_release_id:
+        if agent_release_id != expected_release_id:
+            warnings.append("Agent release differs from Hub")
+    else:
+        agent_version = str(host.get("agent_version") or "")
+        if agent_version and expected_agent_version and agent_version != expected_agent_version:
+            warnings.append("Agent version differs from Hub")
     for service in _service_views(host):
         if service.state != "active":
             warnings.append(f"Service {service.name} is {service.state}")
@@ -334,7 +358,11 @@ def _telemetry_view(host: Mapping[str, object]) -> HostTelemetryView:
 
 
 def _host_row(
-    host: Mapping[str, object], *, now: datetime, expected_agent_version: str
+    host: Mapping[str, object],
+    *,
+    now: datetime,
+    expected_agent_version: str,
+    expected_release_id: str | None,
 ) -> HostRowView:
     label = host.get("label")
     label_text = str(label) if label not in {None, ""} else None
@@ -364,7 +392,12 @@ def _host_row(
         if telemetry
         else "—"
     )
-    warnings = _host_warnings(host, now=now, expected_agent_version=expected_agent_version)
+    warnings = _host_warnings(
+        host,
+        now=now,
+        expected_agent_version=expected_agent_version,
+        expected_release_id=expected_release_id,
+    )
     return HostRowView(
         host_id=str(host.get("host_id") or ""),
         display_name=label_text or hostname,
@@ -397,12 +430,18 @@ def build_dashboard_view(
     *,
     now: datetime | None = None,
     expected_agent_version: str = HUB_VERSION,
+    expected_release_id: str | None = HUB_RELEASE_ID,
 ) -> DashboardView:
     current = now or datetime.now(UTC)
     rows = tuple(
         sorted(
             (
-                _host_row(host, now=current, expected_agent_version=expected_agent_version)
+                _host_row(
+                    host,
+                    now=current,
+                    expected_agent_version=expected_agent_version,
+                    expected_release_id=expected_release_id,
+                )
                 for host in hosts
             ),
             key=_host_sort_key,
@@ -470,18 +509,29 @@ def build_host_view(
     *,
     now: datetime | None = None,
     expected_agent_version: str = HUB_VERSION,
+    expected_release_id: str | None = HUB_RELEASE_ID,
 ) -> HostDetailView:
     current = now or datetime.now(UTC)
-    row = _host_row(host, now=current, expected_agent_version=expected_agent_version)
+    row = _host_row(
+        host,
+        now=current,
+        expected_agent_version=expected_agent_version,
+        expected_release_id=expected_release_id,
+    )
     capabilities = host.get("capabilities")
     normalized_caps = tuple(sorted(str(item) for item in capabilities)) if isinstance(capabilities, list) else ()
     names = {row.host_id: row.display_name}
     return HostDetailView(
         host=row,
         telemetry=_telemetry_view(host),
-        control=_control_view(host, expected_agent_version),
+        control=_control_view(host, expected_agent_version, expected_release_id),
         services=_service_views(host),
-        warnings=_host_warnings(host, now=current, expected_agent_version=expected_agent_version),
+        warnings=_host_warnings(
+            host,
+            now=current,
+            expected_agent_version=expected_agent_version,
+            expected_release_id=expected_release_id,
+        ),
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),
         audit_events=tuple(build_audit_rows(audit_events, names)),
