@@ -111,12 +111,14 @@
 - Modify panel CSS/JS as needed.
 - Test: operations unit/integration/browser-contract tests.
 
-- [ ] RED stable form contract for every operation category.
-- [ ] Implement operation-aware forms and capability-derived choices.
-- [ ] Keep Advanced JSON secondary with exact same server-side validation.
-- [ ] Add mutation confirmation, job progress/result, copyable output, audit correlation and retry-safe operation-key presentation.
-- [ ] Verify ChatGPT Work browser selectors remain stable and auth/CSRF fail closed.
-- [ ] Dual-runtime/full gate, Hub-only rollout, live harmless read + reversible mutation test.
+- [x] RED stable form contract for every operation category.
+- [x] Implement operation-aware forms and capability-derived choices.
+- [x] Keep Advanced JSON secondary with exact same server-side validation.
+- [x] Add mutation confirmation, job progress/result, copyable output, audit correlation and retry-safe operation-key presentation.
+- [x] Verify ChatGPT Work browser selectors remain stable and auth/CSRF fail closed.
+- [x] Dual-runtime/full source gate: final Operations Console candidate `732/732 PASS` on Python 3.12 and `732/732 PASS` on Python 3.13; affected panel/browser/package gate `31/31 PASS` x2; pip/compileall/systemd/diff hygiene PASS.
+- [ ] Hub-only rollout, live harmless read + reversible mutation test. Production remains untouched while independent review gate is blocked.
+- [ ] Fresh independent Codex review for the current exact head. BLOCKED externally by Codex code-review quota; required before rollout/release.
 
 ### Task 6: Dashboard + Host Detail telemetry
 
