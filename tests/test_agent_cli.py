@@ -1076,3 +1076,329 @@ async def test_attestation_rotation_root_flow_resumes_after_local_promotion_cras
     assert not (trust_dir / "attestation.next.key").exists()
     assert not (trust_dir / "attestation.previous.key").exists()
     assert not (trust_dir / "attestation-rotation.json").exists()
+
+
+
+def _setup_authority_agent_trust(tmp_path, *, host_id="00000000-0000-0000-0000-0000000000c1"):
+    from sentinel_bs_agent.policy_trust import finalize_root_trust, prepare_host_attestation_key
+
+    trust_dir = tmp_path / "authority-trust"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=0, expected_gid=0)
+    old_authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=old_authority.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        ),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    return trust_dir, old_authority
+
+
+@pytest.mark.asyncio
+async def test_authority_rotation_root_flow_recovers_lost_activation_accepts_and_preserves_identity(
+    tmp_path, monkeypatch
+) -> None:
+    import base64
+    from datetime import UTC, datetime, timedelta
+
+    from sentinel_bs_agent.identity import save_identity
+    from sentinel_bs_agent.main import rotate_root_authority
+    from sentinel_bs_agent.policy_trust import load_pending_authority_rotation, load_root_trust
+    from sentinel_bs_agent.runtime import AuthorityRotationStateResult
+    from sentinel_bs_shared.policy_crypto import sign_model, verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationAcceptanceV1,
+        AuthorityRotationActivationV1,
+        AuthorityRotationAuthorizationV1,
+        AuthorityRotationRequestV1,
+        AuthorityRotationStatusProofV1,
+        parse_authority_rotation_token,
+    )
+
+    host_id = "00000000-0000-0000-0000-0000000000c1"
+    rotation_id = "55555555-5555-4555-8555-555555555555"
+    token = f"aur1.{rotation_id}.c2VjcmV0"
+    trust_dir, old_authority = _setup_authority_agent_trust(tmp_path, host_id=host_id)
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    new_authority = Ed25519PrivateKey.from_private_bytes(b"\xa2" * 32)
+    new_id = key_id_for_public_key(new_authority.public_key())
+    nonce = base64.urlsafe_b64encode(b"\xa3" * 32).rstrip(b"=").decode("ascii")
+    identity_path = tmp_path / "identity.json"
+    save_identity(identity_path, AgentIdentityFile(host_id, "credential-must-not-change"))
+    identity_before = identity_path.read_bytes()
+    observed = {"status_calls": 0, "accept_calls": 0}
+
+    async def fake_stage(hub_url, supplied_token, envelope):
+        assert hub_url == "https://hub.example"
+        assert supplied_token == token
+        request = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AuthorityRotationRequestV1,
+        )
+        assert request.rotation_id == rotation_id
+        assert request.host_id == host_id
+        authorization = AuthorityRotationAuthorizationV1(
+            rotation_id=rotation_id,
+            host_id=host_id,
+            old_authority_key_id=original.authority_key_id,
+            new_authority_key_id=new_id,
+            new_authority_public_key_b64u=base64.urlsafe_b64encode(
+                new_authority.public_key().public_bytes(
+                    serialization.Encoding.Raw,
+                    serialization.PublicFormat.Raw,
+                )
+            ).rstrip(b"=").decode("ascii"),
+            expected_generation=1,
+            target_generation=2,
+            authorization_nonce_b64u=nonce,
+            issued_at=request.issued_at,
+            expires_at=request.expires_at,
+        )
+        return sign_model(
+            old_authority,
+            authorization,
+            key_id=original.authority_key_id,
+        )
+
+    async def fake_activate(hub_url, supplied_token, envelope):
+        activation = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AuthorityRotationActivationV1,
+        )
+        assert supplied_token == token
+        assert activation.new_authority_key_id == new_id
+        assert activation.authorization_nonce_b64u == nonce
+        raise RuntimeError("simulated lost activation response")
+
+    async def fake_status(hub_url, supplied_rotation_id, envelope):
+        observed["status_calls"] += 1
+        proof = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AuthorityRotationStatusProofV1,
+        )
+        assert supplied_rotation_id == rotation_id
+        assert proof.target_generation == 2
+        return AuthorityRotationStateResult(
+            rotation_id=rotation_id,
+            state="activated",
+            expected_generation=1,
+            target_generation=2,
+            old_key_id=original.authority_key_id,
+            new_key_id=new_id,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+
+    async def fake_accept(hub_url, supplied_rotation_id, envelope):
+        observed["accept_calls"] += 1
+        proof = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AuthorityRotationStatusProofV1,
+        )
+        assert supplied_rotation_id == rotation_id
+        now = int(datetime.now(UTC).timestamp())
+        acceptance = AuthorityRotationAcceptanceV1(
+            rotation_id=rotation_id,
+            host_id=host_id,
+            authority_key_id=new_id,
+            authority_generation=2,
+            client_nonce_b64u=proof.client_nonce_b64u,
+            config_digest="ab" * 32,
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        return sign_model(new_authority, acceptance, key_id=new_id)
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    rotated = await rotate_root_authority(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        stage_func=fake_stage,
+        activate_func=fake_activate,
+        status_func=fake_status,
+        accept_func=fake_accept,
+    )
+
+    assert rotated.authority_key_id == new_id
+    assert observed == {"status_calls": 1, "accept_calls": 1}
+    assert identity_path.read_bytes() == identity_before
+    assert load_pending_authority_rotation(
+        trust_dir, expected_uid=0, expected_gid=0
+    ) is None
+    assert not (trust_dir / "policy-authority.previous.pub").exists()
+    assert not (trust_dir / "policy-authority.next.pub").exists()
+    assert not (trust_dir / "authority-rotation.json").exists()
+    assert parse_authority_rotation_token(token)[0] == rotation_id
+
+
+@pytest.mark.asyncio
+async def test_authority_rotation_expired_preactivation_status_reverts_local_pin_and_preserves_identity(
+    tmp_path, monkeypatch
+) -> None:
+    import base64
+    from datetime import UTC, datetime, timedelta
+
+    from sentinel_bs_agent.identity import save_identity
+    from sentinel_bs_agent.main import rotate_root_authority
+    from sentinel_bs_agent.policy_trust import load_root_trust
+    from sentinel_bs_agent.runtime import AuthorityRotationStateResult
+    from sentinel_bs_shared.policy_crypto import sign_model, verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationAuthorizationV1,
+        AuthorityRotationRequestV1,
+        AuthorityRotationStatusProofV1,
+    )
+
+    host_id = "00000000-0000-0000-0000-0000000000c2"
+    rotation_id = "66666666-6666-4666-8666-666666666666"
+    token = f"aur1.{rotation_id}.c2VjcmV0"
+    trust_dir, old_authority = _setup_authority_agent_trust(tmp_path, host_id=host_id)
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    new_authority = Ed25519PrivateKey.from_private_bytes(b"\xa4" * 32)
+    new_id = key_id_for_public_key(new_authority.public_key())
+    nonce = base64.urlsafe_b64encode(b"\xa5" * 32).rstrip(b"=").decode("ascii")
+    identity_path = tmp_path / "identity-expired.json"
+    save_identity(identity_path, AgentIdentityFile(host_id, "credential-stable"))
+    identity_before = identity_path.read_bytes()
+
+    async def fake_stage(hub_url, supplied_token, envelope):
+        request = verify_signed_model(
+            original.attestation_private_key.public_key(), envelope, AuthorityRotationRequestV1
+        )
+        authorization = AuthorityRotationAuthorizationV1(
+            rotation_id=rotation_id,
+            host_id=host_id,
+            old_authority_key_id=original.authority_key_id,
+            new_authority_key_id=new_id,
+            new_authority_public_key_b64u=base64.urlsafe_b64encode(
+                new_authority.public_key().public_bytes(
+                    serialization.Encoding.Raw,
+                    serialization.PublicFormat.Raw,
+                )
+            ).rstrip(b"=").decode("ascii"),
+            expected_generation=1,
+            target_generation=2,
+            authorization_nonce_b64u=nonce,
+            issued_at=request.issued_at,
+            expires_at=request.expires_at,
+        )
+        return sign_model(old_authority, authorization, key_id=original.authority_key_id)
+
+    async def fake_activate(*args, **kwargs):
+        raise RuntimeError("activation unavailable")
+
+    async def fake_status(hub_url, supplied_rotation_id, envelope):
+        verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AuthorityRotationStatusProofV1,
+        )
+        return AuthorityRotationStateResult(
+            rotation_id=rotation_id,
+            state="staged",
+            expected_generation=1,
+            target_generation=2,
+            old_key_id=original.authority_key_id,
+            new_key_id=new_id,
+            expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+
+    async def must_not_accept(*args, **kwargs):
+        raise AssertionError("acceptance must not run for uncommitted rotation")
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    with pytest.raises(RuntimeError, match="reverted"):
+        await rotate_root_authority(
+            hub_http_url="https://hub.example",
+            token=token,
+            policy_trust_dir=trust_dir,
+            stage_func=fake_stage,
+            activate_func=fake_activate,
+            status_func=fake_status,
+            accept_func=must_not_accept,
+        )
+
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).authority_key_id == original.authority_key_id
+    assert identity_path.read_bytes() == identity_before
+    assert not (trust_dir / "policy-authority.next.pub").exists()
+    assert not (trust_dir / "policy-authority.previous.pub").exists()
+    assert not (trust_dir / "authority-rotation.json").exists()
+
+
+def test_authority_rotation_has_explicit_root_admin_cli_commands() -> None:
+    rotate = parse_args(
+        [
+            "trust-rotate-authority",
+            "--hub-http-url",
+            "https://hub.example",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+        ]
+    )
+    assert rotate.command == "trust-rotate-authority"
+    assert rotate.hub_http_url == "https://hub.example"
+    assert rotate.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert rotate.token_stdin is True
+
+    abort = parse_args(
+        [
+            "trust-rotate-authority-abort",
+            "--hub-http-url",
+            "https://hub.example",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+        ]
+    )
+    assert abort.command == "trust-rotate-authority-abort"
+    assert abort.hub_http_url == "https://hub.example"
+    assert abort.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert abort.token_stdin is True
+
+
+@pytest.mark.asyncio
+async def test_authority_rotation_http_clients_require_verified_https_before_network() -> None:
+    from sentinel_bs_agent.runtime import (
+        abort_authority_rotation_once,
+        activate_authority_rotation_once,
+        authority_rotation_accept_once,
+        authority_rotation_status_once,
+        stage_authority_rotation_once,
+    )
+    from sentinel_bs_shared.policy_crypto import sign_model
+    from sentinel_bs_shared.trust_rotation import AuthorityRotationStatusProofV1
+
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    key_id = key_id_for_public_key(key.public_key())
+    proof = AuthorityRotationStatusProofV1(
+        rotation_id="77777777-7777-4777-8777-777777777777",
+        host_id="00000000-0000-0000-0000-0000000000c3",
+        attestation_key_id=key_id,
+        target_generation=2,
+        client_nonce_b64u="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    envelope = sign_model(key, proof, key_id=key_id)
+
+    for func, args in (
+        (stage_authority_rotation_once, ("http://hub.example", "token", envelope)),
+        (activate_authority_rotation_once, ("http://hub.example", "token", envelope)),
+        (abort_authority_rotation_once, ("http://hub.example", "token", envelope)),
+        (authority_rotation_status_once, ("http://hub.example", proof.rotation_id, envelope)),
+        (authority_rotation_accept_once, ("http://hub.example", proof.rotation_id, envelope)),
+    ):
+        with pytest.raises(RuntimeError, match="HTTPS"):
+            await func(*args)

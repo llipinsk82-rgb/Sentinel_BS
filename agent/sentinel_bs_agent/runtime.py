@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -109,6 +110,17 @@ class AttestationRotationStateResult:
     target_generation: int
     old_key_id: str
     new_key_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityRotationStateResult:
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str | None
+    expires_at: datetime
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -379,6 +391,166 @@ async def attestation_rotation_status_once(
         )
     response.raise_for_status()
     return _rotation_state_result(response.json())
+
+
+def _authority_rotation_state_result(payload: object) -> AuthorityRotationStateResult:
+    if not isinstance(payload, dict) or set(payload) != {
+        "rotation_id",
+        "state",
+        "expected_generation",
+        "target_generation",
+        "old_key_id",
+        "new_key_id",
+        "expires_at",
+    }:
+        raise RuntimeError("invalid authority rotation response")
+    rotation_id = payload.get("rotation_id")
+    state = payload.get("state")
+    expected_generation = payload.get("expected_generation")
+    target_generation = payload.get("target_generation")
+    old_key_id = payload.get("old_key_id")
+    new_key_id = payload.get("new_key_id")
+    expires_at_raw = payload.get("expires_at")
+    try:
+        expires_at = datetime.fromisoformat(str(expires_at_raw))
+    except ValueError as exc:
+        raise RuntimeError("invalid authority rotation response") from exc
+    if (
+        not isinstance(rotation_id, str)
+        or state not in {"issued", "staged", "activated", "aborted"}
+        or isinstance(expected_generation, bool)
+        or not isinstance(expected_generation, int)
+        or expected_generation < 1
+        or isinstance(target_generation, bool)
+        or not isinstance(target_generation, int)
+        or target_generation != expected_generation + 1
+        or not isinstance(old_key_id, str)
+        or (new_key_id is not None and not isinstance(new_key_id, str))
+        or expires_at.tzinfo is None
+    ):
+        raise RuntimeError("invalid authority rotation response")
+    return AuthorityRotationStateResult(
+        rotation_id=rotation_id,
+        state=state,
+        expected_generation=expected_generation,
+        target_generation=target_generation,
+        old_key_id=old_key_id,
+        new_key_id=new_key_id,
+        expires_at=expires_at,
+    )
+
+
+async def stage_authority_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> SignatureEnvelopeV1:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid authority rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/authority/stage"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or set(payload) != {"authorization"}:
+        raise RuntimeError("invalid authority rotation response")
+    try:
+        return SignatureEnvelopeV1.model_validate(payload["authorization"])
+    except Exception as exc:
+        raise RuntimeError("invalid authority rotation response") from exc
+
+
+async def activate_authority_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> AuthorityRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid authority rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/authority/activate"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    return _authority_rotation_state_result(response.json())
+
+
+async def abort_authority_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> AuthorityRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid authority rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/authority/abort"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    return _authority_rotation_state_result(response.json())
+
+
+async def authority_rotation_status_once(
+    hub_http_url: str,
+    rotation_id: str,
+    envelope: SignatureEnvelopeV1,
+) -> AuthorityRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not rotation_id:
+        raise RuntimeError("invalid authority rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/authority/status"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "rotation_id": rotation_id,
+                "envelope": envelope.model_dump(mode="json"),
+            },
+        )
+    response.raise_for_status()
+    return _authority_rotation_state_result(response.json())
+
+
+async def authority_rotation_accept_once(
+    hub_http_url: str,
+    rotation_id: str,
+    envelope: SignatureEnvelopeV1,
+) -> SignatureEnvelopeV1:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not rotation_id:
+        raise RuntimeError("invalid authority rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/authority/accept"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "rotation_id": rotation_id,
+                "envelope": envelope.model_dump(mode="json"),
+            },
+        )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or set(payload) != {"acceptance"}:
+        raise RuntimeError("invalid authority rotation response")
+    try:
+        return SignatureEnvelopeV1.model_validate(payload["acceptance"])
+    except Exception as exc:
+        raise RuntimeError("invalid authority rotation response") from exc
 
 
 async def enroll_once(

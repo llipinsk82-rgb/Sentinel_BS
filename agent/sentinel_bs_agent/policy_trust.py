@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import fcntl
 import json
 import os
@@ -31,6 +33,10 @@ from sentinel_bs_shared.policy_crypto import (
     PolicyApplyAuthorizationV2,
 )
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+from sentinel_bs_shared.trust_rotation import (
+    AuthorityRotationAuthorizationV1,
+    AuthorityRotationRequestV1,
+)
 
 
 DEFAULT_TRUST_DIR = Path("/etc/sentinel-bs")
@@ -44,8 +50,12 @@ _TRUST_GENERATIONS_NAME = "trust-generations.json"
 _ATTESTATION_NEXT_NAME = "attestation.next.key"
 _ATTESTATION_PREVIOUS_NAME = "attestation.previous.key"
 _ATTESTATION_ROTATION_RECEIPT_NAME = "attestation-rotation.json"
+_AUTHORITY_NEXT_NAME = "policy-authority.next.pub"
+_AUTHORITY_PREVIOUS_NAME = "policy-authority.previous.pub"
+_AUTHORITY_ROTATION_RECEIPT_NAME = "authority-rotation.json"
 _TRUST_GENERATIONS_VERSION = 1
 _ATTESTATION_ROTATION_RECEIPT_VERSION = 1
+_AUTHORITY_ROTATION_RECEIPT_VERSION = 1
 
 
 class PolicyTrustError(RuntimeError):
@@ -82,6 +92,18 @@ class PendingAttestationRotation:
     new_key_id: str
     expected_generation: int
     target_generation: int
+
+
+@dataclass(frozen=True, slots=True)
+class PendingAuthorityRotation:
+    rotation_id: str
+    host_id: str
+    token_digest: str
+    old_key_id: str
+    new_key_id: str
+    expected_generation: int
+    target_generation: int
+    authorization_nonce_b64u: str
 
 
 def _trusted_dir_fd(path: Path, *, expected_uid: int) -> int:
@@ -1273,6 +1295,757 @@ def clear_pending_attestation_rotation(
             os.fsync(dir_fd)
         except OSError as exc:
             raise PolicyTrustError("attestation rotation cleanup failed") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def _authority_rotation_key_id(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.startswith("ed25519-sha256:")
+        or len(value) != 79
+        or any(char not in "0123456789abcdef" for char in value[15:])
+    ):
+        raise PolicyTrustError("pending authority rotation invalid")
+    return value
+
+
+def _authority_rotation_b64u32(value: object) -> bytes:
+    if not isinstance(value, str) or not value or "=" in value:
+        raise PolicyTrustError("pending authority rotation invalid")
+    try:
+        raw = base64.b64decode(
+            value + "=" * ((4 - len(value) % 4) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
+    except (binascii.Error, ValueError) as exc:
+        raise PolicyTrustError("pending authority rotation invalid") from exc
+    canonical = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    if len(raw) != 32 or canonical != value:
+        raise PolicyTrustError("pending authority rotation invalid")
+    return raw
+
+
+def _pending_authority_rotation_payload(pending: PendingAuthorityRotation) -> bytes:
+    return json.dumps(
+        {
+            "version": _AUTHORITY_ROTATION_RECEIPT_VERSION,
+            "kind": "authority",
+            "rotation_id": pending.rotation_id,
+            "host_id": pending.host_id,
+            "token_digest": pending.token_digest,
+            "old_key_id": pending.old_key_id,
+            "new_key_id": pending.new_key_id,
+            "expected_generation": pending.expected_generation,
+            "target_generation": pending.target_generation,
+            "authorization_nonce_b64u": pending.authorization_nonce_b64u,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+
+
+def _load_pending_authority_rotation_unlocked(
+    trust_dir: str | Path,
+    dir_fd: int,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+) -> PendingAuthorityRotation | None:
+    receipt_exists = _managed_file_exists(dir_fd, _AUTHORITY_ROTATION_RECEIPT_NAME)
+    next_exists = _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME)
+    previous_exists = _managed_file_exists(dir_fd, _AUTHORITY_PREVIOUS_NAME)
+    if not receipt_exists:
+        if next_exists or previous_exists:
+            raise PolicyTrustError("pending authority rotation invalid")
+        return None
+    raw = _read_exact_file(
+        dir_fd,
+        _AUTHORITY_ROTATION_RECEIPT_NAME,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+        mode=0o600,
+        max_size=4096,
+    )
+    try:
+        payload = json.loads(raw.decode("ascii"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PolicyTrustError("pending authority rotation invalid") from exc
+    expected_fields = {
+        "version",
+        "kind",
+        "rotation_id",
+        "host_id",
+        "token_digest",
+        "old_key_id",
+        "new_key_id",
+        "expected_generation",
+        "target_generation",
+        "authorization_nonce_b64u",
+    }
+    if not isinstance(payload, dict) or set(payload) != expected_fields:
+        raise PolicyTrustError("pending authority rotation invalid")
+    try:
+        rotation_id = str(UUID(payload.get("rotation_id")))
+        host_id = str(UUID(payload.get("host_id")))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise PolicyTrustError("pending authority rotation invalid") from exc
+    if rotation_id != payload.get("rotation_id") or host_id != payload.get("host_id"):
+        raise PolicyTrustError("pending authority rotation invalid")
+    token_digest = payload.get("token_digest")
+    if (
+        not isinstance(token_digest, str)
+        or len(token_digest) != 64
+        or any(char not in "0123456789abcdef" for char in token_digest)
+    ):
+        raise PolicyTrustError("pending authority rotation invalid")
+    old_key_id = _authority_rotation_key_id(payload.get("old_key_id"))
+    new_key_id = _authority_rotation_key_id(payload.get("new_key_id"))
+    expected_generation = payload.get("expected_generation")
+    target_generation = payload.get("target_generation")
+    if (
+        payload.get("version") != _AUTHORITY_ROTATION_RECEIPT_VERSION
+        or payload.get("kind") != "authority"
+        or isinstance(expected_generation, bool)
+        or not isinstance(expected_generation, int)
+        or expected_generation < 1
+        or isinstance(target_generation, bool)
+        or not isinstance(target_generation, int)
+        or target_generation != expected_generation + 1
+    ):
+        raise PolicyTrustError("pending authority rotation invalid")
+    authorization_nonce_b64u = payload.get("authorization_nonce_b64u")
+    _authority_rotation_b64u32(authorization_nonce_b64u)
+    pending = PendingAuthorityRotation(
+        rotation_id=rotation_id,
+        host_id=host_id,
+        token_digest=token_digest,
+        old_key_id=old_key_id,
+        new_key_id=new_key_id,
+        expected_generation=expected_generation,
+        target_generation=target_generation,
+        authorization_nonce_b64u=str(authorization_nonce_b64u),
+    )
+    trust = load_root_trust(
+        trust_dir,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+    )
+    if trust.host_id != pending.host_id:
+        raise PolicyTrustError("pending authority rotation invalid")
+    attestation_generation, authority_generation = _read_generations_unlocked(
+        dir_fd,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+        materialize_legacy=False,
+    )
+    if attestation_generation < 1:
+        raise PolicyTrustError("pending authority rotation invalid")
+
+    next_key_id: str | None = None
+    if next_exists:
+        next_raw = _read_exact_file(
+            dir_fd,
+            _AUTHORITY_NEXT_NAME,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+            exact_size=32,
+        )
+        try:
+            next_key_id = key_id_for_public_key(
+                Ed25519PublicKey.from_public_bytes(next_raw)
+            )
+        except ValueError as exc:
+            raise PolicyTrustError("pending authority rotation invalid") from exc
+        if not secrets.compare_digest(next_key_id, pending.new_key_id):
+            raise PolicyTrustError("pending authority rotation invalid")
+
+    if previous_exists:
+        previous_raw = _read_exact_file(
+            dir_fd,
+            _AUTHORITY_PREVIOUS_NAME,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o644,
+            exact_size=32,
+        )
+        try:
+            previous_key_id = key_id_for_public_key(
+                Ed25519PublicKey.from_public_bytes(previous_raw)
+            )
+        except ValueError as exc:
+            raise PolicyTrustError("pending authority rotation invalid") from exc
+        if not secrets.compare_digest(previous_key_id, pending.old_key_id):
+            raise PolicyTrustError("pending authority rotation invalid")
+
+    if trust.authority_key_id == pending.old_key_id:
+        if authority_generation != pending.expected_generation or not next_exists:
+            raise PolicyTrustError("pending authority rotation invalid")
+    elif trust.authority_key_id == pending.new_key_id:
+        if not previous_exists or authority_generation not in {
+            pending.expected_generation,
+            pending.target_generation,
+        }:
+            raise PolicyTrustError("pending authority rotation invalid")
+    else:
+        raise PolicyTrustError("pending authority rotation invalid")
+    return pending
+
+
+def load_trust_generations(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+    materialize_legacy: bool = False,
+) -> tuple[int, int]:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            return _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=materialize_legacy,
+            )
+        finally:
+            os.close(dir_fd)
+
+
+def load_pending_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> PendingAuthorityRotation | None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            return _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        finally:
+            os.close(dir_fd)
+
+
+def authority_rotation_local_phase(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> str | None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None:
+                return None
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            _, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=False,
+            )
+            next_exists = _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME)
+            previous_exists = _managed_file_exists(dir_fd, _AUTHORITY_PREVIOUS_NAME)
+            if (
+                trust.authority_key_id == pending.old_key_id
+                and authority_generation == pending.expected_generation
+                and next_exists
+                and not previous_exists
+            ):
+                return "prepared"
+            if (
+                trust.authority_key_id == pending.old_key_id
+                and authority_generation == pending.expected_generation
+                and next_exists
+                and previous_exists
+            ):
+                return "promotion_started"
+            if (
+                trust.authority_key_id == pending.new_key_id
+                and previous_exists
+                and authority_generation == pending.expected_generation
+            ):
+                return "local_new"
+            if (
+                trust.authority_key_id == pending.new_key_id
+                and previous_exists
+                and authority_generation == pending.target_generation
+            ):
+                return "activated_local"
+            raise PolicyTrustError("pending authority rotation invalid")
+        finally:
+            os.close(dir_fd)
+
+
+def prepare_pending_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    request: AuthorityRotationRequestV1,
+    authorization: SignatureEnvelopeV1,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> PendingAuthorityRotation:
+    if not isinstance(request, AuthorityRotationRequestV1):
+        raise PolicyTrustError("pending authority rotation invalid")
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            attestation_generation, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            try:
+                signed = verify_signed_model(
+                    trust.authority_public_key,
+                    authorization,
+                    AuthorityRotationAuthorizationV1,
+                )
+            except (SignatureValidationError, ValueError) as exc:
+                raise PolicyTrustError("pending authority rotation invalid") from exc
+            try:
+                new_public = _authority_rotation_b64u32(
+                    signed.new_authority_public_key_b64u
+                )
+                new_key_id = key_id_for_public_key(
+                    Ed25519PublicKey.from_public_bytes(new_public)
+                )
+            except ValueError as exc:
+                raise PolicyTrustError("pending authority rotation invalid") from exc
+            if (
+                request.host_id != trust.host_id
+                or request.current_authority_key_id != trust.authority_key_id
+                or request.expected_generation != authority_generation
+                or request.target_generation != authority_generation + 1
+                or signed.rotation_id != request.rotation_id
+                or signed.host_id != request.host_id
+                or signed.old_authority_key_id != request.current_authority_key_id
+                or signed.new_authority_key_id != new_key_id
+                or signed.expected_generation != request.expected_generation
+                or signed.target_generation != request.target_generation
+                or signed.issued_at != request.issued_at
+                or signed.expires_at != request.expires_at
+                or attestation_generation < 1
+            ):
+                raise PolicyTrustError("pending authority rotation invalid")
+            _authority_rotation_b64u32(signed.authorization_nonce_b64u)
+            pending = PendingAuthorityRotation(
+                rotation_id=request.rotation_id,
+                host_id=request.host_id,
+                token_digest=request.token_digest,
+                old_key_id=request.current_authority_key_id,
+                new_key_id=signed.new_authority_key_id,
+                expected_generation=request.expected_generation,
+                target_generation=request.target_generation,
+                authorization_nonce_b64u=signed.authorization_nonce_b64u,
+            )
+
+            existing = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            ) if _managed_file_exists(dir_fd, _AUTHORITY_ROTATION_RECEIPT_NAME) else None
+            if existing is not None:
+                if existing != pending:
+                    raise PolicyTrustError("different pending authority rotation exists")
+                return existing
+            if _managed_file_exists(dir_fd, _AUTHORITY_PREVIOUS_NAME):
+                raise PolicyTrustError("pending authority rotation invalid")
+            if _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME):
+                orphan = _read_exact_file(
+                    dir_fd,
+                    _AUTHORITY_NEXT_NAME,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                    exact_size=32,
+                )
+                if orphan != new_public:
+                    raise PolicyTrustError("pending authority rotation invalid")
+            else:
+                _write_atomic_new_or_match_file(
+                    dir_fd,
+                    _AUTHORITY_NEXT_NAME,
+                    new_public,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                )
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _AUTHORITY_ROTATION_RECEIPT_NAME,
+                _pending_authority_rotation_payload(pending),
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+            return pending
+        finally:
+            os.close(dir_fd)
+
+
+def promote_pending_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_new_key_id: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> RootTrustMaterial:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if (
+                pending is None
+                or pending.rotation_id != rotation_id
+                or pending.new_key_id != expected_new_key_id
+            ):
+                raise PolicyTrustError("pending authority rotation mismatch")
+            _, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if trust.authority_key_id == pending.new_key_id:
+                if authority_generation not in {
+                    pending.expected_generation,
+                    pending.target_generation,
+                }:
+                    raise PolicyTrustError("authority generation mismatch")
+                if _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME):
+                    next_raw = _read_exact_file(
+                        dir_fd,
+                        _AUTHORITY_NEXT_NAME,
+                        expected_uid=expected_uid,
+                        expected_gid=expected_gid,
+                        mode=0o644,
+                        exact_size=32,
+                    )
+                    if key_id_for_public_key(
+                        Ed25519PublicKey.from_public_bytes(next_raw)
+                    ) != pending.new_key_id:
+                        raise PolicyTrustError("pending authority rotation mismatch")
+                    os.unlink(_AUTHORITY_NEXT_NAME, dir_fd=dir_fd)
+                    os.fsync(dir_fd)
+                return trust
+            if (
+                trust.authority_key_id != pending.old_key_id
+                or authority_generation != pending.expected_generation
+            ):
+                raise PolicyTrustError("authority generation mismatch")
+            old_public = _read_exact_file(
+                dir_fd,
+                "policy-authority.pub",
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o644,
+                exact_size=32,
+            )
+            next_public = _read_exact_file(
+                dir_fd,
+                _AUTHORITY_NEXT_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o644,
+                exact_size=32,
+            )
+            if key_id_for_public_key(
+                Ed25519PublicKey.from_public_bytes(next_public)
+            ) != pending.new_key_id:
+                raise PolicyTrustError("pending authority rotation mismatch")
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _AUTHORITY_PREVIOUS_NAME,
+                old_public,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o644,
+            )
+            _atomic_replace_managed_file(
+                dir_fd,
+                "policy-authority.pub",
+                next_public,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o644,
+            )
+            try:
+                os.unlink(_AUTHORITY_NEXT_NAME, dir_fd=dir_fd)
+                os.fsync(dir_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise PolicyTrustError("authority pin promotion cleanup failed") from exc
+            return load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        except OSError as exc:
+            raise PolicyTrustError("authority pin promotion failed") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def confirm_activated_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_new_key_id: str,
+    target_generation: int,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> RootTrustMaterial:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if (
+                pending is None
+                or pending.rotation_id != rotation_id
+                or pending.new_key_id != expected_new_key_id
+                or pending.target_generation != target_generation
+            ):
+                raise PolicyTrustError("pending authority rotation mismatch")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            attestation_generation, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            if trust.authority_key_id != pending.new_key_id:
+                raise PolicyTrustError("pending authority rotation not locally promoted")
+            if authority_generation == pending.expected_generation:
+                _atomic_replace_managed_file(
+                    dir_fd,
+                    _TRUST_GENERATIONS_NAME,
+                    _canonical_generation_bytes(
+                        attestation_generation,
+                        pending.target_generation,
+                    ),
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                )
+            elif authority_generation != pending.target_generation:
+                raise PolicyTrustError("authority generation mismatch")
+            if _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME):
+                next_raw = _read_exact_file(
+                    dir_fd,
+                    _AUTHORITY_NEXT_NAME,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                    exact_size=32,
+                )
+                if key_id_for_public_key(
+                    Ed25519PublicKey.from_public_bytes(next_raw)
+                ) != pending.new_key_id:
+                    raise PolicyTrustError("pending authority rotation mismatch")
+                os.unlink(_AUTHORITY_NEXT_NAME, dir_fd=dir_fd)
+                os.fsync(dir_fd)
+            return load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        except OSError as exc:
+            raise PolicyTrustError("authority activation finalization failed") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def revert_uncommitted_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    hub_state: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> RootTrustMaterial:
+    if hub_state not in {"issued", "staged"}:
+        raise PolicyTrustError("authority rotation revert requires signed pre-activation state")
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None or pending.rotation_id != rotation_id:
+                raise PolicyTrustError("pending authority rotation mismatch")
+            attestation_generation, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            if authority_generation != pending.expected_generation:
+                raise PolicyTrustError("authority generation already activated")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if trust.authority_key_id == pending.new_key_id:
+                previous_raw = _read_exact_file(
+                    dir_fd,
+                    _AUTHORITY_PREVIOUS_NAME,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                    exact_size=32,
+                )
+                if key_id_for_public_key(
+                    Ed25519PublicKey.from_public_bytes(previous_raw)
+                ) != pending.old_key_id:
+                    raise PolicyTrustError("pending authority rotation mismatch")
+                _atomic_replace_managed_file(
+                    dir_fd,
+                    "policy-authority.pub",
+                    previous_raw,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                )
+            elif trust.authority_key_id != pending.old_key_id:
+                raise PolicyTrustError("pending authority rotation mismatch")
+
+            for name in (
+                _AUTHORITY_NEXT_NAME,
+                _AUTHORITY_PREVIOUS_NAME,
+                _AUTHORITY_ROTATION_RECEIPT_NAME,
+            ):
+                try:
+                    os.unlink(name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+            os.fsync(dir_fd)
+            return load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        except OSError as exc:
+            raise PolicyTrustError("authority rotation revert failed") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def clear_completed_authority_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_authority_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None or pending.rotation_id != rotation_id:
+                raise PolicyTrustError("pending authority rotation mismatch")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            _, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=False,
+            )
+            if (
+                trust.authority_key_id != pending.new_key_id
+                or authority_generation != pending.target_generation
+                or not _managed_file_exists(dir_fd, _AUTHORITY_PREVIOUS_NAME)
+            ):
+                raise PolicyTrustError("completed authority rotation invalid")
+            previous_raw = _read_exact_file(
+                dir_fd,
+                _AUTHORITY_PREVIOUS_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o644,
+                exact_size=32,
+            )
+            if key_id_for_public_key(
+                Ed25519PublicKey.from_public_bytes(previous_raw)
+            ) != pending.old_key_id:
+                raise PolicyTrustError("completed authority rotation invalid")
+            if _managed_file_exists(dir_fd, _AUTHORITY_NEXT_NAME):
+                next_raw = _read_exact_file(
+                    dir_fd,
+                    _AUTHORITY_NEXT_NAME,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o644,
+                    exact_size=32,
+                )
+                if key_id_for_public_key(
+                    Ed25519PublicKey.from_public_bytes(next_raw)
+                ) != pending.new_key_id:
+                    raise PolicyTrustError("completed authority rotation invalid")
+                os.unlink(_AUTHORITY_NEXT_NAME, dir_fd=dir_fd)
+            os.unlink(_AUTHORITY_PREVIOUS_NAME, dir_fd=dir_fd)
+            os.unlink(_AUTHORITY_ROTATION_RECEIPT_NAME, dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        except OSError as exc:
+            raise PolicyTrustError("authority rotation cleanup failed") from exc
         finally:
             os.close(dir_fd)
 

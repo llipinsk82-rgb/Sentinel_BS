@@ -20,45 +20,66 @@ from . import __version__
 from .config import ConfigManager
 from .identity import AgentIdentityFile, load_identity, save_identity
 from sentinel_bs_shared.credential_recovery import credential_recovery_message
-from sentinel_bs_shared.policy_crypto import sign_model
+from sentinel_bs_shared.policy_crypto import SignatureValidationError, sign_model, verify_signed_model
 from sentinel_bs_shared.trust_rotation import (
     AttestationRotationAbortV1,
     AttestationRotationActivationV1,
     AttestationRotationStageV1,
     AttestationRotationStatusProofV1,
+    AuthorityRotationAbortV1,
+    AuthorityRotationAcceptanceV1,
+    AuthorityRotationActivationV1,
+    AuthorityRotationRequestV1,
+    AuthorityRotationStatusProofV1,
+    authority_rotation_token_digest,
+    parse_authority_rotation_token,
     parse_rotation_token,
     rotation_token_digest,
 )
 
 from .policy_trust import (
     attestation_rotation_local_phase,
+    authority_rotation_local_phase,
     clear_completed_attestation_rotation,
+    clear_completed_authority_rotation,
     clear_pending_attestation_rotation,
     clear_pending_trusted_enrollment,
+    confirm_activated_authority_rotation,
     finalize_root_trust,
     load_pending_attestation_rotation,
+    load_pending_authority_rotation,
     load_pending_trusted_enrollment,
     load_root_trust,
+    load_trust_generations,
     prepare_host_attestation_key,
     prepare_pending_attestation_rotation,
+    prepare_pending_authority_rotation,
     promote_pending_attestation_rotation,
+    promote_pending_authority_rotation,
+    revert_uncommitted_authority_rotation,
     save_pending_trusted_enrollment,
 )
 from .runtime import (
     AgentRuntime,
     AttestationRotationStageResult,
     AttestationRotationStateResult,
+    AuthorityRotationStateResult,
     CredentialRecoveryResult,
     TrustedEnrollmentResult,
     TrustMigrationResult,
     abort_attestation_rotation_once,
+    abort_authority_rotation_once,
     activate_attestation_rotation_once,
+    activate_authority_rotation_once,
     attestation_rotation_status_once,
+    authority_rotation_accept_once,
+    authority_rotation_status_once,
     enroll_once,
     enroll_root_trusted_once,
     migrate_root_trust_once,
     recover_root_credential_once,
     stage_attestation_rotation_once,
+    stage_authority_rotation_once,
 )
 
 EnrollCallable = Callable[..., Awaitable[AgentIdentityFile]]
@@ -67,6 +88,9 @@ TrustMigrationCallable = Callable[..., Awaitable[TrustMigrationResult]]
 CredentialRecoveryCallable = Callable[..., Awaitable[CredentialRecoveryResult]]
 AttestationStageCallable = Callable[..., Awaitable[AttestationRotationStageResult]]
 AttestationStateCallable = Callable[..., Awaitable[AttestationRotationStateResult]]
+AuthorityStageCallable = Callable[..., Awaitable[object]]
+AuthorityStateCallable = Callable[..., Awaitable[AuthorityRotationStateResult]]
+AuthorityAcceptCallable = Callable[..., Awaitable[object]]
 RestartCallable = Callable[[], object]
 
 
@@ -603,6 +627,307 @@ async def abort_root_attestation(
     return result
 
 
+def _authority_status_envelope(
+    *,
+    private_key: Ed25519PrivateKey,
+    key_id: str,
+    rotation_id: str,
+    host_id: str,
+    target_generation: int,
+):
+    now = int(time.time())
+    proof = AuthorityRotationStatusProofV1(
+        rotation_id=rotation_id,
+        host_id=host_id,
+        attestation_key_id=key_id,
+        target_generation=target_generation,
+        client_nonce_b64u=_rotation_b64u(secrets.token_bytes(32)),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    return proof, sign_model(private_key, proof, key_id=key_id)
+
+
+def _require_authority_state(
+    result: AuthorityRotationStateResult,
+    *,
+    pending,
+    allowed_states: set[str],
+) -> None:
+    if (
+        result.rotation_id != pending.rotation_id
+        or result.state not in allowed_states
+        or result.expected_generation != pending.expected_generation
+        or result.target_generation != pending.target_generation
+        or result.old_key_id != pending.old_key_id
+        or result.new_key_id != pending.new_key_id
+    ):
+        raise RuntimeError("authority rotation response mismatch")
+
+
+async def rotate_root_authority(
+    *,
+    hub_http_url: str,
+    token: str,
+    policy_trust_dir: str | Path,
+    stage_func: AuthorityStageCallable = stage_authority_rotation_once,
+    activate_func: AuthorityStateCallable = activate_authority_rotation_once,
+    status_func: AuthorityStateCallable = authority_rotation_status_once,
+    accept_func: AuthorityAcceptCallable = authority_rotation_accept_once,
+):
+    if os.geteuid() != 0:
+        raise RuntimeError("authority rotation requires root")
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation requires verified HTTPS")
+    if not token.strip():
+        raise RuntimeError("authority rotation token must not be blank")
+    try:
+        rotation_id, _ = parse_authority_rotation_token(token)
+        token_digest = authority_rotation_token_digest(token)
+    except ValueError as exc:
+        raise RuntimeError("invalid authority rotation token") from exc
+
+    trust_dir = Path(policy_trust_dir)
+    current = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    _, authority_generation = load_trust_generations(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+        materialize_legacy=True,
+    )
+    pending = load_pending_authority_rotation(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    if pending is None:
+        now = int(time.time())
+        request = AuthorityRotationRequestV1(
+            rotation_id=rotation_id,
+            host_id=current.host_id,
+            token_digest=token_digest,
+            current_authority_key_id=current.authority_key_id,
+            expected_generation=authority_generation,
+            target_generation=authority_generation + 1,
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        authorization = await stage_func(
+            hub_http_url,
+            token,
+            sign_model(
+                current.attestation_private_key,
+                request,
+                key_id=current.attestation_key_id,
+            ),
+        )
+        pending = prepare_pending_authority_rotation(
+            trust_dir,
+            request=request,
+            authorization=authorization,
+            expected_uid=0,
+            expected_gid=0,
+        )
+    elif pending.rotation_id != rotation_id or pending.token_digest != token_digest:
+        raise RuntimeError("pending authority rotation mismatch")
+
+    current = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    if current.host_id != pending.host_id:
+        raise RuntimeError("authority rotation host mismatch")
+    phase = authority_rotation_local_phase(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    async def read_status() -> AuthorityRotationStateResult:
+        trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+        _proof, envelope = _authority_status_envelope(
+            private_key=trust.attestation_private_key,
+            key_id=trust.attestation_key_id,
+            rotation_id=pending.rotation_id,
+            host_id=pending.host_id,
+            target_generation=pending.target_generation,
+        )
+        return await status_func(hub_http_url, pending.rotation_id, envelope)
+
+    status: AuthorityRotationStateResult | None = None
+    if phase == "prepared":
+        now = int(time.time())
+        activation = AuthorityRotationActivationV1(
+            rotation_id=pending.rotation_id,
+            host_id=pending.host_id,
+            new_authority_key_id=pending.new_key_id,
+            target_generation=pending.target_generation,
+            authorization_nonce_b64u=pending.authorization_nonce_b64u,
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        try:
+            status = await activate_func(
+                hub_http_url,
+                token,
+                sign_model(
+                    current.attestation_private_key,
+                    activation,
+                    key_id=current.attestation_key_id,
+                ),
+            )
+        except Exception as activation_exc:
+            try:
+                status = await read_status()
+            except Exception as status_exc:
+                raise RuntimeError("authority rotation activation outcome unknown") from status_exc
+    elif phase in {"promotion_started", "local_new", "activated_local"}:
+        status = await read_status()
+    else:
+        raise RuntimeError("authority rotation local trust mismatch")
+
+    assert status is not None
+    _require_authority_state(
+        status,
+        pending=pending,
+        allowed_states={"issued", "staged", "activated"},
+    )
+    if status.state != "activated":
+        if status.expires_at <= __import__("datetime").datetime.now(__import__("datetime").UTC):
+            revert_uncommitted_authority_rotation(
+                trust_dir,
+                rotation_id=pending.rotation_id,
+                hub_state=status.state,
+                expected_uid=0,
+                expected_gid=0,
+            )
+            raise RuntimeError("authority rotation reverted after expired pre-activation state")
+        raise RuntimeError("authority rotation not activated")
+
+    promoted = promote_pending_authority_rotation(
+        trust_dir,
+        rotation_id=pending.rotation_id,
+        expected_new_key_id=pending.new_key_id,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    proof, proof_envelope = _authority_status_envelope(
+        private_key=promoted.attestation_private_key,
+        key_id=promoted.attestation_key_id,
+        rotation_id=pending.rotation_id,
+        host_id=pending.host_id,
+        target_generation=pending.target_generation,
+    )
+    acceptance_envelope = await accept_func(
+        hub_http_url,
+        pending.rotation_id,
+        proof_envelope,
+    )
+    try:
+        acceptance = verify_signed_model(
+            promoted.authority_public_key,
+            acceptance_envelope,
+            AuthorityRotationAcceptanceV1,
+        )
+    except (SignatureValidationError, ValueError) as exc:
+        raise RuntimeError("authority rotation acceptance invalid") from exc
+    if (
+        acceptance.rotation_id != pending.rotation_id
+        or acceptance.host_id != pending.host_id
+        or acceptance.authority_key_id != pending.new_key_id
+        or acceptance.authority_generation != pending.target_generation
+        or acceptance.client_nonce_b64u != proof.client_nonce_b64u
+    ):
+        raise RuntimeError("authority rotation acceptance invalid")
+
+    confirmed = confirm_activated_authority_rotation(
+        trust_dir,
+        rotation_id=pending.rotation_id,
+        expected_new_key_id=pending.new_key_id,
+        target_generation=pending.target_generation,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    clear_completed_authority_rotation(
+        trust_dir,
+        rotation_id=pending.rotation_id,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    return confirmed
+
+
+async def abort_root_authority(
+    *,
+    hub_http_url: str,
+    token: str,
+    policy_trust_dir: str | Path,
+    abort_func: AuthorityStateCallable = abort_authority_rotation_once,
+    status_func: AuthorityStateCallable = authority_rotation_status_once,
+) -> AuthorityRotationStateResult:
+    if os.geteuid() != 0:
+        raise RuntimeError("authority rotation abort requires root")
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("authority rotation abort requires verified HTTPS")
+    try:
+        rotation_id, _ = parse_authority_rotation_token(token)
+        token_digest = authority_rotation_token_digest(token)
+    except ValueError as exc:
+        raise RuntimeError("invalid authority rotation token") from exc
+    trust_dir = Path(policy_trust_dir)
+    pending = load_pending_authority_rotation(
+        trust_dir,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    if pending is None or pending.rotation_id != rotation_id or pending.token_digest != token_digest:
+        raise RuntimeError("pending authority rotation mismatch")
+    trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    now = int(time.time())
+    abort = AuthorityRotationAbortV1(
+        rotation_id=pending.rotation_id,
+        host_id=pending.host_id,
+        token_digest=pending.token_digest,
+        current_authority_key_id=pending.old_key_id,
+        expected_generation=pending.expected_generation,
+        target_generation=pending.target_generation,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    try:
+        result = await abort_func(
+            hub_http_url,
+            token,
+            sign_model(
+                trust.attestation_private_key,
+                abort,
+                key_id=trust.attestation_key_id,
+            ),
+        )
+    except Exception as abort_exc:
+        _proof, envelope = _authority_status_envelope(
+            private_key=trust.attestation_private_key,
+            key_id=trust.attestation_key_id,
+            rotation_id=pending.rotation_id,
+            host_id=pending.host_id,
+            target_generation=pending.target_generation,
+        )
+        try:
+            result = await status_func(hub_http_url, pending.rotation_id, envelope)
+        except Exception as status_exc:
+            raise RuntimeError("authority rotation abort outcome unknown") from status_exc
+        if result.state == "activated":
+            raise RuntimeError("authority rotation already activated; resume rotation") from abort_exc
+        raise RuntimeError("authority rotation abort not confirmed") from abort_exc
+    _require_authority_state(result, pending=pending, allowed_states={"aborted"})
+    revert_uncommitted_authority_rotation(
+        trust_dir,
+        rotation_id=pending.rotation_id,
+        hub_state="staged",
+        expected_uid=0,
+        expected_gid=0,
+    )
+    return result
+
+
 def _default_identity_path() -> str:
     return os.environ.get("SENTINEL_BS_IDENTITY_PATH", "/etc/sentinel-bs/identity.json")
 
@@ -707,6 +1032,34 @@ def build_parser() -> argparse.ArgumentParser:
     abort_token.add_argument("--token", default=None)
     abort_token.add_argument("--token-stdin", action="store_true")
 
+    authority_rotate = subparsers.add_parser(
+        "trust-rotate-authority",
+        help="root-only staged rotation of the pinned policy authority key",
+    )
+    authority_rotate.add_argument("--hub-http-url", required=True)
+    authority_rotate.add_argument(
+        "--policy-trust-dir",
+        type=Path,
+        default=Path("/etc/sentinel-bs"),
+    )
+    authority_rotate_token = authority_rotate.add_mutually_exclusive_group(required=True)
+    authority_rotate_token.add_argument("--token", default=None)
+    authority_rotate_token.add_argument("--token-stdin", action="store_true")
+
+    authority_rotate_abort = subparsers.add_parser(
+        "trust-rotate-authority-abort",
+        help="root-only abort of a pre-activation policy authority rotation",
+    )
+    authority_rotate_abort.add_argument("--hub-http-url", required=True)
+    authority_rotate_abort.add_argument(
+        "--policy-trust-dir",
+        type=Path,
+        default=Path("/etc/sentinel-bs"),
+    )
+    authority_abort_token = authority_rotate_abort.add_mutually_exclusive_group(required=True)
+    authority_abort_token.add_argument("--token", default=None)
+    authority_abort_token.add_argument("--token-stdin", action="store_true")
+
     return parser
 
 
@@ -801,6 +1154,32 @@ async def _run_attestation_rotation_abort(args: argparse.Namespace) -> None:
     print(f"attestation rotation aborted rotation_id={result.rotation_id}")
 
 
+async def _run_authority_rotation(args: argparse.Namespace) -> None:
+    if args.token_stdin:
+        token = sys.stdin.readline().rstrip("\r\n")
+    else:
+        token = args.token or ""
+    rotated = await rotate_root_authority(
+        hub_http_url=args.hub_http_url,
+        token=token,
+        policy_trust_dir=args.policy_trust_dir,
+    )
+    print(f"authority rotated host_id={rotated.host_id} key_id={rotated.authority_key_id}")
+
+
+async def _run_authority_rotation_abort(args: argparse.Namespace) -> None:
+    if args.token_stdin:
+        token = sys.stdin.readline().rstrip("\r\n")
+    else:
+        token = args.token or ""
+    result = await abort_root_authority(
+        hub_http_url=args.hub_http_url,
+        token=token,
+        policy_trust_dir=args.policy_trust_dir,
+    )
+    print(f"authority rotation aborted rotation_id={result.rotation_id}")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     try:
@@ -814,6 +1193,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             asyncio.run(_run_attestation_rotation(args))
         elif args.command == "trust-rotate-attestation-abort":
             asyncio.run(_run_attestation_rotation_abort(args))
+        elif args.command == "trust-rotate-authority":
+            asyncio.run(_run_authority_rotation(args))
+        elif args.command == "trust-rotate-authority-abort":
+            asyncio.run(_run_authority_rotation_abort(args))
         else:
             asyncio.run(_run_agent(args))
     except KeyboardInterrupt:
