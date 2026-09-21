@@ -150,6 +150,8 @@
 - [ ] Pin install/enroll/update/rollback/decommission/rotation/recovery state machine in tests.
   - [x] Slice 7A: host terminal lifecycle is fail-closed. `DISABLED`/`REVOKED` credentials cannot authenticate or revive runtime state; already-connected sessions are fenced on every subsequent message. Revoke atomically tombstones the credential and consumes outstanding trust-migration tokens.
 - [ ] Add version/update visibility and safe config-preserving update action.
+  - [x] Slice 7B1: exact runtime release SHA visibility is implemented from the canonical `/opt/sentinel-bs/current -> releases/<sha>` layout. Agent telemetry publishes strict optional `release_id`; panel compares exact Agent/Hub release SHA when available and falls back to package version only when SHA is unavailable. No update mutation is part of 7B1.
+  - [ ] Slice 7B2: safe config-preserving update action remains open.
 - [ ] Add host decommission/remove and trust rotation/recovery workflows with audit.
   - [x] Slice 7A: owner-only soft decommission/revoke is available on Host Detail with subject-bound CSRF and literal `REVOKE <host_id>` confirmation. Revocation closes the live session and emits `host_revoke` audit evidence. Physical DB deletion is intentionally not used so historical jobs/audit/host identity remain available; explicit purge/remove remains open only if the product spec requires destructive erasure.
   - [ ] Trust/credential rotation and recovery workflow remains open.

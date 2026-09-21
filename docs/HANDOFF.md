@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 7B1 exact release visibility
+
+- Exact pushed source commit: `fd0bb87b25e96321ba0f387e744156eaab1a2a7f` (`feat(lifecycle): report exact release alignment`) on `feature/m5b-policy-manager`; local/origin matched immediately after push. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and MUST NOT be cleaned/reset/deleted.
+- Added a strict shared runtime release detector for the canonical layout `/opt/sentinel-bs/current -> /opt/sentinel-bs/releases/<40-lowercase-hex SHA>`. It returns no release id for a non-symlink current path, noncanonical target, invalid SHA, missing target, or symlink escape outside the releases directory.
+- Agent telemetry now publishes optional exact `release_id` as a strict 40-hex field. Host Detail/Dashboard compare Agent release SHA against the Hub runtime release SHA when both are available: same SHA = `aligned`; different SHA = `update available` plus `Agent release differs from Hub`. If exact release SHA is unavailable, the prior package-version comparison remains the backward-compatible fallback.
+- This slice is visibility only. It does NOT fetch, install, activate, restart, or roll back a release; Task 7B2 safe config-preserving update action remains open.
+- TDD evidence: focused release detector/telemetry/panel gate `4/4 PASS` on Python 3.12 and `4/4 PASS` on Python 3.13. Affected protocol/runtime/storage/panel/package gate `90/90 PASS` on Python 3.12 and `90/90 PASS` on Python 3.13. Final exact full source gate `765/765 PASS` on Python 3.12 and `765/765 PASS` on Python 3.13. `pip check` x2, forced root-context compileall x2, `systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.socket`, `git diff --check`, and staged diff check PASS. Known Starlette/httpx deprecation warnings only.
+- Task 7 remains OPEN. Production mutation: NONE; CT103 remains on prior production release; Policy Manager remains OFF; current branch is NOT deployed; independent exact-head Codex review/release gate remains quota-blocked; `RELEASE_READY=NOT_VERIFIED`.
+- NEXT safe source work: Task 7B2. Reuse the deterministic manifest-verified installer/rollback semantics behind a structured, root-helper lifecycle update contract; preserve `/etc/sentinel-bs/config.yaml` and Agent identity/trust; no arbitrary shell/fetch bypass.
+
 ## 2026-09-21 CTO continuation — Task 7A fail-closed host revocation / soft decommission
 
 - Exact pushed source commit: `ec0f48e03bc77a0fdafd36fdc275fd4a8c003af1` (`feat(lifecycle): add fail-closed host revocation`) on `feature/m5b-policy-manager`; local/origin matched immediately after push. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and MUST NOT be cleaned/reset/deleted.
