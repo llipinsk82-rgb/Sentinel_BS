@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-22 CTO continuation — deterministic A/B + offline lifecycle acceptance closure
+
+- Exact pushed acceptance commit: `b8a7b471d0be750a8565cd14fbdc6bd7d3bab07b` (`test(release): pin offline A/B lifecycle`) on `feature/m5b-policy-manager`. This slice changes tests only; production/runtime code is unchanged.
+- Agent offline A/B acceptance pins deterministic install A → upgrade B → rollback/reactivate A → reactivate B while preserving exact bytes of config, env, identity, root attestation key, policy-authority pin, host id and trust-generation metadata. Both exact 40-SHA release directories remain installed.
+- Hub offline A/B acceptance pins the same A → B → A → B lifecycle while preserving Hub environment and durable DB bytes. No network, SentinelX or live Hub/Agent runtime is required for these acceptance paths.
+- Verification on the exact current tree: focused offline A/B `2/2 PASS` on Python 3.12 and `2/2 PASS` on Python 3.13; affected installer/release/lifecycle/break-glass bundle `145/145 PASS` x2; full source `902/902 PASS` x2. `pip check` x2, compileall x2 with fresh external caches, `systemd-analyze verify` and `git diff --check` PASS. The only systemd output is the pre-existing Veeam `/var/run/veeamservice.pid` legacy-path warning.
+- Task 7 source acceptance is now complete: terminal lifecycle, exact release visibility/update, credential recovery, attestation rotation, policy-authority rotation, independent break-glass recovery and deterministic offline A/B rollback/reactivation are all pinned. Destructive physical host purge remains intentionally omitted because the accepted lifecycle is soft revoke with retained audit/history; add purge only if a product requirement explicitly demands erasure.
+- Production mutation: NONE. Current feature branch is not deployed; Policy Manager remains OFF; `features.lifecycle_update` production profiles remain unchanged. `RELEASE_READY=NOT_VERIFIED`; independent exact-head Codex review and live rollout gates remain open.
+- **FIRST UNEXECUTED SOURCE STEP:** Task 8 — build the exact SentinelX-vs-Sentinel_BS parity matrix from current reference config/features, marking each row `PASS` or `INTENTIONAL-NONPARITY` with rationale. Do not deploy merely to advance the matrix; real 4-host/live rollout remains a later gate.
+
 ## 2026-09-22 CTO continuation — independent break-glass recovery acceptance closure
 
 - Exact pushed acceptance commit: `b14f829001940847c9ecd9c0aa81552f18e41db4` (`test(release): pin independent break-glass recovery`) on `feature/m5b-policy-manager`. Production code was unchanged; this slice adds acceptance evidence for the already-installed standalone root-only break-glass toolset.
