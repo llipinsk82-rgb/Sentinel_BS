@@ -32,12 +32,13 @@ class EmptyAudit:
 
 
 class RecordingOperations:
-    def __init__(self, *, actor="mcp:internal", calls=None):
+    def __init__(self, *, actor="mcp:internal", calls=None, job_status="succeeded"):
         self.actor = actor
         self.calls = [] if calls is None else calls
+        self.job_status = job_status
 
     def with_actor(self, actor):
-        return RecordingOperations(actor=actor, calls=self.calls)
+        return RecordingOperations(actor=actor, calls=self.calls, job_status=self.job_status)
 
     def hosts_list(self):
         self.calls.append((self.actor, "hosts_list", {}))
@@ -49,7 +50,19 @@ class RecordingOperations:
 
     async def host_exec(self, host_id, argv, **kwargs):
         self.calls.append((self.actor, "host_exec", {"host_id": host_id, "argv": argv, **kwargs}))
-        return {"job_id": "job-exec", "status": "succeeded", "actor": self.actor}
+        return {
+            "job_id": "job-exec",
+            "host_id": host_id,
+            "operation": "exec",
+            "status": self.job_status,
+            "actor": self.actor,
+            "correlation_id": "corr-exec",
+            "stdout": "host.example\n" if self.job_status == "succeeded" else "",
+            "stderr": "",
+            "truncated": False,
+            "duration_ms": 12 if self.job_status == "succeeded" else None,
+            "error_code": None,
+        }
 
     async def host_script_run(self, host_id, interpreter, content, **kwargs):
         self.calls.append((self.actor, "host_script_run", {"host_id": host_id, "interpreter": interpreter, "content": content, **kwargs}))
@@ -76,7 +89,19 @@ class RecordingOperations:
 
     def job_get(self, job_id):
         self.calls.append((self.actor, "job_get", {"job_id": job_id}))
-        return {"found": True, "job_id": job_id, "status": "succeeded"}
+        return {
+            "found": True,
+            "job_id": job_id,
+            "host_id": "host-alpha",
+            "operation": "exec",
+            "status": self.job_status,
+            "correlation_id": "corr-exec",
+            "stdout": "host.example\n" if self.job_status == "succeeded" else "",
+            "stderr": "",
+            "truncated": False,
+            "duration_ms": 12 if self.job_status == "succeeded" else None,
+            "error_code": None,
+        }
 
     def audit_recent(self, **kwargs):
         self.calls.append((self.actor, "audit_recent", kwargs))
@@ -264,6 +289,14 @@ def test_operations_typed_exec_builds_same_dispatch_payload_as_advanced_json():
     ]
     assert 'id="operations-payload-mode-typed"' in response.text
     assert 'id="operations-advanced-json"' in response.text
+    assert 'id="operations-operation-key" name="typed_operation_key" value="typed-exec-1"' in response.text
+
+
+def test_operations_page_issues_retry_safe_operation_key():
+    response = _client(subject="owner-sub", operations=RecordingOperations()).get("/operations")
+    assert response.status_code == 200
+    match = re.search(r'id="operations-operation-key"[^>]*value="(panel-[0-9a-f]{24})"', response.text)
+    assert match, response.text
 
 
 def test_operations_dispatches_with_panel_actor_and_renders_result():
@@ -281,10 +314,38 @@ def test_operations_dispatches_with_panel_actor_and_renders_result():
         },
     )
     assert response.status_code == 200
+    assert 'id="operations-job"' in response.text
     assert "job-exec" in response.text
+    assert "corr-exec" in response.text
+    assert "host.example" in response.text
+    assert 'data-copy-target="#operation-job-stdout"' in response.text
     assert operations.calls == [
         ("panel:owner-sub", "host_exec", {"host_id": "host-alpha", "argv": ["hostname"], "operation_key": "work-1"})
     ]
+
+
+def test_operations_job_fragment_polls_pending_then_stops_on_terminal_state():
+    running = _client(
+        subject="owner-sub", operations=RecordingOperations(job_status="running")
+    ).get("/operations/jobs/job-exec")
+    assert running.status_code == 200, running.text
+    assert 'id="operations-job"' in running.text
+    assert 'hx-trigger="every 2s"' in running.text
+    assert "corr-exec" in running.text
+
+    finished = _client(subject="owner-sub", operations=RecordingOperations()).get(
+        "/operations/jobs/job-exec"
+    )
+    assert finished.status_code == 200, finished.text
+    assert 'hx-trigger="every 2s"' not in finished.text
+    assert 'id="operation-job-stdout"' in finished.text
+    assert 'data-copy-target="#operation-job-stdout"' in finished.text
+    assert "host.example" in finished.text
+
+    denied = _client(subject=None, operations=RecordingOperations()).get(
+        "/operations/jobs/job-exec"
+    )
+    assert denied.status_code == 403
 
 
 def test_operations_rejects_unknown_operation_and_non_object_payload():

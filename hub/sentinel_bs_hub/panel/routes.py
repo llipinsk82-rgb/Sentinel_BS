@@ -400,6 +400,7 @@ def build_panel_app(
             raise HTTPException(status_code=403, detail="forbidden")
         hosts = registry.public_hosts()
         token = issue_operations_csrf(app.state.operations_csrf_secret, subject)
+        default_operation_key = f"panel-{secrets.token_hex(12)}"
         return _TEMPLATES.TemplateResponse(
             request,
             "operations.html",
@@ -414,7 +415,7 @@ def build_panel_app(
                 "selected_host": "",
                 "selected_operation": "hosts_list",
                 "payload_mode": "typed",
-                "form_values": {},
+                "form_values": {"typed_operation_key": default_operation_key},
                 "payload_json": "{}",
             },
         )
@@ -477,6 +478,8 @@ def build_panel_app(
             raise HTTPException(status_code=400, detail="operation rejected") from exc
         hosts = registry.public_hosts()
         next_token = issue_operations_csrf(app.state.operations_csrf_secret, subject)
+        form_values = {key: values[0] for key, values in fields.items() if len(values) == 1}
+        form_values.setdefault("typed_operation_key", f"panel-{secrets.token_hex(12)}")
         return _TEMPLATES.TemplateResponse(
             request,
             "operations.html",
@@ -491,11 +494,26 @@ def build_panel_app(
                 "selected_host": host_id,
                 "selected_operation": operation,
                 "payload_mode": payload_mode,
-                "form_values": {
-                    key: values[0] for key, values in fields.items() if len(values) == 1
-                },
+                "form_values": form_values,
                 "payload_json": raw_payload,
             },
+        )
+
+    @app.get("/operations/jobs/{job_id}", response_class=HTMLResponse)
+    async def operations_job_fragment(request: Request, job_id: str):
+        service = app.state.operations_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        if not job_id or len(job_id) > 128:
+            raise HTTPException(status_code=400, detail="invalid job id")
+        job = service.with_actor(f"panel:{subject}").job_get(job_id)
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "partials/operation_job.html",
+            {"job": job},
         )
 
     @app.get("/policy")

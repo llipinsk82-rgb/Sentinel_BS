@@ -239,7 +239,47 @@
     );
   };
 
+  const generateOperationKey = () => {
+    const input = document.querySelector('#operations-operation-key');
+    if (!input) return;
+    const bytes = new Uint8Array(12);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+      input.value = `panel-${Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')}`;
+    }
+  };
+
+  const copyOperationTarget = (button) => {
+    const selector = button.getAttribute('data-copy-target');
+    const target = selector && document.querySelector(selector);
+    if (!target) return;
+    const text = target.textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+      return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  };
+
   document.body.addEventListener('click', (event) => {
+    const keyButton = event.target.closest && event.target.closest('[data-operation-key-generate]');
+    if (keyButton) {
+      generateOperationKey();
+      return;
+    }
+    const copyButton = event.target.closest && event.target.closest('[data-copy-target]');
+    if (copyButton) {
+      copyOperationTarget(copyButton);
+      return;
+    }
     const link = event.target.closest && event.target.closest('a[href]');
     const dirty = document.querySelector('[data-policy-form][data-dirty-policy="true"]');
     if (link && dirty && !link.closest('[data-policy-dirty-dialog]')) {

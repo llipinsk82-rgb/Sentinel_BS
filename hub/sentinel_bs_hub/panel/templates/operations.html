@@ -85,7 +85,7 @@
       </section>
       <div class="operations-common" data-operation-common>
         <label><span>Timeout seconds</span><input type="number" min="0.001" step="any" name="typed_timeout_seconds" value="{{ form_values.get('typed_timeout_seconds','') }}"></label>
-        <label><span>Operation key</span><input name="typed_operation_key" value="{{ form_values.get('typed_operation_key','') }}" placeholder="retry-safe key"></label>
+        <div class="operations-key-control"><label><span>Operation key</span><input id="operations-operation-key" name="typed_operation_key" value="{{ form_values.get('typed_operation_key','') }}" placeholder="retry-safe key"></label><button type="button" class="button-secondary" data-operation-key-generate>New key</button><span class="muted">Keep the same key when retrying the same mutation.</span></div>
       </div>
     </div>
 
@@ -111,9 +111,15 @@
   {% endfor %}
 </section>
 {% if result is not none %}
-<section class="panel-card">
-  <h2>Result</h2>
-  <pre id="operation-result" class="mono">{{ result | tojson(indent=2) }}</pre>
-</section>
+  {% if result is mapping and result.get('job_id') %}
+    {% set job = result %}
+    {% include "partials/operation_job.html" %}
+  {% else %}
+  <section class="panel-card">
+    <h2>Result</h2>
+    <div class="operations-output-head"><span></span><button type="button" class="button-secondary" data-copy-target="#operation-result">Copy</button></div>
+    <pre id="operation-result" class="mono">{{ result | tojson(indent=2) }}</pre>
+  </section>
+  {% endif %}
 {% endif %}
 {% endblock %}

@@ -1,0 +1,31 @@
+{% set status = job.get('status', 'unknown') %}
+{% set pending = status in ('queued','dispatched','running') %}
+<section id="operations-job" class="operations-job panel-card" data-job-status="{{ status }}"{% if pending and job.get('job_id') %} hx-get="{{ panel_base }}/operations/jobs/{{ job.get('job_id')|urlencode }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="operations-job-head">
+    <div><p class="eyebrow">Job progress</p><h2>{{ job.get('operation', 'operation') }}</h2></div>
+    <span class="status-pill status-{{ status|replace('_','-') }}">{{ status }}</span>
+  </div>
+  <dl class="operations-job-meta">
+    <div><dt>Job</dt><dd class="mono">{{ job.get('job_id', '—') }}</dd></div>
+    <div><dt>Correlation</dt><dd id="operation-job-correlation" class="mono">{{ job.get('correlation_id') or '—' }}</dd></div>
+    <div><dt>Host</dt><dd class="mono">{{ job.get('host_id') or '—' }}</dd></div>
+    <div><dt>Duration</dt><dd>{% if job.get('duration_ms') is not none %}{{ job.get('duration_ms') }} ms{% else %}—{% endif %}</dd></div>
+  </dl>
+  <div class="operations-job-actions">
+    {% if job.get('correlation_id') %}<button type="button" class="button-secondary" data-copy-target="#operation-job-correlation">Copy correlation</button>{% endif %}
+    {% if job.get('host_id') and job.get('operation') %}<a class="button-link button-link-muted" href="{{ panel_base }}/audit?host_id={{ job.get('host_id')|urlencode }}&operation={{ job.get('operation')|urlencode }}">Open related audit</a>{% endif %}
+  </div>
+  {% if job.get('stdout') %}
+  <div class="operations-output">
+    <div class="operations-output-head"><h3>stdout{% if job.get('truncated') %} · truncated{% endif %}</h3><button type="button" class="button-secondary" data-copy-target="#operation-job-stdout">Copy</button></div>
+    <pre id="operation-job-stdout" class="mono">{{ job.get('stdout') }}</pre>
+  </div>
+  {% endif %}
+  {% if job.get('stderr') %}
+  <div class="operations-output">
+    <div class="operations-output-head"><h3>stderr{% if job.get('truncated') %} · truncated{% endif %}</h3><button type="button" class="button-secondary" data-copy-target="#operation-job-stderr">Copy</button></div>
+    <pre id="operation-job-stderr" class="mono">{{ job.get('stderr') }}</pre>
+  </div>
+  {% endif %}
+  {% if job.get('error_code') %}<p class="policy-banner policy-banner-error">{{ job.get('error_code') }}</p>{% endif %}
+</section>
