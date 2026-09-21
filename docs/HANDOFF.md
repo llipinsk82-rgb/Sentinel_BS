@@ -1,5 +1,17 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 7C2 trust-rotation design/plan checkpoint
+
+- Repo/worktree/branch unchanged: `llipinsk82-rgb/Sentinel_BS`, `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`, `feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` remain untracked recovery material; do not reset/clean/delete them.
+- 7C1 remains source-complete at `fc32bc15e07640802eebaf1bf48f54f3a8981da2`; prior docs checkpoint `c1e07938639674c786158bbd751c030055cebe5e`; production remains untouched and `RELEASE_READY=NOT_VERIFIED`.
+- Read-only 7C2 audit confirmed current M5B-1 trust is deliberately immutable: one root-only host attestation key, one pinned Hub policy-authority public key on Agent, one Hub signing seed, and DB `authority_key_id` matching. A direct/global key swap would strand offline/failed hosts; generic dual-trust would widen ordinary policy trust. Both are rejected.
+- Approved architecture is staged per-host rotation with durable monotonic generations, strict signed V1 control objects, replay protection, bounded overlap only inside the exact rotation record, root filesystem invariants and no new MCP/public shell surface. 7C2 is split into independent source slices: **7C2a host-attestation rotation first**, then **7C2b Hub policy-authority campaign**.
+- Exact pushed design commit: `5d9809963014b0f5f50b95da67804f9fc2d495b8` (`docs: design staged trust rotation`), file `docs/superpowers/specs/2026-09-21-m7-trust-rotation-design.md`.
+- Exact pushed 7C2a implementation-plan commit: `db00d8773b046bdc10dbad51290c5a98d8a1f3b4` (`docs: plan attestation trust rotation`), file `docs/superpowers/plans/2026-09-21-m7-7c2a-attestation-rotation.md`. Plan self-review fixed one initial omission by adding explicit signed pre-activation abort and explicit unchanged 10-tool MCP acceptance.
+- 7C2a planned contract: combined short-lived `atr1.<rotation_uuid>.<secret>` token; old/current attestation key must sign stage; new pending key must prove possession for activation; SQLite CAS advances `attestation_generation` exactly by one; signed status proof enables crash/lost-response recovery without a live mutation token; root pending key/receipt/previous-key files are strict, locked, atomic and fsynced; revoke/terminal state fails closed; mutation retry TTL applies even after consumption; old key stops authenticating ordinary state after activation.
+- **No 7C2 production code has been implemented yet.** No 7C2 tests have been claimed PASS. Current checkpoint is docs/design/plan only.
+- **FIRST UNEXECUTED STEP:** after human review of the newly created 7C2a plan, execute Task 1 with TDD: create failing dual-runtime strict-model/token tests in `tests/test_policy_crypto.py`, confirm RED because `sentinel_bs_shared.trust_rotation` is absent, then implement the minimal shared rotation models/token helpers. Use the plan task-by-task; do not skip RED/GREEN or touch production.
+
 ## 2026-09-21 CTO continuation — Task 7C1 credential rotation/recovery source closure
 
 - Exact pushed source commit: `fc32bc15e07640802eebaf1bf48f54f3a8981da2` (`feat(lifecycle): add credential recovery`) on `feature/m5b-policy-manager`; GitHub remote was re-read after push and matches this exact SHA. Intentional `.sentinel-edit-backups/` and all `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
