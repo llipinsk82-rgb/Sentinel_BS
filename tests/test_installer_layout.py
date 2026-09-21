@@ -1968,3 +1968,118 @@ def test_agent_breakglass_standalone_recovers_bad_intact_release_without_sentine
         assert not any(name.startswith("sentinelx") for name in sys.modules)
     finally:
         sys.modules.pop(spec.name, None)
+
+
+def test_offline_ab_agent_install_upgrade_rollback_reactivate_is_deterministic(tmp_path) -> None:
+    root = tmp_path / "root-offline-ab-agent"
+    release_a_id = "a" * 40
+    release_b_id = "b" * 40
+    release_a = _release(tmp_path, release_a_id)
+    release_b = _release(tmp_path, release_b_id)
+    config = tmp_path / "offline-ab-agent.yaml"
+    config.write_text(
+        "agent:\n  label: offline-ab\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    installed_a = install_release(
+        release_a,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="wss://offline.invalid/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    identity = etc / "identity.json"
+    save_identity(identity, AgentIdentityFile("offline-host", "offline-credential"))
+    trust_files = {
+        "attestation.key": (b"A" * 32, 0o600),
+        "policy-authority.pub": (b"B" * 32, 0o644),
+        "host-id": (b"00000000-0000-4000-8000-0000000000ab\n", 0o644),
+        "trust-generations.json": (
+            b'{"version":1,"attestation_generation":1,"authority_generation":1}\n',
+            0o600,
+        ),
+    }
+    for name, (payload, mode) in trust_files.items():
+        path = etc / name
+        path.write_bytes(payload)
+        path.chmod(mode)
+    persistent = [etc / "config.yaml", etc / "agent.env", identity, *(etc / name for name in trust_files)]
+    baseline = {path.name: path.read_bytes() for path in persistent}
+
+    installed_b = upgrade_release(
+        release_b,
+        target_root=root,
+        role="agent",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    assert installed_a.name == release_a_id
+    assert installed_b.name == release_b_id
+    assert current.resolve() == installed_b.resolve()
+    assert {path.name: path.read_bytes() for path in persistent} == baseline
+
+    rollback_release(root, release_a_id, role="agent", no_systemctl=True)
+    assert current.resolve() == installed_a.resolve()
+    assert {path.name: path.read_bytes() for path in persistent} == baseline
+
+    rollback_release(root, release_b_id, role="agent", no_systemctl=True)
+    assert current.resolve() == installed_b.resolve()
+    assert {path.name: path.read_bytes() for path in persistent} == baseline
+    assert sorted(path.name for path in (root / "opt/sentinel-bs/releases").iterdir()) == [
+        release_a_id,
+        release_b_id,
+    ]
+
+
+def test_offline_ab_hub_install_upgrade_rollback_reactivate_is_deterministic(tmp_path) -> None:
+    root = tmp_path / "root-offline-ab-hub"
+    release_a_id = "c" * 40
+    release_b_id = "d" * 40
+    release_a = _release(tmp_path, release_a_id)
+    release_b = _release(tmp_path, release_b_id)
+
+    installed_a = install_release(
+        release_a,
+        target_root=root,
+        role="hub",
+        hub_bind_host="127.0.0.1",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    state_db = root / "var/lib/sentinel-bs/hub.db"
+    state_db.parent.mkdir(parents=True, exist_ok=True)
+    state_db.write_bytes(b"persistent-hub-state")
+    persistent = [etc / "hub.env", state_db]
+    baseline = {str(path.relative_to(root)): path.read_bytes() for path in persistent}
+
+    installed_b = upgrade_release(
+        release_b,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    assert installed_a.name == release_a_id
+    assert installed_b.name == release_b_id
+    assert current.resolve() == installed_b.resolve()
+    assert {str(path.relative_to(root)): path.read_bytes() for path in persistent} == baseline
+
+    rollback_release(root, release_a_id, role="hub", no_systemctl=True)
+    assert current.resolve() == installed_a.resolve()
+    assert {str(path.relative_to(root)): path.read_bytes() for path in persistent} == baseline
+
+    rollback_release(root, release_b_id, role="hub", no_systemctl=True)
+    assert current.resolve() == installed_b.resolve()
+    assert {str(path.relative_to(root)): path.read_bytes() for path in persistent} == baseline
+    assert sorted(path.name for path in (root / "opt/sentinel-bs/releases").iterdir()) == [
+        release_a_id,
+        release_b_id,
+    ]
