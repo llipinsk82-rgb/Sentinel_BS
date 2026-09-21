@@ -65,6 +65,25 @@ class HostTrustBinding:
     attestation_public_key: bytes
     attestation_key_id: str
     authority_key_id: str
+    attestation_generation: int = 1
+    authority_generation: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class AttestationRotationRecord:
+    rotation_id: str
+    host_id: str
+    expected_generation: int
+    target_generation: int
+    expected_key_id: str
+    target_key_id: str | None
+    target_public_key: bytes | None
+    activation_nonce: bytes | None
+    expires_at: datetime
+    state: str
+    staged_at: datetime | None
+    activated_at: datetime | None
+    invalidated_at: datetime | None
 
 
 class ActivePolicyApplyConflict(RuntimeError):
@@ -132,7 +151,9 @@ class SQLiteStorage:
                     telemetry_updated_at TEXT,
                     attestation_public_key BLOB,
                     attestation_key_id TEXT,
-                    authority_key_id TEXT
+                    authority_key_id TEXT,
+                    attestation_generation INTEGER NOT NULL DEFAULT 0,
+                    authority_generation INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -146,9 +167,22 @@ class SQLiteStorage:
                 ("attestation_public_key", "BLOB"),
                 ("attestation_key_id", "TEXT"),
                 ("authority_key_id", "TEXT"),
+                ("attestation_generation", "INTEGER NOT NULL DEFAULT 0"),
+                ("authority_generation", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if name not in existing_columns:
                     connection.execute(f"ALTER TABLE hosts ADD COLUMN {name} {definition}")
+            connection.execute(
+                """
+                UPDATE hosts
+                SET attestation_generation = 1, authority_generation = 1
+                WHERE attestation_public_key IS NOT NULL
+                  AND attestation_key_id IS NOT NULL
+                  AND authority_key_id IS NOT NULL
+                  AND attestation_generation = 0
+                  AND authority_generation = 0
+                """
+            )
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS policy_reviews (
@@ -250,6 +284,30 @@ class SQLiteStorage:
                     recovery_blob BLOB,
                     result_credential_hash TEXT
                 )
+                """
+            )
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS trust_rotation_tokens (
+                    rotation_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL CHECK(kind IN ('attestation','authority')),
+                    expected_generation INTEGER NOT NULL,
+                    target_generation INTEGER NOT NULL,
+                    expected_key_id TEXT NOT NULL,
+                    target_key_id TEXT,
+                    target_public_key BLOB,
+                    activation_nonce BLOB,
+                    expires_at TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('issued','staged','activated','aborted')),
+                    staged_at TEXT,
+                    activated_at TEXT,
+                    invalidated_at TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS trust_rotation_one_active_host_kind
+                ON trust_rotation_tokens(host_id, kind)
+                WHERE state IN ('issued','staged') AND invalidated_at IS NULL;
                 """
             )
 
@@ -946,8 +1004,8 @@ class SQLiteStorage:
                     host_id, hostname, label, agent_version, credential_hash,
                     status, last_seen_at, capabilities_json, capabilities_hash,
                     config_revision, attestation_public_key, attestation_key_id,
-                    authority_key_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    authority_key_id, attestation_generation, authority_generation
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     host.host_id, host.hostname, host.label, host.agent_version,
@@ -956,6 +1014,8 @@ class SQLiteStorage:
                     json.dumps(host.capabilities, separators=(",", ":")),
                     host.capabilities_hash, host.config_revision,
                     attestation_public_key, attestation_key_id, authority_key_id,
+                    1 if attestation_public_key is not None else 0,
+                    1 if authority_key_id is not None else 0,
                 ),
             )
             connection.execute(
@@ -1151,7 +1211,8 @@ class SQLiteStorage:
             connection.execute(
                 """
                 UPDATE hosts
-                SET attestation_public_key = ?, attestation_key_id = ?, authority_key_id = ?
+                SET attestation_public_key = ?, attestation_key_id = ?, authority_key_id = ?,
+                    attestation_generation = 1, authority_generation = 1
                 WHERE host_id = ?
                 """,
                 (attestation_public_key, attestation_key_id, authority_key_id, host_id),
@@ -1168,11 +1229,277 @@ class SQLiteStorage:
         finally:
             connection.close()
 
+    @staticmethod
+    def _attestation_rotation_from_row(row: sqlite3.Row) -> AttestationRotationRecord:
+        return AttestationRotationRecord(
+            rotation_id=str(row["rotation_id"]),
+            host_id=str(row["host_id"]),
+            expected_generation=int(row["expected_generation"]),
+            target_generation=int(row["target_generation"]),
+            expected_key_id=str(row["expected_key_id"]),
+            target_key_id=str(row["target_key_id"]) if row["target_key_id"] is not None else None,
+            target_public_key=bytes(row["target_public_key"]) if row["target_public_key"] is not None else None,
+            activation_nonce=bytes(row["activation_nonce"]) if row["activation_nonce"] is not None else None,
+            expires_at=datetime.fromisoformat(str(row["expires_at"])),
+            state=str(row["state"]),
+            staged_at=datetime.fromisoformat(str(row["staged_at"])) if row["staged_at"] is not None else None,
+            activated_at=datetime.fromisoformat(str(row["activated_at"])) if row["activated_at"] is not None else None,
+            invalidated_at=datetime.fromisoformat(str(row["invalidated_at"])) if row["invalidated_at"] is not None else None,
+        )
+
+    def create_attestation_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        expires_at: datetime,
+    ) -> HostTrustBinding:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            host = connection.execute(
+                """
+                SELECT status, attestation_public_key, attestation_key_id, authority_key_id,
+                       attestation_generation, authority_generation
+                FROM hosts WHERE host_id = ?
+                """,
+                (host_id,),
+            ).fetchone()
+            if host is None:
+                raise ValueError("unknown host")
+            if host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}:
+                raise ValueError("terminal host")
+            trust_values = (
+                host["attestation_public_key"], host["attestation_key_id"], host["authority_key_id"]
+            )
+            if any(value is None for value in trust_values):
+                raise ValueError("host trust unavailable")
+            attestation_generation = int(host["attestation_generation"])
+            authority_generation = int(host["authority_generation"])
+            if attestation_generation < 1 or authority_generation < 1:
+                raise ValueError("host trust generation invalid")
+            connection.execute(
+                """
+                INSERT INTO trust_rotation_tokens (
+                    rotation_id, token_hash, host_id, kind, expected_generation,
+                    target_generation, expected_key_id, target_key_id, target_public_key,
+                    activation_nonce, expires_at, state, staged_at, activated_at, invalidated_at
+                ) VALUES (?, ?, ?, 'attestation', ?, ?, ?, NULL, NULL, NULL, ?, 'issued', NULL, NULL, NULL)
+                """,
+                (
+                    rotation_id, token_hash, host_id, attestation_generation,
+                    attestation_generation + 1, str(host["attestation_key_id"]),
+                    expires_at.isoformat(),
+                ),
+            )
+            connection.commit()
+            return HostTrustBinding(
+                host_id=host_id,
+                attestation_public_key=bytes(host["attestation_public_key"]),
+                attestation_key_id=str(host["attestation_key_id"]),
+                authority_key_id=str(host["authority_key_id"]),
+                attestation_generation=attestation_generation,
+                authority_generation=authority_generation,
+            )
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def get_attestation_rotation(self, rotation_id: str) -> AttestationRotationRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'attestation'",
+                (rotation_id,),
+            ).fetchone()
+        return self._attestation_rotation_from_row(row) if row is not None else None
+
+    def stage_attestation_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        expected_generation: int,
+        target_generation: int,
+        expected_key_id: str,
+        target_key_id: str,
+        target_public_key: bytes,
+        activation_nonce: bytes,
+    ) -> AttestationRotationRecord | None:
+        if len(target_public_key) != 32 or len(activation_nonce) != 32:
+            return None
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'attestation'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
+            if row is None or host is None:
+                connection.rollback()
+                return None
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or row["invalidated_at"] is not None
+                or row["state"] == "aborted"
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["expected_generation"]) != expected_generation
+                or int(row["target_generation"]) != target_generation
+                or row["expected_key_id"] != expected_key_id
+            ):
+                connection.rollback()
+                return None
+            committed_matches = (
+                row["target_key_id"] == target_key_id
+                and row["target_public_key"] == target_public_key
+                and row["activation_nonce"] == activation_nonce
+            )
+            if row["state"] in {"staged", "activated"}:
+                if not committed_matches:
+                    connection.rollback()
+                    return None
+                if row["state"] == "activated" and (
+                    host["attestation_key_id"] != target_key_id
+                    or host["attestation_public_key"] != target_public_key
+                    or int(host["attestation_generation"]) != target_generation
+                ):
+                    connection.rollback()
+                    return None
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if row["state"] != "issued" or (
+                host["attestation_key_id"] != expected_key_id
+                or int(host["attestation_generation"]) != expected_generation
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET target_key_id = ?, target_public_key = ?, activation_nonce = ?,
+                    state = 'staged', staged_at = ?
+                WHERE rotation_id = ?
+                """,
+                (target_key_id, target_public_key, activation_nonce, now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?", (rotation_id,)
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def activate_attestation_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        target_generation: int,
+        target_key_id: str,
+        activation_nonce: bytes,
+    ) -> AttestationRotationRecord | None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'attestation'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
+            if row is None or host is None:
+                connection.rollback()
+                return None
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or row["invalidated_at"] is not None
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["target_generation"]) != target_generation
+                or row["target_key_id"] != target_key_id
+                or row["activation_nonce"] != activation_nonce
+                or row["target_public_key"] is None
+            ):
+                connection.rollback()
+                return None
+            if row["state"] == "activated":
+                if (
+                    host["attestation_key_id"] != target_key_id
+                    or host["attestation_public_key"] != row["target_public_key"]
+                    or int(host["attestation_generation"]) != target_generation
+                ):
+                    connection.rollback()
+                    return None
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if row["state"] != "staged" or (
+                host["attestation_key_id"] != row["expected_key_id"]
+                or int(host["attestation_generation"]) != int(row["expected_generation"])
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE hosts
+                SET attestation_public_key = ?, attestation_key_id = ?, attestation_generation = ?
+                WHERE host_id = ?
+                """,
+                (row["target_public_key"], target_key_id, target_generation, host_id),
+            )
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'activated', activated_at = ?
+                WHERE rotation_id = ?
+                """,
+                (now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?", (rotation_id,)
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def invalidate_host_trust_rotations(self, host_id: str, at: datetime) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'aborted', invalidated_at = ?
+                WHERE host_id = ? AND state IN ('issued', 'staged') AND invalidated_at IS NULL
+                """,
+                (at.isoformat(), host_id),
+            )
+
     def get_host_trust(self, host_id: str) -> HostTrustBinding | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT host_id, attestation_public_key, attestation_key_id, authority_key_id
+                SELECT host_id, attestation_public_key, attestation_key_id, authority_key_id,
+                       attestation_generation, authority_generation
                 FROM hosts WHERE host_id = ?
                 """,
                 (host_id,),
@@ -1188,11 +1515,17 @@ class SQLiteStorage:
             return None
         if any(value is None for value in values):
             raise RuntimeError("partial host trust binding")
+        attestation_generation = int(row["attestation_generation"])
+        authority_generation = int(row["authority_generation"])
+        if attestation_generation < 1 or authority_generation < 1:
+            raise RuntimeError("host trust generation invalid")
         return HostTrustBinding(
             host_id=str(row["host_id"]),
             attestation_public_key=bytes(row["attestation_public_key"]),
             attestation_key_id=str(row["attestation_key_id"]),
             authority_key_id=str(row["authority_key_id"]),
+            attestation_generation=attestation_generation,
+            authority_generation=authority_generation,
         )
 
     def journal_mode(self) -> str:
@@ -1314,6 +1647,14 @@ class SQLiteStorage:
                     recovery_blob = NULL,
                     result_credential_hash = NULL
                 WHERE host_id = ?
+                """,
+                (revoked_at.isoformat(), host_id),
+            )
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'aborted', invalidated_at = ?
+                WHERE host_id = ? AND state IN ('issued', 'staged') AND invalidated_at IS NULL
                 """,
                 (revoked_at.isoformat(), host_id),
             )

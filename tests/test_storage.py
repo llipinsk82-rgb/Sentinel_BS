@@ -675,3 +675,322 @@ def test_revoke_host_is_atomic_idempotent_and_consumes_trust_migration_tokens(tm
         revoked_credential_hash=tombstone_hash,
         revoked_at=revoked_at,
     ) is False
+
+
+
+def _insert_bound_rotation_host(
+    storage: SQLiteStorage,
+    host_id: str,
+    *,
+    status: HostStatus = HostStatus.OFFLINE,
+) -> tuple[bytes, str, str]:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    current = Ed25519PrivateKey.from_private_bytes(b"\x31" * 32)
+    public = current.public_key().public_bytes_raw()
+    key_id = key_id_for_public_key(current.public_key())
+    authority_id = "ed25519-sha256:" + "42" * 32
+    storage.create_host(
+        HostRecord(
+            host_id=host_id,
+            hostname="rotation.example",
+            label=None,
+            agent_version="0.1.0",
+            credential_hash="55" * 32,
+            status=status,
+            capabilities=[],
+            capabilities_hash="caps",
+            config_revision=1,
+        )
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            """
+            UPDATE hosts
+            SET attestation_public_key = ?, attestation_key_id = ?, authority_key_id = ?,
+                attestation_generation = 1, authority_generation = 1
+            WHERE host_id = ?
+            """,
+            (public, key_id, authority_id, host_id),
+        )
+    return public, key_id, authority_id
+
+
+def test_trust_generation_migration_backfills_only_complete_existing_bindings(tmp_path) -> None:
+    import json
+    import sqlite3
+
+    db = tmp_path / "legacy-trust.db"
+    connection = sqlite3.connect(db)
+    connection.execute(
+        """
+        CREATE TABLE hosts (
+            host_id TEXT PRIMARY KEY,
+            hostname TEXT NOT NULL,
+            label TEXT,
+            agent_version TEXT NOT NULL,
+            credential_hash TEXT NOT NULL,
+            status TEXT NOT NULL,
+            last_seen_at TEXT,
+            capabilities_json TEXT NOT NULL,
+            capabilities_hash TEXT NOT NULL,
+            config_revision INTEGER NOT NULL CHECK(config_revision >= 1),
+            telemetry_json TEXT NOT NULL DEFAULT '{}',
+            telemetry_updated_at TEXT,
+            attestation_public_key BLOB,
+            attestation_key_id TEXT,
+            authority_key_id TEXT
+        )
+        """
+    )
+    common = (
+        "legacy.example",
+        None,
+        "0.1.0",
+        "11" * 32,
+        HostStatus.OFFLINE.value,
+        None,
+        json.dumps([]),
+        "caps",
+        1,
+        "{}",
+        None,
+    )
+    connection.execute(
+        "INSERT INTO hosts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "bound-host",
+            *common,
+            b"\x21" * 32,
+            "ed25519-sha256:" + "22" * 32,
+            "ed25519-sha256:" + "23" * 32,
+        ),
+    )
+    connection.execute(
+        "INSERT INTO hosts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("unbound-host", *common, None, None, None),
+    )
+    connection.execute(
+        "INSERT INTO hosts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "partial-host",
+            *common,
+            b"\x24" * 32,
+            None,
+            "ed25519-sha256:" + "25" * 32,
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    storage = SQLiteStorage(db)
+    storage.initialize()
+
+    bound = storage.get_host_trust("bound-host")
+    assert bound is not None
+    assert bound.attestation_generation == 1
+    assert bound.authority_generation == 1
+    assert storage.get_host_trust("unbound-host") is None
+    with storage.connect() as connection:
+        unbound = connection.execute(
+            "SELECT attestation_generation, authority_generation FROM hosts WHERE host_id='unbound-host'"
+        ).fetchone()
+        partial = connection.execute(
+            "SELECT attestation_generation, authority_generation FROM hosts WHERE host_id='partial-host'"
+        ).fetchone()
+    assert tuple(unbound) == (0, 0)
+    assert tuple(partial) == (0, 0)
+    with pytest.raises(RuntimeError, match="partial host trust binding"):
+        storage.get_host_trust("partial-host")
+
+
+def test_attestation_rotation_storage_stages_activates_and_retries_exactly(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = SQLiteStorage(tmp_path / "rotation.db")
+    storage.initialize()
+    host_id = "00000000-0000-4000-8000-000000000201"
+    _, current_key_id, _ = _insert_bound_rotation_host(storage, host_id)
+    now = datetime(2026, 9, 21, 19, 0, tzinfo=UTC)
+    expires = now + timedelta(seconds=600)
+    rotation_id = "00000000-0000-4000-8000-000000000202"
+    token_hash = "61" * 32
+
+    trust = storage.create_attestation_rotation(rotation_id, token_hash, host_id, expires)
+    assert trust.attestation_generation == 1
+    assert trust.authority_generation == 1
+    issued = storage.get_attestation_rotation(rotation_id)
+    assert issued is not None
+    assert issued.state == "issued"
+    assert issued.expected_generation == 1
+    assert issued.target_generation == 2
+    assert issued.expected_key_id == current_key_id
+
+    target = Ed25519PrivateKey.from_private_bytes(b"\x32" * 32)
+    target_public = target.public_key().public_bytes_raw()
+    target_key_id = key_id_for_public_key(target.public_key())
+    activation_nonce = b"\x77" * 32
+
+    staged = storage.stage_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now,
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=current_key_id,
+        target_key_id=target_key_id,
+        target_public_key=target_public,
+        activation_nonce=activation_nonce,
+    )
+    assert staged is not None
+    assert staged.state == "staged"
+    assert staged.target_key_id == target_key_id
+    assert staged.target_public_key == target_public
+    assert staged.activation_nonce == activation_nonce
+    assert storage.stage_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now + timedelta(seconds=1),
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=current_key_id,
+        target_key_id=target_key_id,
+        target_public_key=target_public,
+        activation_nonce=activation_nonce,
+    ) == staged
+
+    activated = storage.activate_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now + timedelta(seconds=2),
+        target_generation=2,
+        target_key_id=target_key_id,
+        activation_nonce=activation_nonce,
+    )
+    assert activated is not None
+    assert activated.state == "activated"
+    trust_after = storage.get_host_trust(host_id)
+    assert trust_after is not None
+    assert trust_after.attestation_public_key == target_public
+    assert trust_after.attestation_key_id == target_key_id
+    assert trust_after.attestation_generation == 2
+    assert trust_after.authority_generation == 1
+    assert storage.activate_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now + timedelta(seconds=3),
+        target_generation=2,
+        target_key_id=target_key_id,
+        activation_nonce=activation_nonce,
+    ) == activated
+
+
+def test_attestation_rotation_storage_rejects_mismatch_replay_and_expired_retry(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = SQLiteStorage(tmp_path / "rotation-reject.db")
+    storage.initialize()
+    host_id = "00000000-0000-4000-8000-000000000211"
+    _, current_key_id, _ = _insert_bound_rotation_host(storage, host_id)
+    now = datetime(2026, 9, 21, 19, 10, tzinfo=UTC)
+    expires = now + timedelta(seconds=10)
+    rotation_id = "00000000-0000-4000-8000-000000000212"
+    token_hash = "71" * 32
+    storage.create_attestation_rotation(rotation_id, token_hash, host_id, expires)
+    target = Ed25519PrivateKey.from_private_bytes(b"\x33" * 32)
+    target_public = target.public_key().public_bytes_raw()
+    target_key_id = key_id_for_public_key(target.public_key())
+    nonce = b"\x78" * 32
+
+    assert storage.stage_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now,
+        expected_generation=2,
+        target_generation=3,
+        expected_key_id=current_key_id,
+        target_key_id=target_key_id,
+        target_public_key=target_public,
+        activation_nonce=nonce,
+    ) is None
+    assert storage.stage_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now,
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=current_key_id,
+        target_key_id=target_key_id,
+        target_public_key=target_public,
+        activation_nonce=nonce,
+    ) is not None
+    assert storage.activate_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now + timedelta(seconds=1),
+        target_generation=2,
+        target_key_id=target_key_id,
+        activation_nonce=b"\x79" * 32,
+    ) is None
+    assert storage.activate_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        now + timedelta(seconds=1),
+        target_generation=2,
+        target_key_id=target_key_id,
+        activation_nonce=nonce,
+    ) is not None
+    assert storage.activate_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        expires + timedelta(seconds=1),
+        target_generation=2,
+        target_key_id=target_key_id,
+        activation_nonce=nonce,
+    ) is None
+    assert storage.stage_attestation_rotation(
+        rotation_id,
+        token_hash,
+        host_id,
+        expires + timedelta(seconds=1),
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=current_key_id,
+        target_key_id=target_key_id,
+        target_public_key=target_public,
+        activation_nonce=nonce,
+    ) is None
+
+
+def test_attestation_rotation_revoke_invalidates_pending_state(tmp_path) -> None:
+    from sentinel_bs_hub.enrollment import secret_hash
+
+    storage = SQLiteStorage(tmp_path / "rotation-revoke.db")
+    storage.initialize()
+    host_id = "00000000-0000-4000-8000-000000000221"
+    _insert_bound_rotation_host(storage, host_id)
+    now = datetime(2026, 9, 21, 19, 20, tzinfo=UTC)
+    rotation_id = "00000000-0000-4000-8000-000000000222"
+    storage.create_attestation_rotation(rotation_id, "81" * 32, host_id, now + timedelta(seconds=60))
+
+    assert storage.revoke_host(
+        host_id,
+        revoked_credential_hash=secret_hash("rotation-revoked"),
+        revoked_at=now,
+    ) is True
+    record = storage.get_attestation_rotation(rotation_id)
+    assert record is not None
+    assert record.state == "aborted"
+    assert record.invalidated_at == now
