@@ -297,3 +297,25 @@ async def test_untrusted_terminal_hint_with_base_digest_is_quarantined(hint):
     assert out.uncertainty_reason == "policy_apply_authorization_quarantine"
     assert out.retry_reconciliation is False
     assert out.defer_reconciliation is True
+
+
+@pytest.mark.asyncio
+async def test_generation_two_trust_rejects_retired_generation_one_attestation_key():
+    old_attestation, signed, envelope, trust, _ = fixture()
+    new_attestation = Ed25519PrivateKey.generate()
+    rotated_trust = HostTrustBinding(
+        HOST,
+        raw_pub(new_attestation),
+        key_id_for_public_key(new_attestation.public_key()),
+        trust.authority_key_id,
+        attestation_generation=2,
+        authority_generation=trust.authority_generation,
+    )
+    coordinator = PolicyApplyCoordinator(
+        Storage(rotated_trust), Sessions(old_attestation, signed)
+    )
+
+    outcome = await coordinator.apply(HOST, envelope, signed, now=NOW)
+
+    assert outcome.status == "unknown"
+    assert outcome.uncertainty_reason == "policy_apply_authorization_quarantine"

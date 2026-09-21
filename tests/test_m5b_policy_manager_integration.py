@@ -543,3 +543,399 @@ async def test_post_write_unknown_reason_is_persisted_and_blocks_auto_reconcile(
     assert still_active is not None
     assert still_active.status == "unknown"
     assert still_active.uncertainty_reason == "policy_apply_state_unknown"
+
+
+
+def _rotation_stage_result(record):
+    from sentinel_bs_agent.runtime import AttestationRotationStageResult
+
+    assert record.target_key_id is not None
+    assert record.activation_nonce is not None
+    return AttestationRotationStageResult(
+        rotation_id=record.rotation_id,
+        state=record.state,
+        expected_generation=record.expected_generation,
+        target_generation=record.target_generation,
+        old_key_id=record.expected_key_id,
+        new_key_id=record.target_key_id,
+        activation_nonce=record.activation_nonce,
+    )
+
+
+def _rotation_state_result(record):
+    from sentinel_bs_agent.runtime import AttestationRotationStateResult
+
+    return AttestationRotationStateResult(
+        rotation_id=record.rotation_id,
+        state=record.state,
+        expected_generation=record.expected_generation,
+        target_generation=record.target_generation,
+        old_key_id=record.expected_key_id,
+        new_key_id=record.target_key_id,
+    )
+
+
+def _rotation_b64u(raw: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _rotation_test_root(tmp_path: Path, *, suffix: str):
+    from sentinel_bs_agent.policy_trust import (
+        finalize_root_trust,
+        load_root_trust,
+        prepare_host_attestation_key,
+    )
+    from sentinel_bs_hub.enrollment import EnrollmentService
+
+    trust_dir = tmp_path / f"rotation-root-{suffix}"
+    trust_dir.mkdir(mode=0o755)
+    public_key, key_id = prepare_host_attestation_key(
+        trust_dir,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    authority = Ed25519PrivateKey.generate()
+    storage = SQLiteStorage(tmp_path / f"rotation-{suffix}.db")
+    storage.initialize()
+    enrollment = EnrollmentService(
+        storage,
+        authority_public_key=_raw_public_key(authority),
+    )
+    enrolled = enrollment.enroll(
+        enrollment.create_token(ttl_seconds=600),
+        f"rotation-{suffix}.blackserv.local",
+        "0.2.0",
+        attestation_public_key=public_key,
+        attestation_key_id=key_id,
+    )
+    finalize_root_trust(
+        trust_dir,
+        host_id=enrolled.host_id,
+        authority_public_key=_raw_public_key(authority),
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    old_trust = load_root_trust(
+        trust_dir,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    return trust_dir, storage, enrollment, enrolled, authority, old_trust
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_e2e_cutover_retries_and_reloaded_generation(tmp_path: Path) -> None:
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from sentinel_bs_agent.main import rotate_root_attestation
+    from sentinel_bs_agent.policy_trust import load_root_trust
+    from sentinel_bs_hub.enrollment import EnrollmentError
+    from sentinel_bs_hub.policy_control import PolicyApplyCoordinator
+    from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV1
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationActivationV1,
+        parse_rotation_token,
+    )
+
+    trust_dir, storage, enrollment, enrolled, authority, old_trust = _rotation_test_root(
+        tmp_path, suffix="cutover"
+    )
+    token = enrollment.create_attestation_rotation_token(
+        enrolled.host_id, ttl_seconds=600
+    )
+    rotation_id, _ = parse_rotation_token(token)
+
+    async def stage(_hub_url, supplied_token, envelope):
+        return _rotation_stage_result(
+            enrollment.stage_attestation_rotation(supplied_token, envelope)
+        )
+
+    async def activate(_hub_url, supplied_token, envelope):
+        return _rotation_state_result(
+            enrollment.activate_attestation_rotation(supplied_token, envelope)
+        )
+
+    async def status(_hub_url, supplied_rotation_id, envelope):
+        return _rotation_state_result(
+            enrollment.attestation_rotation_status(supplied_rotation_id, envelope)
+        )
+
+    rotated = await rotate_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        stage_func=stage,
+        activate_func=activate,
+        status_func=status,
+    )
+
+    hub_trust = storage.get_host_trust(enrolled.host_id)
+    assert hub_trust is not None
+    assert hub_trust.attestation_generation == 2
+    assert hub_trust.attestation_key_id == rotated.attestation_key_id
+    assert hub_trust.attestation_key_id != old_trust.attestation_key_id
+    reloaded = load_root_trust(
+        trust_dir,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    )
+    assert reloaded.attestation_key_id == hub_trust.attestation_key_id
+    generation_payload = json.loads(
+        (trust_dir / "trust-generations.json").read_text(encoding="ascii")
+    )
+    assert generation_payload["attestation_generation"] == 2
+
+    record = storage.get_attestation_rotation(rotation_id)
+    assert record is not None
+    assert record.state == "activated"
+    assert record.activation_nonce is not None
+    assert record.target_key_id == hub_trust.attestation_key_id
+    now = int(time.time())
+    retry_model = AttestationRotationActivationV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        new_attestation_key_id=hub_trust.attestation_key_id,
+        target_generation=2,
+        activation_nonce_b64u=_rotation_b64u(record.activation_nonce),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    retry_envelope = sign_model(
+        reloaded.attestation_private_key,
+        retry_model,
+        key_id=reloaded.attestation_key_id,
+    )
+    retry = enrollment.activate_attestation_rotation(token, retry_envelope)
+    assert retry.state == "activated"
+    assert retry.target_generation == 2
+
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE trust_rotation_tokens SET expires_at = ? WHERE rotation_id = ?",
+            ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), rotation_id),
+        )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        enrollment.activate_attestation_rotation(token, retry_envelope)
+
+    current_config = AgentConfigV1()
+    desired_policy = PolicyDocumentV1(allowed_commands=["hostname"])
+    desired_config = AgentConfigV1.model_validate(desired_policy.model_dump(mode="json"))
+    current = int(time.time())
+    authorization = PolicyApplyAuthorizationV1(
+        request_id="55555555-5555-4555-8555-555555555555",
+        review_id="66666666-6666-4666-8666-666666666666",
+        host_id=enrolled.host_id,
+        authority_key_id=key_id_for_public_key(authority.public_key()),
+        expected_config_digest=sha256_digest(current_config),
+        desired_config_digest=sha256_digest(desired_config),
+        desired_policy_document=desired_policy,
+        base_attestation_digest="a" * 64,
+        issued_at=current - 1,
+        expires_at=current + 30,
+        operator_subject="owner",
+        risk_class="no_expansion",
+    )
+    authorization_envelope = sign_model(
+        authority,
+        authorization,
+        key_id=key_id_for_public_key(authority.public_key()),
+    )
+
+    class _RetiredOldKeySession:
+        async def request_policy_apply(self, host_id, request_id, payload, timeout=15.0):
+            return PolicyApplyResultPayloadV1(
+                request_id=request_id,
+                status="helper_success",
+                observed_config_digest=authorization.desired_config_digest,
+                runtime_config_revision=2,
+            )
+
+        async def request_policy_state(self, host_id, challenge, timeout=15.0):
+            signed = PolicyStateAttestationSignedV1(
+                host_id=enrolled.host_id,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=old_trust.attestation_key_id,
+                config_digest=authorization.desired_config_digest,
+                policy_digest=sha256_digest(desired_policy),
+                config_document=desired_config,
+                issued_at=int(time.time()),
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=sign_model(
+                    old_trust.attestation_private_key,
+                    signed,
+                    key_id=old_trust.attestation_key_id,
+                ),
+            )
+
+    old_key_outcome = await PolicyApplyCoordinator(
+        storage, _RetiredOldKeySession()
+    ).apply(
+        enrolled.host_id,
+        authorization_envelope,
+        authorization,
+    )
+    assert old_key_outcome.status == "unknown"
+    assert old_key_outcome.uncertainty_reason == "policy_apply_authorization_quarantine"
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_e2e_revoke_after_stage_blocks_activation_and_status(tmp_path: Path) -> None:
+    import time
+    from datetime import UTC, datetime
+
+    from sentinel_bs_agent.policy_trust import load_root_trust
+    from sentinel_bs_hub.enrollment import EnrollmentError, secret_hash
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationActivationV1,
+        AttestationRotationStageV1,
+        AttestationRotationStatusProofV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    trust_dir, storage, enrollment, enrolled, _authority, old_trust = _rotation_test_root(
+        tmp_path, suffix="revoke"
+    )
+    target = Ed25519PrivateKey.generate()
+    target_id = key_id_for_public_key(target.public_key())
+    token = enrollment.create_attestation_rotation_token(enrolled.host_id, ttl_seconds=600)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(time.time())
+    stage_model = AttestationRotationStageV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=old_trust.attestation_key_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    staged = enrollment.stage_attestation_rotation(
+        token,
+        sign_model(
+            old_trust.attestation_private_key,
+            stage_model,
+            key_id=old_trust.attestation_key_id,
+        ),
+    )
+    assert staged.state == "staged"
+    assert staged.activation_nonce is not None
+
+    storage.revoke_host(
+        enrolled.host_id,
+        revoked_credential_hash=secret_hash("terminal-rotation-test"),
+        revoked_at=datetime.now(UTC),
+    )
+    invalidated = storage.get_attestation_rotation(rotation_id)
+    assert invalidated is not None
+    assert invalidated.state == "aborted"
+
+    activation = AttestationRotationActivationV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        new_attestation_key_id=target_id,
+        target_generation=2,
+        activation_nonce_b64u=_rotation_b64u(staged.activation_nonce),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        enrollment.activate_attestation_rotation(
+            token, sign_model(target, activation, key_id=target_id)
+        )
+
+    status_model = AttestationRotationStatusProofV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        attestation_key_id=target_id,
+        target_generation=2,
+        client_nonce_b64u=_rotation_b64u(b"\x73" * 32),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        enrollment.attestation_rotation_status(
+            rotation_id,
+            sign_model(target, status_model, key_id=target_id),
+        )
+
+    trust_after = storage.get_host_trust(enrolled.host_id)
+    assert trust_after is not None
+    assert trust_after.attestation_generation == 1
+    assert trust_after.attestation_key_id == old_trust.attestation_key_id
+    assert load_root_trust(
+        trust_dir,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    ).attestation_key_id == old_trust.attestation_key_id
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_e2e_lost_activation_response_converges_without_credential_change(tmp_path: Path) -> None:
+    from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
+    from sentinel_bs_agent.main import rotate_root_attestation
+    from sentinel_bs_agent.policy_trust import load_root_trust
+
+    trust_dir, storage, enrollment, enrolled, _authority, old_trust = _rotation_test_root(
+        tmp_path, suffix="lost-response"
+    )
+    identity_path = tmp_path / "identity.json"
+    save_identity(identity_path, AgentIdentityFile(enrolled.host_id, enrolled.credential))
+    identity_before = identity_path.read_bytes()
+    token = enrollment.create_attestation_rotation_token(enrolled.host_id, ttl_seconds=600)
+    activation_commits = 0
+    status_calls = 0
+
+    async def stage(_hub_url, supplied_token, envelope):
+        return _rotation_stage_result(
+            enrollment.stage_attestation_rotation(supplied_token, envelope)
+        )
+
+    async def activate_then_lose(_hub_url, supplied_token, envelope):
+        nonlocal activation_commits
+        committed = enrollment.activate_attestation_rotation(supplied_token, envelope)
+        assert committed.state == "activated"
+        activation_commits += 1
+        raise RuntimeError("simulated lost activation HTTP response")
+
+    async def status(_hub_url, supplied_rotation_id, envelope):
+        nonlocal status_calls
+        status_calls += 1
+        return _rotation_state_result(
+            enrollment.attestation_rotation_status(supplied_rotation_id, envelope)
+        )
+
+    rotated = await rotate_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        stage_func=stage,
+        activate_func=activate_then_lose,
+        status_func=status,
+    )
+
+    assert activation_commits == 1
+    assert status_calls == 2
+    assert rotated.attestation_key_id != old_trust.attestation_key_id
+    hub_trust = storage.get_host_trust(enrolled.host_id)
+    assert hub_trust is not None
+    assert hub_trust.attestation_generation == 2
+    assert hub_trust.attestation_key_id == rotated.attestation_key_id
+    assert load_root_trust(
+        trust_dir,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    ).attestation_key_id == rotated.attestation_key_id
+    assert identity_path.read_bytes() == identity_before
+    assert load_identity(identity_path) == AgentIdentityFile(
+        enrolled.host_id, enrolled.credential
+    )
