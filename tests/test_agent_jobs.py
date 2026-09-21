@@ -309,3 +309,95 @@ async def test_runner_cache_shrink_keeps_newest_terminal_results() -> None:
 
     await runner.handle_dispatch(_dispatch("job-1"), send)
     assert executor.calls == 4
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_update_callback_runs_only_after_success_result_is_sent() -> None:
+    events: list[object] = []
+
+    class LifecycleExecutor:
+        def with_policy(self, policy):
+            return self
+
+        async def execute(self, request):
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + ("b" * 40) + '","restart_required":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    async def after_update() -> None:
+        events.append("after_update")
+
+    runner = AgentJobRunner(
+        LifecycleExecutor(),
+        max_parallel=1,
+        cache_size=8,
+        after_lifecycle_update=after_update,
+    )
+
+    async def send(message: Envelope) -> None:
+        events.append(message.message_type)
+
+    await runner.handle_dispatch(
+        _dispatch(
+            "job-update",
+            operation="lifecycle_update",
+            args={"release_id": "b" * 40, "archive_sha256": "c" * 64},
+            timeout=120,
+        ),
+        send,
+    )
+
+    assert events == [MessageType.JOB_ACK, MessageType.JOB_RESULT, "after_update"]
+
+
+@pytest.mark.asyncio
+async def test_failed_lifecycle_update_does_not_run_restart_callback() -> None:
+    called = False
+
+    class FailedLifecycleExecutor:
+        def with_policy(self, policy):
+            return self
+
+        async def execute(self, request):
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                exit_code=None,
+                stdout="",
+                stderr="denied",
+                truncated=False,
+                duration_ms=1,
+                error_code="policy_denied",
+            )
+
+    async def after_update() -> None:
+        nonlocal called
+        called = True
+
+    runner = AgentJobRunner(
+        FailedLifecycleExecutor(),
+        max_parallel=1,
+        cache_size=8,
+        after_lifecycle_update=after_update,
+    )
+    sent: list[Envelope] = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    await runner.handle_dispatch(
+        _dispatch(
+            "job-update-fail",
+            operation="lifecycle_update",
+            args={"release_id": "b" * 40, "archive_sha256": "c" * 64},
+            timeout=120,
+        ),
+        send,
+    )
+
+    assert called is False
+    assert JobResultPayload.model_validate(sent[-1].payload).status == "failed"

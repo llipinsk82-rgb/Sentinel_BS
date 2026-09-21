@@ -5,6 +5,7 @@ import re
 
 from fastapi.testclient import TestClient
 
+import sentinel_bs_hub.panel.routes as routes_module
 from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.routes import build_panel_app
 
@@ -13,8 +14,16 @@ HOST_ID = "host-alpha"
 
 
 class _Registry:
-    def __init__(self, status: str = "online") -> None:
+    def __init__(
+        self,
+        status: str = "online",
+        *,
+        capabilities: list[str] | None = None,
+        release_id: str | None = "a" * 40,
+    ) -> None:
         self.status = status
+        self.capabilities = ["heartbeat", "lifecycle_update"] if capabilities is None else capabilities
+        self.release_id = release_id
 
     def public_hosts(self):
         return [
@@ -25,10 +34,10 @@ class _Registry:
                 "agent_version": "0.1.0",
                 "status": self.status,
                 "last_seen_at": None,
-                "capabilities": ["heartbeat"],
+                "capabilities": list(self.capabilities),
                 "capabilities_hash": "caps",
                 "config_revision": 1,
-                "telemetry": {},
+                "telemetry": ({"release_id": self.release_id} if self.release_id else {}),
                 "telemetry_updated_at": None,
             }
         ]
@@ -47,10 +56,29 @@ class _Audit:
 class _Lifecycle:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.update_calls: list[dict[str, str]] = []
 
     async def revoke_host(self, host_id: str, *, actor: str) -> bool:
         self.calls.append((host_id, actor))
         return True
+
+    async def update_host(
+        self,
+        host_id: str,
+        *,
+        release_id: str,
+        archive_sha256: str,
+        actor: str,
+    ):
+        self.update_calls.append(
+            {
+                "host_id": host_id,
+                "release_id": release_id,
+                "archive_sha256": archive_sha256,
+                "actor": actor,
+            }
+        )
+        return object()
 
 
 class _SubjectMiddleware:
@@ -65,7 +93,12 @@ class _SubjectMiddleware:
         await self.app(scope, receive, send)
 
 
-def _client(*, subject: str | None = "owner-sub", status: str = "online"):
+def _client(
+    *,
+    subject: str | None = "owner-sub",
+    status: str = "online",
+    capabilities: list[str] | None = None,
+):
     lifecycle = _Lifecycle()
     security = PolicyManagerSecuritySettings(
         mode="off",
@@ -75,7 +108,7 @@ def _client(*, subject: str | None = "owner-sub", status: str = "online"):
         signing_key_file=None,
     )
     app = build_panel_app(
-        registry=_Registry(status),
+        registry=_Registry(status, capabilities=capabilities),
         jobs=_Jobs(),
         audit=_Audit(),
         storage=None,
@@ -161,4 +194,82 @@ def test_revoke_requires_owner_csrf_and_exact_confirmation() -> None:
 def test_host_revoke_is_allowed_as_audit_filter() -> None:
     client, _ = _client()
     response = client.get("/audit?operation=host_revoke")
+    assert response.status_code == 200
+
+
+def test_owner_lifecycle_host_gets_update_form_for_running_hub_release(monkeypatch) -> None:
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40, raising=False)
+    client, _ = _client()
+
+    page = client.get(f"/hosts/{HOST_ID}")
+
+    assert page.status_code == 200
+    assert f'action="/hosts/{HOST_ID}/update"' in page.text
+    assert ("b" * 40) in page.text
+    assert 'name="archive_sha256"' in page.text
+    assert f'name="confirmation" placeholder="UPDATE {HOST_ID}"' in page.text
+
+
+def test_update_form_is_hidden_without_capability_or_running_hub_release(monkeypatch) -> None:
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40, raising=False)
+    without_capability, _ = _client(capabilities=[])
+    assert f"/hosts/{HOST_ID}/update" not in without_capability.get(f"/hosts/{HOST_ID}").text
+
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: None, raising=False)
+    without_release, _ = _client()
+    assert f"/hosts/{HOST_ID}/update" not in without_release.get(f"/hosts/{HOST_ID}").text
+
+
+def test_update_requires_owner_csrf_exact_confirmation_and_archive_sha(monkeypatch) -> None:
+    release_id = "b" * 40
+    archive_sha256 = "c" * 64
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
+    client, lifecycle = _client()
+    token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
+
+    wrong_confirmation = client.post(
+        f"/hosts/{HOST_ID}/update",
+        data={
+            "lifecycle_csrf_token": token,
+            "confirmation": "UPDATE",
+            "archive_sha256": archive_sha256,
+        },
+        follow_redirects=False,
+    )
+    assert wrong_confirmation.status_code == 400
+
+    invalid_hash = client.post(
+        f"/hosts/{HOST_ID}/update",
+        data={
+            "lifecycle_csrf_token": token,
+            "confirmation": f"UPDATE {HOST_ID}",
+            "archive_sha256": "bad",
+        },
+        follow_redirects=False,
+    )
+    assert invalid_hash.status_code == 400
+
+    accepted = client.post(
+        f"/hosts/{HOST_ID}/update",
+        data={
+            "lifecycle_csrf_token": token,
+            "confirmation": f"UPDATE {HOST_ID}",
+            "archive_sha256": archive_sha256,
+        },
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    assert lifecycle.update_calls == [
+        {
+            "host_id": HOST_ID,
+            "release_id": release_id,
+            "archive_sha256": archive_sha256,
+            "actor": "cf-access:owner-sub",
+        }
+    ]
+
+
+def test_lifecycle_update_is_allowed_as_audit_filter() -> None:
+    client, _ = _client()
+    response = client.get("/audit?operation=lifecycle_update")
     assert response.status_code == 200

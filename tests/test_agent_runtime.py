@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 from websockets.asyncio.server import serve
 
+import sentinel_bs_agent.runtime as runtime_module
 from sentinel_bs_agent.config import ConfigManager
+from sentinel_bs_agent.executor import ExecutionResult, ExecutionStatus
 from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
 from sentinel_bs_agent.runtime import AgentRuntime, ensure_identity
 from sentinel_bs_shared.protocol import Envelope, MessageType
@@ -832,3 +834,99 @@ services:
         "service": "sentinel-agent",
         "action": "is-active",
     }
+
+
+def test_exec_current_agent_uses_selected_release_and_preserves_run_arguments(tmp_path) -> None:
+    release_id = "a" * 40
+    release = tmp_path / "opt/sentinel-bs/releases" / release_id
+    binary = release / "venv/bin/sentinel-bs-agent"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    current = tmp_path / "opt/sentinel-bs/current"
+    current.parent.mkdir(parents=True, exist_ok=True)
+    current.symlink_to(Path("releases") / release_id)
+    calls: list[tuple[str, list[str]]] = []
+
+    runtime_module.exec_current_agent(
+        root=tmp_path,
+        argv=["run", "--config-path", "/etc/sentinel-bs/config.yaml"],
+        execv=lambda path, args: calls.append((path, list(args))),
+    )
+
+    assert calls == [
+        (
+            str(binary.resolve()),
+            [
+                str(binary.resolve()),
+                "run",
+                "--config-path",
+                "/etc/sentinel-bs/config.yaml",
+            ],
+        )
+    ]
+
+
+def test_exec_current_agent_fails_closed_without_canonical_current_release(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="current release unavailable"):
+        runtime_module.exec_current_agent(
+            root=tmp_path,
+            argv=["run"],
+            execv=lambda _path, _args: pytest.fail("execv must not run"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_runtime_wires_lifecycle_restart_after_successful_job_result(tmp_path) -> None:
+    config_path = tmp_path / "config-lifecycle.yaml"
+    config_path.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    snapshot = ConfigManager(config_path).load()
+    restarted = False
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + ("b" * 40) + '","restart_required":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    async def restart() -> None:
+        nonlocal restarted
+        restarted = True
+
+    runtime = AgentRuntime(
+        identity=AgentIdentityFile("host-1", "credential-1"),
+        hostname="os1",
+        hub_ws_url="ws://127.0.0.1:8780/agent/ws",
+        config_manager=ConfigManager(config_path),
+        privileged_client=FakePrivilegedClient(),
+        lifecycle_restart_callback=restart,
+    )
+    runner = runtime._configure_job_runner(snapshot)
+    sent: list[Envelope] = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    await runner.handle_dispatch(
+        Envelope.new(
+            MessageType.JOB_DISPATCH,
+            host_id="host-1",
+            job_id="job-update",
+            payload={
+                "operation": "lifecycle_update",
+                "args": {"release_id": "b" * 40, "archive_sha256": "c" * 64},
+                "timeout_seconds": 120,
+            },
+        ),
+        send,
+    )
+
+    assert [message.message_type for message in sent] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_RESULT,
+    ]
+    assert restarted is True

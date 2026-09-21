@@ -18,6 +18,7 @@ def test_risk_high_for_privileged_or_broad_rw_root():
     base=p()
     assert classify_policy_risk(base,p(allowed_commands=[{'command':'systemctl','privileged':True}]))=='high_risk'
     assert classify_policy_risk(base,p(file_ops={'paths':[{'path':'/','access':'rw'}]}))=='high_risk'
+    assert classify_policy_risk(base,p(features={'lifecycle_update':True}))=='high_risk'
 
 
 

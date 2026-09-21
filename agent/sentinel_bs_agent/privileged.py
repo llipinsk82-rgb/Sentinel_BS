@@ -7,6 +7,7 @@ import os
 import socket
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from sentinel_bs_shared.policy_crypto import (
@@ -20,6 +21,8 @@ from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
+from .lifecycle_update import LifecycleUpdateError, apply_staged_agent_update
+from .policy import PolicyDenied
 from .policy_trust import (
     DEFAULT_TRUST_DIR,
     PolicyApplyStateUnknownError,
@@ -196,7 +199,12 @@ class UnixPrivilegedClient:
         try:
             writer.write(encoded)
             await writer.drain()
-            response = await asyncio.wait_for(reader.readline(), timeout=10)
+            response_timeout = (
+                10.0
+                if request.timeout_seconds is None
+                else min(300.0, max(10.0, float(request.timeout_seconds)))
+            )
+            response = await asyncio.wait_for(reader.readline(), timeout=response_timeout)
             if not response or len(response) > MAX_RESPONSE_BYTES:
                 return _failure("invalid_helper_response", started=started)
             payload = json.loads(response)
@@ -233,6 +241,38 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
 
     # Defense in depth: even a direct socket client cannot choose a config or
     # execution context. The root-owned policy is reloaded for every request.
+    if request.operation == "lifecycle_update":
+        try:
+            policy.require_capability("lifecycle_update")
+        except PolicyDenied as exc:
+            return _failure("policy_denied", stderr=str(exc), started=started)
+        release_id = request.args.get("release_id")
+        archive_sha256 = request.args.get("archive_sha256")
+        if set(request.args) != {"release_id", "archive_sha256"}:
+            return _failure("invalid_request", started=started)
+        try:
+            updated_release = await asyncio.to_thread(
+                apply_staged_agent_update,
+                release_id,
+                archive_sha256,
+            )
+        except LifecycleUpdateError as exc:
+            error_code = str(exc) or "lifecycle_update_failed"
+            return _failure(error_code, started=started)
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=json.dumps(
+                {"release_id": updated_release, "restart_required": True},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            stderr="",
+            truncated=False,
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            error_code=None,
+        )
+
     executor = OperationExecutor(policy, execution_context="privileged")
     return await executor.execute(request)
 
@@ -310,11 +350,14 @@ async def serve_privileged_socket(
     expected_uid: int = 0,
     expected_gid: int = 0,
     inherited_socket: socket.socket | None = None,
+    on_lifecycle_update_success: Callable[[], None] | None = None,
 ) -> asyncio.AbstractServer:
     config = Path(config_path)
     trust = Path(trust_dir)
+    lifecycle_update_lock = asyncio.Lock()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        lifecycle_update_succeeded = False
         try:
             raw = await reader.readline()
             if len(raw) > MAX_REQUEST_BYTES:
@@ -348,8 +391,19 @@ async def serve_privileged_socket(
                         expected_uid=expected_uid, expected_gid=expected_gid,
                     )
                 else:
-                    result = await _execute_root_request(body, config)
+                    is_lifecycle_update = (
+                        isinstance(decoded, dict)
+                        and decoded.get("operation") == "lifecycle_update"
+                    )
+                    if is_lifecycle_update:
+                        async with lifecycle_update_lock:
+                            result = await _execute_root_request(body, config)
+                    else:
+                        result = await _execute_root_request(body, config)
                     response_payload = _result_payload(result)
+                    lifecycle_update_succeeded = (
+                        is_lifecycle_update and result.status is ExecutionStatus.SUCCESS
+                    )
             encoded = json.dumps(
                 response_payload, separators=(",", ":"), ensure_ascii=False
             ).encode("utf-8") + b"\n"
@@ -360,6 +414,8 @@ async def serve_privileged_socket(
                 ).encode("utf-8") + b"\n"
             writer.write(encoded)
             await writer.drain()
+            if lifecycle_update_succeeded and on_lifecycle_update_success is not None:
+                on_lifecycle_update_success()
         except (ConnectionError, OSError, ValueError):
             pass
         finally:
@@ -403,13 +459,15 @@ def _systemd_inherited_socket() -> socket.socket | None:
 
 async def _run_server(socket_path: Path) -> None:
     inherited = _systemd_inherited_socket()
+    lifecycle_update_completed = asyncio.Event()
     server = await serve_privileged_socket(
         socket_path=socket_path,
         config_path=DEFAULT_CONFIG_PATH,
         inherited_socket=inherited,
+        on_lifecycle_update_success=lifecycle_update_completed.set,
     )
     async with server:
-        await server.serve_forever()
+        await lifecycle_update_completed.wait()
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
 from collections.abc import Callable
+from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -20,11 +22,13 @@ class HostLifecycleService:
         sessions: AgentSessionRegistry,
         audit: AuditLog,
         *,
+        jobs: Any | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.storage = storage
         self.sessions = sessions
         self.audit = audit
+        self.jobs = jobs
         self._now = now_fn or (lambda: datetime.now(UTC))
 
     async def revoke_host(self, host_id: str, *, actor: str) -> bool:
@@ -54,3 +58,30 @@ class HostLifecycleService:
             )
         )
         return changed
+
+    async def update_host(
+        self,
+        host_id: str,
+        *,
+        release_id: str,
+        archive_sha256: str,
+        actor: str,
+    ):
+        if self.jobs is None:
+            raise RuntimeError("lifecycle update unavailable")
+        if re.fullmatch(r"[0-9a-f]{40}", release_id) is None:
+            raise ValueError("invalid release id")
+        if re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
+            raise ValueError("invalid archive sha256")
+        if self.storage.get_host(host_id) is None:
+            raise KeyError(host_id)
+        return await self.jobs.submit(
+            host_id,
+            "lifecycle_update",
+            {"release_id": release_id, "archive_sha256": archive_sha256},
+            actor=actor,
+            timeout_seconds=120,
+            idempotency_key=(
+                f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
+            ),
+        )

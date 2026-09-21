@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,3 +90,58 @@ async def test_create_app_wires_lifecycle_to_live_hub_components(tmp_path) -> No
     ) is True
     assert storage.get_host(identity.host_id).status is HostStatus.REVOKED
     assert websocket.closed == [1008]
+
+
+@pytest.mark.asyncio
+async def test_update_host_submits_idempotent_lifecycle_job(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub-update.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    identity = EnrollmentService(storage).enroll(
+        EnrollmentService(storage).create_token(), "os1", "0.1.0"
+    )
+    calls: list[dict[str, object]] = []
+
+    class _Jobs:
+        async def submit(self, host_id, operation, args, **kwargs):
+            calls.append(
+                {
+                    "host_id": host_id,
+                    "operation": operation,
+                    "args": args,
+                    **kwargs,
+                }
+            )
+            return SimpleNamespace(job_id="job-update-1")
+
+    jobs = _Jobs()
+    service = HostLifecycleService(
+        storage,
+        AgentSessionRegistry(),
+        audit,
+        jobs=jobs,
+    )
+    release_id = "a" * 40
+    archive_sha256 = "b" * 64
+
+    result = await service.update_host(
+        identity.host_id,
+        release_id=release_id,
+        archive_sha256=archive_sha256,
+        actor="cf-access:owner-sub",
+    )
+
+    assert result.job_id == "job-update-1"
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["host_id"] == identity.host_id
+    assert call["operation"] == "lifecycle_update"
+    assert call["args"] == {
+        "release_id": release_id,
+        "archive_sha256": archive_sha256,
+    }
+    assert call["actor"] == "cf-access:owner-sub"
+    assert call["timeout_seconds"] == 120
+    assert isinstance(call["idempotency_key"], str)
+    assert str(call["idempotency_key"]).startswith("lifecycle-update-")

@@ -92,6 +92,7 @@ class FeatureSetV1(_StrictModel):
     services: StrictBool = False
     git: StrictBool = False
     heartbeat: StrictBool = False
+    lifecycle_update: StrictBool = False
 
 
 class LimitsV1(_StrictModel):

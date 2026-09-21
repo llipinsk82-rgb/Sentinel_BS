@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+import sentinel_bs_agent.privileged as privileged_module
 from sentinel_bs_agent.executor import ExecutionStatus, OperationRequest
 from sentinel_bs_agent.privileged import (
     MAX_REQUEST_BYTES,
@@ -500,3 +501,170 @@ def test_policy_apply_dispatcher_accepts_v2_authorization(monkeypatch, tmp_path)
         "observed_config_digest": "d" * 64,
     }
     assert seen_models[0] is PolicyApplyAuthorizationV2
+
+
+@pytest.mark.asyncio
+async def test_helper_lifecycle_update_rereads_capability_before_staged_updater(
+    tmp_path, monkeypatch
+) -> None:
+    config = tmp_path / "config-lifecycle-update.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    socket_path = tmp_path / "helper-lifecycle.sock"
+    calls: list[tuple[str, str]] = []
+
+    def fake_update(release_id: str, archive_sha256: str) -> str:
+        calls.append((release_id, archive_sha256))
+        return release_id
+
+    monkeypatch.setattr(privileged_module, "apply_staged_agent_update", fake_update, raising=False)
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    request = OperationRequest(
+        "lifecycle_update",
+        {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        timeout_seconds=120,
+    )
+
+    try:
+        denied = await client.execute(request)
+        config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+        allowed = await client.execute(request)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert denied.status is ExecutionStatus.FAILED
+    assert denied.error_code == "policy_denied"
+    assert calls == [("a" * 40, "b" * 64)]
+    assert allowed.status is ExecutionStatus.SUCCESS
+    assert json.loads(allowed.stdout) == {
+        "release_id": "a" * 40,
+        "restart_required": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_helper_signals_process_shutdown_only_after_successful_lifecycle_update(
+    tmp_path, monkeypatch
+) -> None:
+    config = tmp_path / "config-lifecycle-update-shutdown.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    socket_path = tmp_path / "helper-lifecycle-shutdown.sock"
+    completed = asyncio.Event()
+
+    monkeypatch.setattr(
+        privileged_module,
+        "apply_staged_agent_update",
+        lambda release_id, archive_sha256: release_id,
+        raising=False,
+    )
+    server = await serve_privileged_socket(
+        socket_path=socket_path,
+        config_path=config,
+        on_lifecycle_update_success=completed.set,
+    )
+    client = UnixPrivilegedClient(socket_path)
+
+    try:
+        result = await client.execute(
+            OperationRequest(
+                "lifecycle_update",
+                {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+                timeout_seconds=120,
+            )
+        )
+        await asyncio.wait_for(completed.wait(), timeout=1)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert completed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_privileged_client_uses_operation_timeout_for_lifecycle_update(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "config-lifecycle-timeout.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    socket_path = tmp_path / "helper-lifecycle-timeout.sock"
+    monkeypatch.setattr(
+        privileged_module,
+        "apply_staged_agent_update",
+        lambda release_id, archive_sha256: release_id,
+        raising=False,
+    )
+    observed: list[float] = []
+    original_wait_for = asyncio.wait_for
+
+    async def capture_wait_for(awaitable, timeout):
+        observed.append(float(timeout))
+        return await original_wait_for(awaitable, timeout=2)
+
+    monkeypatch.setattr(privileged_module.asyncio, "wait_for", capture_wait_for)
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    try:
+        result = await client.execute(
+            OperationRequest(
+                "lifecycle_update",
+                {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+                timeout_seconds=120,
+            )
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert 120.0 in observed
+
+
+@pytest.mark.asyncio
+async def test_helper_serializes_concurrent_lifecycle_updates(tmp_path, monkeypatch) -> None:
+    import threading
+    import time as time_module
+
+    config = tmp_path / "config-lifecycle-serial.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    socket_path = tmp_path / "helper-lifecycle-serial.sock"
+    guard = threading.Lock()
+    active = 0
+    maximum = 0
+
+    def staged_update(release_id, archive_sha256):
+        nonlocal active, maximum
+        with guard:
+            active += 1
+            maximum = max(maximum, active)
+        time_module.sleep(0.05)
+        with guard:
+            active -= 1
+        return release_id
+
+    monkeypatch.setattr(privileged_module, "apply_staged_agent_update", staged_update)
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    try:
+        first, second = await asyncio.gather(
+            client.execute(
+                OperationRequest(
+                    "lifecycle_update",
+                    {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+                    timeout_seconds=120,
+                )
+            ),
+            client.execute(
+                OperationRequest(
+                    "lifecycle_update",
+                    {"release_id": "c" * 40, "archive_sha256": "d" * 64},
+                    timeout_seconds=120,
+                )
+            ),
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert first.status is ExecutionStatus.SUCCESS
+    assert second.status is ExecutionStatus.SUCCESS
+    assert maximum == 1

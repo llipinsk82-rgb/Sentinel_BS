@@ -165,3 +165,19 @@ normal=visible
         assert secret not in redacted
     assert "normal=visible" in redacted
     assert redact_text(redacted) == redacted
+
+
+def test_lifecycle_update_summary_records_only_release_and_archive_hash() -> None:
+    summary = safe_args_summary(
+        "lifecycle_update",
+        {
+            "release_id": "a" * 40,
+            "archive_sha256": "b" * 64,
+            "unexpected_secret": "must-not-be-recorded",
+        },
+    )
+    assert summary == {
+        "release_id": "a" * 40,
+        "archive_sha256": "b" * 64,
+    }
+    assert "must-not-be-recorded" not in str(summary)

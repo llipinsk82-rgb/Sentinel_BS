@@ -1333,6 +1333,12 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--defer-enrollment", action="store_true")
     install.add_argument("--policy-trust-bootstrap", action="store_true")
 
+    upgrade = subparsers.add_parser("upgrade")
+    upgrade.add_argument("--source", type=Path, required=True)
+    upgrade.add_argument("--role", choices=["hub", "agent"], required=True)
+    upgrade.add_argument("--root", type=Path, default=Path("/"))
+    upgrade.add_argument("--no-systemctl", action="store_true")
+
     configure = subparsers.add_parser("configure-hub")
     configure.add_argument("--root", type=Path, default=Path("/"))
     configure.add_argument("--no-systemctl", action="store_true")
@@ -1386,6 +1392,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             enrollment_value=enrollment_value,
             defer_enrollment=args.defer_enrollment,
             policy_trust_bootstrap=args.policy_trust_bootstrap,
+            no_systemctl=args.no_systemctl,
+        )
+    elif args.command == "upgrade":
+        result = upgrade_release(
+            args.source,
+            target_root=args.root,
+            role=args.role,
             no_systemctl=args.no_systemctl,
         )
     elif args.command == "configure-hub":

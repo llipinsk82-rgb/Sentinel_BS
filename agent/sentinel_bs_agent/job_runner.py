@@ -19,6 +19,7 @@ from .executor import ExecutionStatus, OperationExecutor, OperationRequest
 from .policy import LocalPolicy
 
 SendEnvelope = Callable[[Envelope], Awaitable[None]]
+LifecycleUpdateCallback = Callable[[], Awaitable[None]]
 
 
 class _ResizableAdmissionGate:
@@ -78,6 +79,7 @@ class AgentJobRunner:
         *,
         max_parallel: int,
         cache_size: int,
+        after_lifecycle_update: LifecycleUpdateCallback | None = None,
     ) -> None:
         if max_parallel <= 0 or cache_size <= 0:
             raise ValueError("max_parallel and cache_size must be positive")
@@ -85,6 +87,7 @@ class AgentJobRunner:
         self._admission = _ResizableAdmissionGate(max_parallel)
         self._cache_size = cache_size
         self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
+        self._after_lifecycle_update = after_lifecycle_update
 
     def set_policy(self, policy: LocalPolicy) -> None:
         self._executor = self._executor.with_policy(policy)
@@ -155,6 +158,12 @@ class AgentJobRunner:
             )
             self._remember(message.job_id, payload)
             await send(self._result_envelope(message, payload))
+            if (
+                dispatch.operation == "lifecycle_update"
+                and result.status is ExecutionStatus.SUCCESS
+                and self._after_lifecycle_update is not None
+            ):
+                await self._after_lifecycle_update()
         finally:
             self._admission.release()
 

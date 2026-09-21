@@ -90,6 +90,7 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
         "services": any(rule.privileged for rule in desired.services.values()),
         "files": any(rule.access == "rw" for rule in desired.file_ops.paths),
         "git": any(rule.access == "rw" for rule in desired.file_ops.paths),
+        "lifecycle_update": True,
     }
     for field in type(desired.features).model_fields:
         if getattr(desired.features,field) and not getattr(base.features,field):

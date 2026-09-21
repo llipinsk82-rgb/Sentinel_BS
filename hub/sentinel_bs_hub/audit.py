@@ -145,6 +145,14 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
             "extra_sha256": _sha256_json(extras) if extras else None,
         }
 
+    if operation == "lifecycle_update":
+        release_id = args.get("release_id")
+        archive_sha256 = args.get("archive_sha256")
+        return {
+            "release_id": release_id if isinstance(release_id, str) else None,
+            "archive_sha256": archive_sha256 if isinstance(archive_sha256, str) else None,
+        }
+
     return {"keys": sorted(str(key) for key in args)}
 
 

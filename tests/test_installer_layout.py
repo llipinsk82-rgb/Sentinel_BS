@@ -1864,3 +1864,16 @@ def test_upgrade_release_agent_rejects_malformed_existing_ws_url_before_switch(t
 
     assert current.resolve() == before_current
     assert not (root / "opt/sentinel-bs/releases" / ("6" * 40)).exists()
+
+
+def test_upgrade_cli_parses_state_preserving_upgrade() -> None:
+    args = build_parser().parse_args([
+        "upgrade",
+        "--role", "agent",
+        "--source", "/var/tmp/release",
+        "--no-systemctl",
+    ])
+    assert args.command == "upgrade"
+    assert args.role == "agent"
+    assert args.source == Path("/var/tmp/release")
+    assert args.no_systemctl is True

@@ -5,6 +5,24 @@
 <div id="host-live" hx-get="{{ panel_base }}/fragments/hosts/{{ view.host.host_id }}" hx-trigger="every 10s" hx-swap="innerHTML">
   {% include "partials/host_jobs.html" %}
 </div>
+{% if lifecycle_can_update %}
+<section class="stack">
+  <div class="notice warning">
+    <strong>Update Agent release</strong>
+    <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. The deterministic archive must already be staged on the host.</p>
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update">
+      <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
+      <label>Pre-staged archive SHA-256
+        <input name="archive_sha256" autocomplete="off" spellcheck="false" required>
+      </label>
+      <label>Type <code>UPDATE {{ view.host.host_id }}</code> to confirm
+        <input name="confirmation" placeholder="UPDATE {{ view.host.host_id }}" autocomplete="off" required>
+      </label>
+      <button type="submit">Update Agent</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 {% if lifecycle_can_revoke %}
 <section class="stack">
   <div class="notice warning">

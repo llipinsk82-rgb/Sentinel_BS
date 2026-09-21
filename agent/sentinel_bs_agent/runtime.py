@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import os
 import random
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,6 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+from sentinel_bs_shared.release_runtime import current_release_id
 from sentinel_bs_shared.protocol import (
     Envelope,
     HeartbeatPayload,
@@ -36,6 +39,36 @@ from .privileged import PolicyControlError, UnixPrivilegedClient
 from .telemetry import collect_host_telemetry, collect_service_health
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
+ExecvFunc = Callable[[str, list[str]], object]
+LifecycleRestartCallback = Callable[[], Awaitable[None]]
+
+
+def exec_current_agent(
+    *,
+    root: str | Path = "/",
+    argv: list[str] | None = None,
+    execv: ExecvFunc = os.execv,
+) -> None:
+    base = Path(root)
+    release_id = current_release_id(base)
+    if release_id is None:
+        raise RuntimeError("current release unavailable")
+    release_root = base / "opt/sentinel-bs/releases" / release_id
+    binary = release_root / "venv/bin/sentinel-bs-agent"
+    try:
+        if binary.is_symlink() or not binary.is_file():
+            raise RuntimeError("current release unavailable")
+        resolved_binary = binary.resolve(strict=True)
+        resolved_release = release_root.resolve(strict=True)
+        resolved_binary.relative_to(resolved_release)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("current release unavailable") from exc
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    execv(str(resolved_binary), [str(resolved_binary), *arguments])
+
+
+async def _default_lifecycle_restart() -> None:
+    exec_current_agent()
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +246,7 @@ class AgentRuntime:
         backoff_sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
         privileged_client: UnixPrivilegedClient | None = None,
+        lifecycle_restart_callback: LifecycleRestartCallback | None = None,
     ) -> None:
         if heartbeat_interval <= 0 or config_poll_interval <= 0 or max_backoff <= 0:
             raise ValueError("runtime intervals must be positive")
@@ -227,6 +261,7 @@ class AgentRuntime:
         self.backoff_sleep_fn = backoff_sleep_fn
         self.monotonic_fn = monotonic_fn
         self.privileged_client = privileged_client or UnixPrivilegedClient()
+        self.lifecycle_restart_callback = lifecycle_restart_callback or _default_lifecycle_restart
         self._session_ready = False
         self._job_runner: AgentJobRunner | None = None
         self._config_publish_lock = asyncio.Lock()
@@ -260,6 +295,7 @@ class AgentRuntime:
                 ),
                 max_parallel=snapshot.policy.limits.max_parallel_jobs,
                 cache_size=snapshot.policy.limits.job_cache_size,
+                after_lifecycle_update=self.lifecycle_restart_callback,
             )
         return self._job_runner
 

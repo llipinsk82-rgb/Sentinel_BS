@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+from sentinel_bs_shared.release_runtime import running_release_id
 
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
@@ -61,7 +62,7 @@ _TEMPLATES = Jinja2Templates(
     directory=_PANEL_DIR / "templates",
     context_processors=[_template_context],
 )
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -148,6 +149,15 @@ class AuditReader(Protocol):
 
 class HostLifecycle(Protocol):
     async def revoke_host(self, host_id: str, *, actor: str) -> bool: ...
+
+    async def update_host(
+        self,
+        host_id: str,
+        *,
+        release_id: str,
+        archive_sha256: str,
+        actor: str,
+    ): ...
 
 
 class PolicyPanelBackend(Protocol):
@@ -370,6 +380,8 @@ def build_panel_app(
         )
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
+        lifecycle_can_update = False
+        lifecycle_update_release_id = running_release_id()
         subject = _request_subject(request)
         if (
             app.state.lifecycle_service is not None
@@ -385,12 +397,25 @@ def build_panel_app(
                 lifecycle_csrf_token = issue_operations_csrf(
                     app.state.lifecycle_csrf_secret, subject
                 )
+                capabilities = host.get("capabilities")
+                telemetry = host.get("telemetry")
+                agent_release_id = (
+                    telemetry.get("release_id") if isinstance(telemetry, dict) else None
+                )
+                lifecycle_can_update = (
+                    isinstance(capabilities, list)
+                    and "lifecycle_update" in capabilities
+                    and lifecycle_update_release_id is not None
+                    and agent_release_id != lifecycle_update_release_id
+                )
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
             {
                 "view": view,
                 "lifecycle_can_revoke": lifecycle_can_revoke,
+                "lifecycle_can_update": lifecycle_can_update,
+                "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
             },
         )
@@ -420,6 +445,59 @@ def build_panel_app(
             await service.revoke_host(host_id, actor=actor)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
+            status_code=303,
+        )
+
+    @app.post("/hosts/{host_id}/update")
+    async def host_update(request: Request, host_id: str):
+        service = app.state.lifecycle_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="lifecycle unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        try:
+            actor = app.state.policy_security.require_owner(subject)
+        except PolicySecurityError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        fields = await _urlencoded_fields(request)
+        token = _one_field(fields, "lifecycle_csrf_token")
+        try:
+            verify_operations_csrf(app.state.lifecycle_csrf_secret, subject, token)
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        confirmation = _one_field(fields, "confirmation")
+        if confirmation != f"UPDATE {host_id}":
+            raise HTTPException(status_code=400, detail="confirmation required")
+        archive_sha256 = _one_field(fields, "archive_sha256")
+        if len(archive_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in archive_sha256):
+            raise HTTPException(status_code=400, detail="invalid archive sha256")
+        release_id = running_release_id()
+        if release_id is None:
+            raise HTTPException(status_code=409, detail="hub release unavailable")
+        host = _find_host(registry.public_hosts(), host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        capabilities = host.get("capabilities")
+        if (
+            str(host.get("status") or "") in {"disabled", "revoked"}
+            or not isinstance(capabilities, list)
+            or "lifecycle_update" not in capabilities
+        ):
+            raise HTTPException(status_code=409, detail="lifecycle update unavailable")
+        try:
+            await service.update_host(
+                host_id,
+                release_id=release_id,
+                archive_sha256=archive_sha256,
+                actor=actor,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown host") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid lifecycle update") from exc
         return RedirectResponse(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,

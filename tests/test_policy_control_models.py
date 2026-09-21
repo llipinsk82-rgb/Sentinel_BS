@@ -35,6 +35,7 @@ def test_agent_config_v1_defaults_are_explicit_and_strict() -> None:
         "services": False,
         "git": False,
         "heartbeat": False,
+        "lifecycle_update": False,
     }
     assert config.limits.model_dump() == {
         "max_timeout_seconds": 120,
@@ -225,13 +226,13 @@ def test_agent_config_v1_known_canonical_fixture() -> None:
         b'{"agent":{"label":"os2"},"allowed_commands":['
         b'{"allowed_subcommands":null,"command":"echo","privileged":false},'
         b'{"allowed_subcommands":["restart","status"],"command":"systemctl","privileged":true}],'
-        b'"features":{"exec":true,"files":true,"git":true,"heartbeat":true,"script_run":false,"services":true},'
+        b'"features":{"exec":true,"files":true,"git":true,"heartbeat":true,"lifecycle_update":false,"script_run":false,"services":true},'
         b'"file_ops":{"paths":[{"access":"r","path":"/etc"},{"access":"rw","path":"/opt/app"}]},'
         b'"limits":{"job_cache_size":128,"max_output_bytes":65536,"max_parallel_jobs":2,"max_read_bytes":262144,"max_timeout_seconds":120,"max_write_bytes":262144},'
         b'"services":{"app":{"actions":["restart","status"],"privileged":true,"unit":"blackserv-app.service"}}}'
     )
     assert policy_control.canonical_bytes(config) == expected
-    assert policy_control.sha256_digest(config) == "51e36fd77034315846dc032123eb0b7cc11c9acf16272dc1219d8dde2cd0cb81"
+    assert policy_control.sha256_digest(config) == "dba9107433d56f98bf7baddc2e0b160d627834846094e62be72f88650ae2e750"
 
 
 def test_agent_config_v1_enforces_spec_upper_bounds() -> None:

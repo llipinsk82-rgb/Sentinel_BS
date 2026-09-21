@@ -119,6 +119,7 @@ class OperationExecutor:
                 "edit": self._edit,
                 "service": self._service,
                 "git": self._git,
+                "lifecycle_update": self._lifecycle_update,
             }.get(request.operation)
             if handler is None:
                 return self._failure_result("unsupported_operation", started)
@@ -139,6 +140,38 @@ class OperationExecutor:
         if requested <= 0:
             raise ValueError("timeout_seconds must be positive")
         return min(float(requested), maximum)
+
+    async def _lifecycle_update(
+        self, request: OperationRequest, started: float
+    ) -> ExecutionResult:
+        self.policy.require_capability("lifecycle_update")
+        if set(request.args) != {"release_id", "archive_sha256"}:
+            raise ValueError("lifecycle_update requires release_id and archive_sha256")
+        release_id = request.args.get("release_id")
+        archive_sha256 = request.args.get("archive_sha256")
+        if (
+            not isinstance(release_id, str)
+            or len(release_id) != 40
+            or any(char not in "0123456789abcdef" for char in release_id)
+        ):
+            raise ValueError("invalid lifecycle release_id")
+        if (
+            not isinstance(archive_sha256, str)
+            or len(archive_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in archive_sha256)
+        ):
+            raise ValueError("invalid lifecycle archive_sha256")
+        if self.execution_context == "privileged":
+            raise PolicyDenied("lifecycle update requires dedicated helper path")
+        if self.privileged_client is None:
+            return self._failure_result("privileged_helper_unavailable", started)
+        return await self.privileged_client.execute(
+            OperationRequest(
+                operation="lifecycle_update",
+                args={"release_id": release_id, "archive_sha256": archive_sha256},
+                timeout_seconds=self._effective_timeout(request.timeout_seconds),
+            )
+        )
 
     async def _exec(self, request: OperationRequest, started: float) -> ExecutionResult:
         argv = request.args.get("argv")

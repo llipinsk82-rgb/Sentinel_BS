@@ -1524,3 +1524,52 @@ async def test_privileged_edit_rejects_fifo_without_blocking(tmp_path, mode, ext
     assert result.error_code == "policy_denied"
     assert not helper.is_alive()
     assert not had_to_unblock.is_set()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_update_routes_only_through_privileged_helper(tmp_path) -> None:
+    config = tmp_path / "lifecycle.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    policy = ConfigManager(config).load().policy
+    captured: list[OperationRequest] = []
+
+    class FakePrivilegedClient:
+        async def execute(self, request: OperationRequest) -> ExecutionResult:
+            captured.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + ("b" * 40) + '"}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    request = OperationRequest(
+        "lifecycle_update",
+        {"release_id": "b" * 40, "archive_sha256": "c" * 64},
+        timeout_seconds=120,
+    )
+    result = await OperationExecutor(
+        policy, privileged_client=FakePrivilegedClient()
+    ).execute(request)
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert captured == [request]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_update_is_denied_without_capability(tmp_path) -> None:
+    config = tmp_path / "no-lifecycle.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    policy = ConfigManager(config).load().policy
+
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "lifecycle_update",
+            {"release_id": "b" * 40, "archive_sha256": "c" * 64},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"

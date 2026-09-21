@@ -169,3 +169,17 @@ def test_production_profiles_include_operator_guidance_without_fetch_authority()
         assert "security" in raw, profile.name
         assert snapshot.managed_config.security.trusted_fetch_hosts == (), profile.name
         assert snapshot.managed_config.security.file_url_timeout_seconds == 15, profile.name
+
+
+def test_lifecycle_update_is_strict_managed_capability(tmp_path) -> None:
+    path = tmp_path / "config-lifecycle-update.yaml"
+    path.write_text(
+        "features:\n  lifecycle_update: true\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    snapshot = ConfigManager(path).load()
+
+    assert snapshot.policy_manager_compatible is True
+    assert snapshot.managed_config is not None
+    assert snapshot.capabilities == ["heartbeat", "lifecycle_update"]
+    assert snapshot.policy.capabilities == frozenset({"heartbeat", "lifecycle_update"})

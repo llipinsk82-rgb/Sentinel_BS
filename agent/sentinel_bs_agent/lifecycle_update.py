@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import Callable
+
+from sentinel_bs_shared.release_runtime import current_release_id, running_release_id
+
+
+_MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+_MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
+_MAX_MEMBERS = 20_000
+_INSTALL_TIMEOUT_SECONDS = 300
+
+
+class LifecycleUpdateError(RuntimeError):
+    pass
+
+
+InstallerRunner = Callable[[Path], Path]
+
+
+def _lower_hex(value: object, length: int) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != length
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise LifecycleUpdateError("invalid_update_request")
+    return value
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _validate_archive_file(
+    archive: Path,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+) -> None:
+    try:
+        info = archive.lstat()
+    except OSError as exc:
+        raise LifecycleUpdateError("archive_unavailable") from exc
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or stat.S_IMODE(info.st_mode) != 0o600
+        or info.st_uid != expected_uid
+        or info.st_gid != expected_gid
+        or info.st_nlink != 1
+    ):
+        raise LifecycleUpdateError("archive_permissions")
+    if info.st_size <= 0 or info.st_size > _MAX_ARCHIVE_BYTES:
+        raise LifecycleUpdateError("archive_size_invalid")
+
+
+def _safe_member_name(name: str, expected_root: str) -> None:
+    path = PurePosixPath(name)
+    if (
+        not name
+        or path.is_absolute()
+        or ".." in path.parts
+        or "." in path.parts
+        or not path.parts
+        or path.parts[0] != expected_root
+    ):
+        raise LifecycleUpdateError("archive_layout_invalid")
+
+
+def _extract_verified_layout(
+    archive: Path,
+    destination: Path,
+    *,
+    release_id: str,
+) -> Path:
+    expected_root = f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+            if not members or len(members) > _MAX_MEMBERS:
+                raise LifecycleUpdateError("archive_layout_invalid")
+            seen: set[str] = set()
+            total_size = 0
+            for member in members:
+                _safe_member_name(member.name, expected_root)
+                if member.name in seen:
+                    raise LifecycleUpdateError("archive_layout_invalid")
+                seen.add(member.name)
+                if member.islnk() or member.ischr() or member.isblk() or member.isfifo():
+                    raise LifecycleUpdateError("archive_layout_invalid")
+                if not (member.isfile() or member.isdir()):
+                    raise LifecycleUpdateError("archive_layout_invalid")
+                if member.isfile():
+                    total_size += member.size
+                    if member.size < 0 or total_size > _MAX_EXTRACTED_BYTES:
+                        raise LifecycleUpdateError("archive_size_invalid")
+            tar.extractall(destination, members=members, filter="data")
+    except LifecycleUpdateError:
+        raise
+    except (OSError, tarfile.TarError, tarfile.FilterError) as exc:
+        raise LifecycleUpdateError("archive_extract_failed") from exc
+
+    source = destination / expected_root
+    manifest = source / "manifest.json"
+    try:
+        if manifest.is_symlink() or not manifest.is_file():
+            raise LifecycleUpdateError("release_manifest_invalid")
+        document = json.loads(manifest.read_text(encoding="utf-8"))
+    except LifecycleUpdateError:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise LifecycleUpdateError("release_manifest_invalid") from exc
+    if not isinstance(document, dict) or document.get("release_id") != release_id:
+        raise LifecycleUpdateError("release_id_mismatch")
+    return source
+
+
+def _default_installer_runner(source: Path) -> Path:
+    running = running_release_id()
+    if running is None:
+        raise LifecycleUpdateError("running_release_unknown")
+    running_root = Path("/opt/sentinel-bs/releases") / running
+    installer = running_root / "install.py"
+    try:
+        info = installer.lstat()
+    except OSError as exc:
+        raise LifecycleUpdateError("installer_unavailable") from exc
+    if not stat.S_ISREG(info.st_mode) or installer.is_symlink():
+        raise LifecycleUpdateError("installer_unavailable")
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(installer),
+                "upgrade",
+                "--source",
+                str(source),
+                "--role",
+                "agent",
+                "--no-systemctl",
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=_INSTALL_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise LifecycleUpdateError("installer_failed") from exc
+    if completed.returncode != 0:
+        raise LifecycleUpdateError("installer_failed")
+    selected = current_release_id()
+    if selected is None:
+        raise LifecycleUpdateError("installer_result_unknown")
+    return Path("/opt/sentinel-bs/releases") / selected
+
+
+def apply_staged_agent_update(
+    release_id: str,
+    archive_sha256: str,
+    *,
+    staging_dir: str | Path = "/var/tmp",
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+    installer_runner: InstallerRunner | None = None,
+) -> str:
+    release = _lower_hex(release_id, 40)
+    expected_hash = _lower_hex(archive_sha256, 64)
+    staging = Path(staging_dir)
+    archive = staging / f"sentinel-bs-{release[:12]}-linux-x86_64.tar.gz"
+    _validate_archive_file(
+        archive,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+    )
+    try:
+        actual_hash = _sha256(archive)
+    except OSError as exc:
+        raise LifecycleUpdateError("archive_unavailable") from exc
+    if actual_hash != expected_hash:
+        raise LifecycleUpdateError("archive_hash_mismatch")
+
+    runner = installer_runner or _default_installer_runner
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix=".sentinel-bs-update-", dir=staging
+        ) as temp_dir:
+            source = _extract_verified_layout(
+                archive,
+                Path(temp_dir),
+                release_id=release,
+            )
+            installed = Path(runner(source))
+    except LifecycleUpdateError:
+        raise
+    except Exception as exc:
+        raise LifecycleUpdateError("installer_failed") from exc
+    if installed.name != release:
+        raise LifecycleUpdateError("installer_result_mismatch")
+    return release

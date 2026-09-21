@@ -205,7 +205,7 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
-    lifecycle = HostLifecycleService(storage, sessions, jobs.audit)
+    lifecycle = HostLifecycleService(storage, sessions, jobs.audit, jobs=jobs)
     policy_recovery_tasks: set[asyncio.Task[object]] = set()
 
     def _consume_policy_recovery(task: asyncio.Task[object]) -> None:

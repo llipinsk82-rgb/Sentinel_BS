@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+
+from sentinel_bs_agent.lifecycle_update import LifecycleUpdateError, apply_staged_agent_update
+from tools.sentinel_bs_release import create_archive, verify_manifest, write_manifest
+
+
+def _staged_archive(tmp_path: Path, release_id: str) -> tuple[Path, str]:
+    root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    root.mkdir()
+    (root / "payload.txt").write_text("fixture\n", encoding="utf-8")
+    write_manifest(root, release_id=release_id)
+    archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
+    create_archive(root, archive)
+    archive.chmod(0o600)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    return archive, digest
+
+
+def test_apply_staged_agent_update_verifies_archive_before_installer(tmp_path) -> None:
+    release_id = "a" * 40
+    _archive, digest = _staged_archive(tmp_path, release_id)
+    seen: list[Path] = []
+
+    def installer(source: Path) -> Path:
+        seen.append(source)
+        assert verify_manifest(source)["release_id"] == release_id
+        return Path("/opt/sentinel-bs/releases") / release_id
+
+    result = apply_staged_agent_update(
+        release_id,
+        digest,
+        staging_dir=tmp_path,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+        installer_runner=installer,
+    )
+
+    assert result == release_id
+    assert len(seen) == 1
+
+
+def test_apply_staged_agent_update_rejects_nonprivate_archive_mode(tmp_path) -> None:
+    release_id = "b" * 40
+    archive, digest = _staged_archive(tmp_path, release_id)
+    archive.chmod(0o644)
+
+    with pytest.raises(LifecycleUpdateError, match="archive_permissions"):
+        apply_staged_agent_update(
+            release_id,
+            digest,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=lambda _source: pytest.fail("installer must not run"),
+        )
+
+
+def test_apply_staged_agent_update_rejects_archive_hash_mismatch(tmp_path) -> None:
+    release_id = "c" * 40
+    _archive, _digest = _staged_archive(tmp_path, release_id)
+
+    with pytest.raises(LifecycleUpdateError, match="archive_hash_mismatch"):
+        apply_staged_agent_update(
+            release_id,
+            "0" * 64,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=lambda _source: pytest.fail("installer must not run"),
+        )
+
+
+def test_apply_staged_agent_update_rejects_manifest_release_mismatch(tmp_path) -> None:
+    staged_release_id = "d" * 40
+    requested_release_id = "d" * 12 + "e" * 28
+    _archive, digest = _staged_archive(tmp_path, staged_release_id)
+
+    with pytest.raises(LifecycleUpdateError, match="release_id_mismatch"):
+        apply_staged_agent_update(
+            requested_release_id,
+            digest,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=lambda _source: pytest.fail("installer must not run"),
+        )
+
+
+def test_apply_staged_agent_update_rejects_symlink_members(tmp_path) -> None:
+    release_id = "e" * 40
+    root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    root.mkdir()
+    (root / "payload.txt").write_text("fixture\n", encoding="utf-8")
+    (root / "payload-link").symlink_to("payload.txt")
+    write_manifest(root, release_id=release_id)
+    archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
+    create_archive(root, archive)
+    archive.chmod(0o600)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    with pytest.raises(LifecycleUpdateError, match="archive_layout_invalid"):
+        apply_staged_agent_update(
+            release_id,
+            digest,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=lambda _source: pytest.fail("installer must not run"),
+        )
