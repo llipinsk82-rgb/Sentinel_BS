@@ -148,10 +148,14 @@
 **Files:** installer/CLI/enrollment/trust/panel lifecycle modules + tests.
 
 - [ ] Pin install/enroll/update/rollback/decommission/rotation/recovery state machine in tests.
+  - [x] Slice 7A: host terminal lifecycle is fail-closed. `DISABLED`/`REVOKED` credentials cannot authenticate or revive runtime state; already-connected sessions are fenced on every subsequent message. Revoke atomically tombstones the credential and consumes outstanding trust-migration tokens.
 - [ ] Add version/update visibility and safe config-preserving update action.
 - [ ] Add host decommission/remove and trust rotation/recovery workflows with audit.
+  - [x] Slice 7A: owner-only soft decommission/revoke is available on Host Detail with subject-bound CSRF and literal `REVOKE <host_id>` confirmation. Revocation closes the live session and emits `host_revoke` audit evidence. Physical DB deletion is intentionally not used so historical jobs/audit/host identity remain available; explicit purge/remove remains open only if the product spec requires destructive erasure.
+  - [ ] Trust/credential rotation and recovery workflow remains open.
 - [ ] Verify break-glass can recover a bad Hub/Agent release without SentinelX.
 - [ ] Deterministic A/B + offline install/upgrade/rollback gates.
+- [x] Slice 7A verification: focused lifecycle/panel gate `14/14 PASS` x2; affected auth/enrollment/storage/session/broker/panel/package gate `216/216 PASS` x2 in required root read-context; full source `761/761 PASS` on Python 3.12 and `761/761 PASS` on Python 3.13; pip/compileall/systemd/diff hygiene PASS.
 
 ### Task 8: Whole-product acceptance + continuous Codex closure
 
