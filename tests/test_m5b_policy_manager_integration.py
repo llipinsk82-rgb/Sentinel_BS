@@ -939,3 +939,291 @@ async def test_attestation_rotation_e2e_lost_activation_response_converges_witho
     assert load_identity(identity_path) == AgentIdentityFile(
         enrolled.host_id, enrolled.credential
     )
+
+
+@pytest.mark.asyncio
+async def test_authority_campaign_mixed_fleet_cutover_restart_and_new_enrollment(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from sentinel_bs_hub.authority_keys import AuthorityKeyUnavailable, PolicyAuthorityKeyStore
+    from sentinel_bs_hub.enrollment import EnrollmentService
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyConfirmationBindingV1,
+        SignatureEnvelopeV1,
+        SignatureValidationError,
+        verify_signed_model,
+    )
+
+    storage = SQLiteStorage(tmp_path / "authority-campaign.db")
+    storage.initialize()
+    old = Ed25519PrivateKey.from_private_bytes(b"\xb1" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\xb2" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+
+    security = tmp_path / "authority-campaign-security"
+    security.mkdir(mode=0o700)
+    signing = security / "policy-signing.seed"
+    signing.write_bytes(_raw_private_key(old))
+    signing.chmod(0o640)
+    key_store = PolicyAuthorityKeyStore(signing)
+    storage.ensure_authority_state(old_id)
+    target_public, target_id = key_store.stage_next_seed(_raw_private_key(new))
+    assert target_id == new_id
+    campaign_id = "00000000-0000-4000-8000-000000000701"
+    storage.stage_authority_campaign(
+        campaign_id, new_id, target_public, 2, datetime.now(UTC)
+    )
+
+    enrollment = EnrollmentService(
+        storage,
+        authority_provider=lambda: key_store.load(storage).canonical_public_binding(),
+    )
+
+    def enroll_trusted(suffix: int):
+        host_key = Ed25519PrivateKey.from_private_bytes(bytes([suffix]) * 32)
+        result = enrollment.enroll(
+            enrollment.create_token(),
+            f"campaign-{suffix}.example",
+            "0.2.0",
+            attestation_public_key=_raw_public_key(host_key),
+            attestation_key_id=key_id_for_public_key(host_key.public_key()),
+        )
+        assert result.authority_key_id == old_id
+        return result, host_key
+
+    host_a, _ = enroll_trusted(0x31)
+    host_b, _ = enroll_trusted(0x32)
+
+    def activate_host(host_id: str, marker: int) -> None:
+        now = datetime.now(UTC)
+        rotation_id = f"00000000-0000-4000-8000-{marker:012d}"
+        storage.create_authority_rotation(
+            rotation_id,
+            f"{marker:064x}"[-64:],
+            host_id,
+            now + timedelta(minutes=5),
+            now=now,
+        )
+        staged = storage.stage_authority_rotation(
+            rotation_id,
+            f"{marker:064x}"[-64:],
+            host_id,
+            now,
+            expected_generation=1,
+            target_generation=2,
+            expected_key_id=old_id,
+            target_key_id=new_id,
+            activation_nonce=bytes([marker % 251 + 1]) * 32,
+        )
+        assert staged is not None and staged.state == "staged"
+        activated = storage.activate_authority_rotation(
+            rotation_id,
+            f"{marker:064x}"[-64:],
+            host_id,
+            now,
+            target_generation=2,
+            target_key_id=new_id,
+            activation_nonce=bytes([marker % 251 + 1]) * 32,
+        )
+        assert activated is not None and activated.state == "activated"
+
+    activate_host(host_a.host_id, 711)
+    ring = key_store.load(storage)
+    assert set(ring.signers) == {old_id, new_id}
+
+    service = PolicyControlService(
+        storage,
+        object(),
+        None,
+        authority_keyring_provider=lambda: key_store.load(storage),
+    )
+    current = AgentConfigV1()
+    desired = AgentConfigV1.model_validate(
+        {**current.model_dump(mode="json"), "allowed_commands": ["hostname"]}
+    )
+
+    async def fake_attest(host_id: str, *, now: int | None = None):
+        return VerifiedPolicyState(
+            host_id=host_id,
+            config_digest=sha256_digest(current),
+            policy_digest=sha256_digest(current.policy_document()),
+            config_document=current,
+            policy_document=current.policy_document(),
+            attestation_digest="d" * 64,
+            attested_at=2_000_000_000,
+        )
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review_a = await service.review_config(host_a.host_id, desired, "owner", now=2_000_000_000)
+    review_b = await service.review_config(host_b.host_id, desired, "owner", now=2_000_000_000)
+    env_a = SignatureEnvelopeV1.model_validate_json(review_a.confirmation_token)
+    env_b = SignatureEnvelopeV1.model_validate_json(review_b.confirmation_token)
+    assert env_a.key_id == new_id
+    assert env_b.key_id == old_id
+    verify_signed_model(new.public_key(), env_a, PolicyConfirmationBindingV1)
+    verify_signed_model(old.public_key(), env_b, PolicyConfirmationBindingV1)
+    with pytest.raises(SignatureValidationError):
+        verify_signed_model(old.public_key(), env_a, PolicyConfirmationBindingV1)
+
+    newcomer, _ = enroll_trusted(0x33)
+    assert storage.get_host_trust(newcomer.host_id).authority_key_id == old_id
+    assert storage.promote_authority_campaign(campaign_id, datetime.now(UTC)) is None
+
+    activate_host(host_b.host_id, 712)
+    assert storage.promote_authority_campaign(campaign_id, datetime.now(UTC)) is None
+    activate_host(newcomer.host_id, 713)
+
+    promoted = storage.promote_authority_campaign(campaign_id, datetime.now(UTC))
+    assert promoted is not None
+    assert promoted.canonical_key_id == new_id
+    assert promoted.canonical_generation == 2
+
+    # DB promotion is authoritative even before filenames are normalized.
+    restarted_ring = PolicyAuthorityKeyStore(signing).load(storage)
+    assert restarted_ring.canonical_key_id == new_id
+    assert restarted_ring.canonical_generation == 2
+    assert set(restarted_ring.signers) == {new_id}
+    with pytest.raises(AuthorityKeyUnavailable):
+        restarted_ring.signer_for(old_id)
+
+    key_store.finalize_promoted_files(new_id)
+    normalized_ring = PolicyAuthorityKeyStore(signing).load(storage)
+    assert set(normalized_ring.signers) == {new_id}
+    assert key_store.previous_public_binding()[1] == old_id
+    assert not key_store.next_path.exists()
+
+    post_key = Ed25519PrivateKey.from_private_bytes(b"\x34" * 32)
+    post = enrollment.enroll(
+        enrollment.create_token(),
+        "post-campaign.example",
+        "0.2.0",
+        attestation_public_key=_raw_public_key(post_key),
+        attestation_key_id=key_id_for_public_key(post_key.public_key()),
+    )
+    assert post.authority_key_id == new_id
+    assert storage.get_host_trust(post.host_id).authority_generation == 2
+
+
+def test_authority_campaign_promotion_fences_all_uncertain_policy_states(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sentinel_bs_hub.models import HostRecord, HostStatus
+
+    active_statuses = (
+        "applying",
+        "unknown",
+        "applied_after_unknown_awaiting_owner_ack",
+        "conflict_after_unknown_awaiting_owner_resolution",
+    )
+
+    for index, active_status in enumerate(active_statuses, start=1):
+        storage = SQLiteStorage(tmp_path / f"promotion-fence-{index}.db")
+        storage.initialize()
+        old = Ed25519PrivateKey.from_private_bytes(bytes([0x40 + index]) * 32)
+        new = Ed25519PrivateKey.from_private_bytes(bytes([0x50 + index]) * 32)
+        old_id = key_id_for_public_key(old.public_key())
+        new_id = key_id_for_public_key(new.public_key())
+        storage.ensure_authority_state(old_id)
+        campaign_id = f"00000000-0000-4000-8000-{800 + index:012d}"
+        storage.stage_authority_campaign(
+            campaign_id, new_id, _raw_public_key(new), 2, datetime.now(UTC)
+        )
+        host_id = f"00000000-0000-4000-8000-{900 + index:012d}"
+        storage.create_host(
+            HostRecord(
+                host_id=host_id,
+                hostname=f"fence-{index}.example",
+                label=None,
+                agent_version="0.2.0",
+                credential_hash=f"{index:064x}"[-64:],
+                status=HostStatus.OFFLINE,
+                capabilities=[],
+                capabilities_hash="caps",
+                config_revision=1,
+            )
+        )
+        with storage.connect() as connection:
+            connection.execute(
+                """
+                UPDATE hosts SET attestation_public_key=?, attestation_key_id=?,
+                    authority_key_id=?, attestation_generation=1, authority_generation=2
+                WHERE host_id=?
+                """,
+                (
+                    bytes([0x60 + index]) * 32,
+                    "ed25519-sha256:" + f"{0x60 + index:02x}" * 32,
+                    new_id,
+                    host_id,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO policy_applies (
+                    apply_id, review_id, host_id, expected_config_digest,
+                    desired_config_digest, actor_subject, status, created_at,
+                    uncertainty_reason, authorization_expires_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    f"00000000-0000-4000-8000-{1000 + index:012d}",
+                    f"00000000-0000-4000-8000-{1100 + index:012d}",
+                    host_id,
+                    "a" * 64,
+                    "b" * 64,
+                    "owner",
+                    active_status,
+                    datetime.now(UTC).isoformat(),
+                    None,
+                    None,
+                ),
+            )
+        assert storage.promote_authority_campaign(campaign_id, datetime.now(UTC)) is None
+
+    # Outstanding issued/staged rotation independently blocks promotion.
+    storage = SQLiteStorage(tmp_path / "promotion-outstanding.db")
+    storage.initialize()
+    old = Ed25519PrivateKey.from_private_bytes(b"\x61" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x62" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    storage.ensure_authority_state(old_id)
+    campaign_id = "00000000-0000-4000-8000-000000000880"
+    storage.stage_authority_campaign(
+        campaign_id, new_id, _raw_public_key(new), 2, datetime.now(UTC)
+    )
+    enrollment = EnrollmentService(storage, authority_public_key=_raw_public_key(old))
+    host_key = Ed25519PrivateKey.from_private_bytes(b"\x63" * 32)
+    host = enrollment.enroll(
+        enrollment.create_token(),
+        "outstanding.example",
+        "0.2.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+    now = datetime.now(UTC)
+    storage.create_authority_rotation(
+        "00000000-0000-4000-8000-000000000881",
+        "88" * 32,
+        host.host_id,
+        now + timedelta(minutes=5),
+        now=now,
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE hosts SET authority_key_id=?, authority_generation=2 WHERE host_id=?",
+            (new_id, host.host_id),
+        )
+    assert storage.promote_authority_campaign(campaign_id, now) is None
+
+    # Revoked hosts are terminal and their outstanding rows are invalidated.
+    from sentinel_bs_hub.enrollment import secret_hash
+    storage.revoke_host(
+        host.host_id,
+        revoked_credential_hash=secret_hash("revoked-campaign-host"),
+        revoked_at=now,
+    )
+    promoted = storage.promote_authority_campaign(campaign_id, now)
+    assert promoted is not None and promoted.canonical_key_id == new_id

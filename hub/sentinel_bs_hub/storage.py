@@ -1083,6 +1083,13 @@ class SQLiteStorage:
             if datetime.fromisoformat(row["expires_at"]) < now:
                 connection.rollback()
                 return None
+            authority_generation = (
+                self._canonical_authority_generation_in_transaction(
+                    connection, authority_key_id
+                )
+                if authority_key_id is not None
+                else 0
+            )
             connection.execute(
                 """
                 INSERT INTO hosts (
@@ -1100,7 +1107,7 @@ class SQLiteStorage:
                     host.capabilities_hash, host.config_revision,
                     attestation_public_key, attestation_key_id, authority_key_id,
                     1 if attestation_public_key is not None else 0,
-                    1 if authority_key_id is not None else 0,
+                    authority_generation,
                 ),
             )
             connection.execute(
@@ -1293,14 +1300,23 @@ class SQLiteStorage:
             ):
                 connection.rollback()
                 return False
+            authority_generation = self._canonical_authority_generation_in_transaction(
+                connection, authority_key_id
+            )
             connection.execute(
                 """
                 UPDATE hosts
                 SET attestation_public_key = ?, attestation_key_id = ?, authority_key_id = ?,
-                    attestation_generation = 1, authority_generation = 1
+                    attestation_generation = 1, authority_generation = ?
                 WHERE host_id = ?
                 """,
-                (attestation_public_key, attestation_key_id, authority_key_id, host_id),
+                (
+                    attestation_public_key,
+                    attestation_key_id,
+                    authority_key_id,
+                    authority_generation,
+                    host_id,
+                ),
             )
             connection.execute(
                 "UPDATE trust_migration_tokens SET consumed_at = ? WHERE token_hash = ?",
@@ -1943,6 +1959,20 @@ class SQLiteStorage:
             """,
             (now.isoformat(), now.isoformat()),
         )
+
+    @staticmethod
+    def _canonical_authority_generation_in_transaction(
+        connection: sqlite3.Connection, authority_key_id: str
+    ) -> int:
+        row = connection.execute(
+            "SELECT canonical_key_id, canonical_generation FROM authority_campaign_state WHERE singleton_id = 1"
+        ).fetchone()
+        if row is None:
+            return 1
+        generation = int(row["canonical_generation"])
+        if row["canonical_key_id"] != authority_key_id or generation < 1:
+            raise ValueError("authority binding is not canonical")
+        return generation
 
     @staticmethod
     def _active_policy_apply_exists_in_transaction(

@@ -123,7 +123,13 @@ async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
     names = {tool.name for tool in tools}
     assert len(tools) == 10
     assert names == EXPECTED_TOOLS
-    assert not any("trust" in name or "rotation" in name for name in names)
+    assert not any(
+        "trust" in name
+        or "rotation" in name
+        or "authority" in name
+        or "campaign" in name
+        for name in names
+    )
     assert not any("os1" in name or "franek" in name for name in names)
 
 

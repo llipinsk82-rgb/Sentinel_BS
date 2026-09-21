@@ -1479,3 +1479,63 @@ def test_app_restart_after_db_authority_promotion_uses_next_seed_before_file_nor
     assert app.state.authority_rotation is not None
     assert key_store.current_public_binding()[1] == old_id
     assert key_store.next_path.exists()
+
+
+def test_dynamic_authority_generation_two_is_persisted_for_enrollment_and_trust_migration(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    old = Ed25519PrivateKey.from_private_bytes(b"\x81" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x82" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    storage.ensure_authority_state(old_id)
+    campaign_id = "00000000-0000-4000-8000-0000000008a1"
+    storage.stage_authority_campaign(
+        campaign_id,
+        new_id,
+        _raw_public_key(new),
+        2,
+        datetime.now(UTC),
+    )
+    # No trusted hosts exist, so the campaign can be promoted immediately.
+    promoted = storage.promote_authority_campaign(campaign_id, datetime.now(UTC))
+    assert promoted is not None and promoted.canonical_generation == 2
+
+    service = EnrollmentService(
+        storage,
+        authority_provider=lambda: (_raw_public_key(new), new_id),
+    )
+    direct_key = Ed25519PrivateKey.from_private_bytes(b"\x83" * 32)
+    direct = service.enroll(
+        service.create_token(),
+        "generation-two-direct.example",
+        "0.2.0",
+        attestation_public_key=_raw_public_key(direct_key),
+        attestation_key_id=key_id_for_public_key(direct_key.public_key()),
+    )
+    direct_trust = storage.get_host_trust(direct.host_id)
+    assert direct_trust is not None
+    assert direct_trust.authority_key_id == new_id
+    assert direct_trust.authority_generation == 2
+
+    legacy = service.enroll(
+        service.create_token(),
+        "generation-two-migration.example",
+        "0.2.0",
+    )
+    assert storage.get_host_trust(legacy.host_id) is None
+    migration_key = Ed25519PrivateKey.from_private_bytes(b"\x84" * 32)
+    migration_token = service.create_trust_migration_token(legacy.host_id)
+    service.bind_existing_host_trust(
+        migration_token,
+        legacy.host_id,
+        attestation_public_key=_raw_public_key(migration_key),
+        attestation_key_id=key_id_for_public_key(migration_key.public_key()),
+    )
+    migrated_trust = storage.get_host_trust(legacy.host_id)
+    assert migrated_trust is not None
+    assert migrated_trust.authority_key_id == new_id
+    assert migrated_trust.authority_generation == 2

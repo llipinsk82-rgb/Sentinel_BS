@@ -1763,10 +1763,27 @@ def test_upgrade_release_agent_preserves_runtime_state_byte_for_byte(tmp_path) -
     etc = root / "etc/sentinel-bs"
     identity = etc / "identity.json"
     save_identity(identity, AgentIdentityFile("host-upgrade", "credential-upgrade"))
-    trust = etc / "policy-authority.pub"
-    trust.write_bytes(b"trust-material")
-    trust.chmod(0o640)
-    paths = [etc / "config.yaml", identity, trust, etc / "agent.env"]
+    trust_material = {
+        "policy-authority.pub": b"A" * 32,
+        "policy-authority.next.pub": b"B" * 32,
+        "policy-authority.previous.pub": b"C" * 32,
+        "authority-rotation.json": b'{"pending":"authority"}\n',
+        "trust-generations.json": b'{"version":1,"attestation_generation":2,"authority_generation":3}\n',
+        "attestation.key": b"D" * 32,
+        "attestation.next.key": b"E" * 32,
+        "attestation.previous.key": b"F" * 32,
+        "attestation-rotation.json": b'{"pending":"attestation"}\n',
+    }
+    for name, value in trust_material.items():
+        path = etc / name
+        path.write_bytes(value)
+        path.chmod(0o600 if name.endswith(".key") or name.endswith(".json") else 0o644)
+    paths = [
+        etc / "config.yaml",
+        identity,
+        etc / "agent.env",
+        *(etc / name for name in trust_material),
+    ]
     before = {path.name: path.read_bytes() for path in paths}
 
     installed = upgrade_release(
@@ -1811,11 +1828,19 @@ def test_upgrade_release_hub_preserves_environment_and_security_material(tmp_pat
         venv_builder=_fake_venv_builder,
     )
     etc = root / "etc/sentinel-bs"
+    # Simulate a live authority campaign/recovery slot. Upgrade must preserve
+    # these bytes exactly and must not normalize current/next/previous.
+    (etc / "policy-signing.next.seed").write_bytes(b"N" * 32)
+    (etc / "policy-signing.next.seed").chmod(0o640)
+    (etc / "policy-signing.previous.seed").write_bytes(b"P" * 32)
+    (etc / "policy-signing.previous.seed").chmod(0o600)
     paths = [
         etc / "hub.env",
         etc / "panel-owner-subjects.json",
         etc / "panel-csrf.secret",
         etc / "policy-signing.seed",
+        etc / "policy-signing.next.seed",
+        etc / "policy-signing.previous.seed",
     ]
     before = {path.name: path.read_bytes() for path in paths}
 
