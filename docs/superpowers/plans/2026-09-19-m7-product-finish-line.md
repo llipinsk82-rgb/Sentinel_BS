@@ -76,13 +76,14 @@
 - Modify public MCP surface only through an explicitly versioned/product decision; preserve compatibility contract and document any tool-count change before release.
 - Tests: dedicated unit + real Hub/Agent integration per primitive.
 
-- [ ] Inventory current primitive coverage and pin parity matrix tests.
-- [ ] Add list/search/project snapshot read-only primitives.
-- [ ] Add copy/move/delete-with-backup/chmod/chown typed mutations.
-- [ ] Add upload/download/host-to-host transfer and media read only where supported by policy and bounded size/security rules.
-- [ ] Expand service status/is-enabled semantics and git diff/apply-patch/project orientation.
-- [ ] Verify every root-required mutation traverses structured helper request and policy revalidation.
-- [ ] Dual-runtime/full integration gates; commit/push by independently reviewable slices; Codex reviews each slice.
+- [x] Inventory current primitive coverage and pin parity matrix tests.
+- [x] Add list/search/project snapshot read-only primitives.
+- [x] Add copy/move/delete-with-backup/chmod/chown typed mutations.
+- [x] Add upload/download/host-to-host transfer and media read only where supported by policy and bounded size/security rules. Dedicated host-to-host/media primitives are intentionally omitted because bounded binary download -> upload already covers the justified small-transfer/media-read case without a new coordinator/retry surface.
+- [x] Expand service status/is-enabled semantics and git diff/apply-patch/project orientation.
+- [x] Verify every root-required mutation traverses structured helper request and policy revalidation.
+- [x] Dual-runtime/full integration gates; commit/push by independently reviewable slices.
+- [ ] Fresh independent Codex review for the current exact head/slices. BLOCKED externally by Codex code-review quota; local self-review/tests are not a substitute for the independent release gate.
 
 ### Task 4: Policy Manager v2 authoritative config editor
 

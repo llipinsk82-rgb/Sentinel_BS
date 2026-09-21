@@ -1,5 +1,16 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 3 structured-admin source closure
+
+- Exact pushed closure-test HEAD: `e1454d3be3365ba467a679aee7c6833fa22242f0` (`test(admin): pin task3 parity closure`), immediately after Git implementation `8a5e85eed63bae3d26fe3c7557b29ebafd7eeed4` and docs checkpoint `2aa5d18bb0130e48ec997464a8d8740d0a5a0c8a`.
+- Public parity matrix is now explicitly pinned while preserving exactly 10 MCP tools: `host_read` = read/stat/list/search/project_snapshot/download; `host_edit` = write/append/replace/copy/move/delete/chmod/chown/upload; `host_service` = status/is-active/is-enabled/start/stop/restart/reload; `host_git` = status/diff/log/rev-parse/add/commit/apply-patch.
+- Root-required mutation closure is verified: Agent edit/upload/copy/move/delete/chmod/chown routes through `UnixPrivilegedClient`; privileged service/exec routes according to canonical rule flags; helper parses a structured request, reloads `ConfigManager(config_path).load().policy` for every operation request, fixes `execution_context="privileged"`, and re-authorizes before execution. Git is deliberately rejected in privileged-helper context and runs only as the Agent user.
+- A new real Unix-helper regression proves root-side canonical policy is reloaded between requests: first write under `rw` succeeds; config is changed to `r` without helper restart; the next write is denied and original content remains unchanged. Real M3A integration already exercises upload/copy/move/delete/chmod/chown through the running helper.
+- Task 3 closure bundle: `30/30 PASS` on Python 3.12 and `30/30 PASS` on Python 3.13. Fresh exact closure full gate: `728/728 PASS` on Python 3.12 and `728/728 PASS` on Python 3.13; `pip check` x2, forced compileall x2, systemd verify and `git diff --check` PASS.
+- Canonical Task 3 functional/source checklist is complete. Dedicated host-to-host/media remains intentionally omitted under the plan/spec `where justified/where useful` clause because bounded binary download -> upload covers the justified case without adding a cross-host coordinator.
+- Task 3 is `SOURCE_COMPLETE`, not independently release-reviewed: fresh Codex exact-head/slice review remains externally BLOCKED by code-review quota. This does not authorize production rollout and does not change `RELEASE_READY=NOT_VERIFIED`.
+- Production mutation: NONE. CT103 remains on the previously verified release; Policy Manager remains OFF. NEXT: synchronize PR/Asana, then continue the first still-open source work in the canonical M7 plan while the external review gate remains blocked.
+
 ## 2026-09-21 CTO continuation — safe Git parity slice
 
 - Exact pushed source HEAD: `8a5e85eed63bae3d26fe3c7557b29ebafd7eeed4` (`feat(admin): add safe git parity operations`); branch `feature/m5b-policy-manager`; pushed to `origin/feature/m5b-policy-manager`. Intentional `.sentinel-edit-backups/` and `.bak.*` recovery files remain untracked and MUST NOT be reset/cleaned/deleted.
