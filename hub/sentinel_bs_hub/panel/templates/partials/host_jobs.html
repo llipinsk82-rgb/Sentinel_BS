@@ -26,7 +26,11 @@
       <div><span class="muted">Policy</span><strong>{{ view.control.policy_counts }}</strong></div>
       <div><span class="muted">Policy Manager</span><strong>{{ view.control.policy_manager }}</strong></div>
       <div><span class="muted">Release</span><strong>{{ view.control.release_state }}</strong></div>
+      <div><span class="muted">Services</span><strong>{{ view.control.service_health }}</strong></div>
     </div>
+    {% if view.services %}
+      <div class="chips">{% for service in view.services %}<span>{{ service.name }}: {{ service.state }}</span>{% endfor %}</div>
+    {% endif %}
     {% if view.warnings %}
       <div class="notice warning"><strong>Warnings</strong><ul>{% for warning in view.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>
     {% endif %}

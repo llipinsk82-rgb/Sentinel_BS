@@ -304,3 +304,40 @@ def test_aligned_fresh_host_has_no_warnings() -> None:
     detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
     assert detail.control.release_state.endswith("aligned")
     assert detail.warnings == ()
+
+
+def test_service_health_summary_and_warning_are_compact() -> None:
+    now = datetime(2026, 9, 21, 1, 30, tzinfo=UTC)
+    h = host("h1", "os1.blackserv.eu", "online", label="os1")
+    h["agent_version"] = "0.1.0"
+    h["telemetry"] = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 4 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 50 * 1024**3,
+        "uptime_seconds": 12345,
+        "service_health": {
+            "services": [
+                {"name": "sentinel-agent", "state": "failed"},
+                {"name": "nginx", "state": "active"},
+            ],
+            "truncated": False,
+        },
+    }
+    h["telemetry_updated_at"] = now
+
+    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
+    assert detail.control.service_health == "1/2 active · 1 attention"
+    assert [(item.name, item.state) for item in detail.services] == [
+        ("sentinel-agent", "failed"),
+        ("nginx", "active"),
+    ]
+    assert detail.warnings == ("Service sentinel-agent is failed",)
+
+    dashboard = build_dashboard_view([h], [], now=now, expected_agent_version="0.1.0")
+    assert dashboard.hosts[0].warning_count == 1

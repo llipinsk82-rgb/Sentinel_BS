@@ -42,6 +42,30 @@ class HostConfigSummaryPayload(BaseModel):
     policy_manager_compatible: StrictBool = False
 
 
+class HostServiceStatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    state: Literal[
+        "active",
+        "inactive",
+        "failed",
+        "activating",
+        "deactivating",
+        "reloading",
+        "maintenance",
+        "refreshing",
+        "unknown",
+    ]
+
+
+class HostServiceHealthPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    services: list[HostServiceStatePayload] = Field(default_factory=list, max_length=16)
+    truncated: StrictBool = False
+
+
 class HostTelemetryPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -56,6 +80,7 @@ class HostTelemetryPayload(BaseModel):
     storage_free_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     uptime_seconds: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     config: HostConfigSummaryPayload | None = None
+    service_health: HostServiceHealthPayload | None = None
 
 
 class HelloPayload(BaseModel):

@@ -750,3 +750,85 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
     assert apply_results[0].status == expected_apply_status
     assert apply_results[0].observed_config_digest is None
     assert apply_results[0].safe_error_code == helper_error_code
+
+
+@pytest.mark.asyncio
+async def test_runtime_heartbeat_includes_policy_listed_service_health(tmp_path) -> None:
+    from sentinel_bs_agent.executor import ExecutionResult, ExecutionStatus
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        """
+agent:
+  label: os1
+features:
+  services: true
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [is-active]
+    privileged: true
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    config = ConfigManager(config_path)
+    identity = AgentIdentityFile("host-1", "credential-1")
+    stop = asyncio.Event()
+    heartbeats: list[Envelope] = []
+
+    class FakePrivilegedClient:
+        def __init__(self) -> None:
+            self.requests = []
+
+        async def execute(self, request):
+            self.requests.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="active\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    privileged = FakePrivilegedClient()
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(
+            Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json()
+        )
+        update = Envelope.model_validate_json(await websocket.recv())
+        assert update.message_type is MessageType.CAPABILITIES_UPDATE
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            if message.message_type is MessageType.HEARTBEAT:
+                heartbeats.append(message)
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1.blackserv.eu",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=config,
+            heartbeat_interval=0.01,
+            config_poll_interval=0.005,
+            jitter_fn=lambda: 0.0,
+            privileged_client=privileged,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=2)
+
+    assert len(heartbeats) == 1
+    service_health = heartbeats[0].payload["telemetry"]["service_health"]
+    assert service_health == {
+        "services": [{"name": "sentinel-agent", "state": "active"}],
+        "truncated": False,
+    }
+    assert len(privileged.requests) == 1
+    assert privileged.requests[0].args == {
+        "service": "sentinel-agent",
+        "action": "is-active",
+    }

@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from sentinel_bs_shared.protocol import HostConfigSummaryPayload, HostTelemetryPayload
+from sentinel_bs_shared.protocol import (
+    HostConfigSummaryPayload,
+    HostServiceHealthPayload,
+    HostServiceStatePayload,
+    HostTelemetryPayload,
+)
+
+from .executor import OperationExecutor, OperationRequest, PrivilegedClient
 
 if TYPE_CHECKING:
     from .config import AgentConfigSnapshot
@@ -64,7 +72,63 @@ def _uptime_seconds() -> int | None:
         return None
 
 
-def collect_host_telemetry(config: "AgentConfigSnapshot | None" = None) -> HostTelemetryPayload:
+_SERVICE_HEALTH_LIMIT = 16
+_SERVICE_HEALTH_CONCURRENCY = 8
+_SERVICE_HEALTH_STATES = frozenset(
+    {
+        "active",
+        "inactive",
+        "failed",
+        "activating",
+        "deactivating",
+        "reloading",
+        "maintenance",
+        "refreshing",
+    }
+)
+
+
+async def collect_service_health(
+    config: "AgentConfigSnapshot",
+    privileged_client: PrivilegedClient,
+) -> HostServiceHealthPayload:
+    if "services" not in config.policy.capabilities:
+        return HostServiceHealthPayload()
+    rules = sorted(
+        (rule for rule in config.policy.service_rules if "is-active" in rule.actions),
+        key=lambda rule: rule.name,
+    )
+    selected = rules[:_SERVICE_HEALTH_LIMIT]
+    executor = OperationExecutor(config.policy, privileged_client=privileged_client)
+    semaphore = asyncio.Semaphore(_SERVICE_HEALTH_CONCURRENCY)
+
+    async def check(rule) -> HostServiceStatePayload:
+        async with semaphore:
+            result = await executor.execute(
+                OperationRequest(
+                    operation="service",
+                    args={"service": rule.name, "action": "is-active"},
+                    timeout_seconds=3,
+                )
+            )
+        first_line = result.stdout.strip().splitlines()[:1]
+        state = first_line[0].strip().lower() if first_line else "unknown"
+        if state not in _SERVICE_HEALTH_STATES:
+            state = "unknown"
+        return HostServiceStatePayload(name=rule.name[:128], state=state)
+
+    services = list(await asyncio.gather(*(check(rule) for rule in selected)))
+    return HostServiceHealthPayload(
+        services=services,
+        truncated=len(rules) > len(selected),
+    )
+
+
+def collect_host_telemetry(
+    config: "AgentConfigSnapshot | None" = None,
+    *,
+    service_health: HostServiceHealthPayload | None = None,
+) -> HostTelemetryPayload:
     os_name, os_version = _os_release()
     memory_total, memory_available = _memory()
     try:
@@ -98,4 +162,5 @@ def collect_host_telemetry(config: "AgentConfigSnapshot | None" = None) -> HostT
         storage_free_bytes=storage_free,
         uptime_seconds=_uptime_seconds(),
         config=config_summary,
+        service_health=service_health,
     )

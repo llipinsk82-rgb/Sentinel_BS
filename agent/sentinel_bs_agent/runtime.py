@@ -33,7 +33,7 @@ from .executor import OperationExecutor
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
 from .privileged import PolicyControlError, UnixPrivilegedClient
-from .telemetry import collect_host_telemetry
+from .telemetry import collect_host_telemetry, collect_service_health
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
 
@@ -449,11 +449,17 @@ class AgentRuntime:
 
                     now = self.monotonic_fn()
                     if now >= next_heartbeat:
+                        service_health = await collect_service_health(
+                            current_snapshot, self.privileged_client
+                        )
                         heartbeat = Envelope.new(
                             MessageType.HEARTBEAT,
                             host_id=self.identity.host_id,
                             payload=HeartbeatPayload(
-                                status="ok", telemetry=collect_host_telemetry(current_snapshot)
+                                status="ok",
+                                telemetry=collect_host_telemetry(
+                                    current_snapshot, service_health=service_health
+                                ),
                             ).model_dump(mode="json"),
                         )
                         await send_envelope(heartbeat)

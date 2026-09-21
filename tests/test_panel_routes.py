@@ -49,6 +49,13 @@ def panel_fixture(tmp_path):
                     "allowed_service_count": 3,
                     "policy_manager_compatible": True,
                 },
+                "service_health": {
+                    "services": [
+                        {"name": "sentinel-agent", "state": "failed"},
+                        {"name": "nginx", "state": "active"},
+                    ],
+                    "truncated": False,
+                },
             },
             telemetry_updated_at=datetime(2026, 9, 14, 20, 0, tzinfo=UTC),
         )
@@ -105,7 +112,7 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert "status-online" in response.text
     assert "Debian GNU/Linux 12 · x86_64" in response.text
     assert "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk" in response.text
-    assert "2 warnings" in response.text
+    assert "3 warnings" in response.text
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
@@ -129,6 +136,10 @@ def test_host_detail_and_unknown_host(panel_fixture):
     assert "version mismatch" in response.text
     assert "Telemetry is stale" in response.text
     assert "Agent version differs from Hub" in response.text
+    assert "1/2 active · 1 attention" in response.text
+    assert "sentinel-agent: failed" in response.text
+    assert "nginx: active" in response.text
+    assert "Service sentinel-agent is failed" in response.text
 
     missing = client.get("/hosts/missing-host")
     assert missing.status_code == 404

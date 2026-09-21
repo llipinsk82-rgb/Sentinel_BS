@@ -67,6 +67,13 @@ class HostControlView:
     policy_counts: str
     policy_manager: str
     release_state: str
+    service_health: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostServiceView:
+    name: str
+    state: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +124,7 @@ class HostDetailView:
     host: HostRowView
     telemetry: HostTelemetryView
     control: HostControlView
+    services: tuple[HostServiceView, ...]
     warnings: tuple[str, ...]
     capabilities: tuple[str, ...]
     jobs: tuple[JobRowView, ...]
@@ -194,6 +202,39 @@ def _uptime(value: object) -> str:
     return f"{minutes}m"
 
 
+def _service_views(host: Mapping[str, object]) -> tuple[HostServiceView, ...]:
+    health = _telemetry_mapping(host).get("service_health")
+    if not isinstance(health, Mapping):
+        return ()
+    raw_services = health.get("services")
+    if not isinstance(raw_services, list):
+        return ()
+    services: list[HostServiceView] = []
+    for item in raw_services[:16]:
+        if not isinstance(item, Mapping):
+            continue
+        name = item.get("name")
+        state = item.get("state")
+        if isinstance(name, str) and name and isinstance(state, str) and state:
+            services.append(HostServiceView(name=name, state=state))
+    return tuple(services)
+
+
+def _service_health_summary(host: Mapping[str, object]) -> str:
+    services = _service_views(host)
+    if not services:
+        return "—"
+    active = sum(item.state == "active" for item in services)
+    attention = len(services) - active
+    summary = f"{active}/{len(services)} active"
+    if attention:
+        summary += f" · {attention} attention"
+    health = _telemetry_mapping(host).get("service_health")
+    if isinstance(health, Mapping) and health.get("truncated") is True:
+        summary += " · truncated"
+    return summary
+
+
 def _control_view(host: Mapping[str, object], expected_agent_version: str) -> HostControlView:
     config = _config_mapping(host)
     digest = config.get("config_digest")
@@ -218,6 +259,7 @@ def _control_view(host: Mapping[str, object], expected_agent_version: str) -> Ho
         policy_counts=policy_counts,
         policy_manager=policy_manager,
         release_state=release_state,
+        service_health=_service_health_summary(host),
     )
 
 
@@ -257,6 +299,9 @@ def _host_warnings(
     agent_version = str(host.get("agent_version") or "")
     if agent_version and expected_agent_version and agent_version != expected_agent_version:
         warnings.append("Agent version differs from Hub")
+    for service in _service_views(host):
+        if service.state != "active":
+            warnings.append(f"Service {service.name} is {service.state}")
     return tuple(warnings)
 
 
@@ -435,6 +480,7 @@ def build_host_view(
         host=row,
         telemetry=_telemetry_view(host),
         control=_control_view(host, expected_agent_version),
+        services=_service_views(host),
         warnings=_host_warnings(host, now=current, expected_agent_version=expected_agent_version),
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),
