@@ -1,5 +1,14 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-22 CTO continuation — Task 8 SentinelX parity matrix closure
+
+- Exact pushed parity commit: `bd9279200e46a029da3c16f63f591891b2385353` (`test(m7): pin SentinelX parity matrix`) on `feature/m5b-policy-manager`. Canonical matrix: `docs/M7_SENTINELX_PARITY.md`; enforcement: `tests/test_m7_product_acceptance.py`.
+- Live SentinelX reference was read directly from `blackserv`: `sentinelx-cloud-core.service`, `/etc/sentinelx/config.yaml`, 149 command patterns, `/` with `rw`, services `nginx`, `docker`, `sentinelx-cloud-core`, and 13 named playbooks. Sentinel_BS was compared against its exact 10-tool public MCP surface, current runtime/lifecycle/trust primitives and all four production source profiles.
+- Every matrix row has a final disposition only: `PASS` where an equivalent or safer bounded Sentinel_BS workflow exists, or `INTENTIONAL-NONPARITY` where broad reference defaults are deliberately not copied. Intentional non-parity includes root-wide `rw`, broad shell/SSH/package/network defaults, public drop.pensa.ar transfer, destructive Git history/remote operations, and globally pre-authorized Docker/nginx/diagnostic policy. These remain opt-in policy or are replaced by narrower deterministic workflows.
+- Verification on exact matrix tree: initial TDD RED `2 FAIL / 2 PASS` x2 because the canonical matrix file did not exist; focused GREEN `4/4 PASS` x2; full source `906/906 PASS` on Python 3.12 and `906/906 PASS` on Python 3.13; `pip check` x2, compileall x2 with fresh external caches, `systemd-analyze verify` and `git diff --check` PASS. Only known Starlette/httpx + AnyIO deprecations and the unrelated Veeam legacy `/var/run` warning remain.
+- This closes Task 8 source parity disposition only. It does NOT prove the real Hub+4-agent daily matrix, current-branch rollout, independent exact-head review or SentinelX-OFF cutover. Production remains unchanged, Policy Manager OFF, `RELEASE_READY=NOT_VERIFIED`.
+- **FIRST UNEXECUTED STEP:** Task 8 real Hub+4-agent daily matrix preflight. Re-read current production Hub/Agent release ids, 4/4 connectivity, capabilities and safe operator paths. Determine which checks are valid on the currently deployed release and which require a controlled current-source rollout; do not deploy merely to advance the checklist.
+
 ## 2026-09-22 CTO continuation — deterministic A/B + offline lifecycle acceptance closure
 
 - Exact pushed acceptance commit: `b8a7b471d0be750a8565cd14fbdc6bd7d3bab07b` (`test(release): pin offline A/B lifecycle`) on `feature/m5b-policy-manager`. This slice changes tests only; production/runtime code is unchanged.
