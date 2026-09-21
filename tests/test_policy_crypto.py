@@ -473,3 +473,248 @@ def test_attestation_rotation_token_roundtrip_digest_and_rejection() -> None:
         rotation.encode_rotation_token("not-a-uuid", secret)
     with pytest.raises(ValueError):
         rotation.encode_rotation_token(_ROTATION_ID, "A")
+
+
+
+def _valid_authority_rotation_request(rotation: object) -> object:
+    return rotation.AuthorityRotationRequestV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        token_digest="22" * 32,
+        current_authority_key_id=_rotation_key_id(1),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+
+
+def test_authority_rotation_models_are_strict_signable_and_canonical() -> None:
+    rotation = import_module("sentinel_bs_shared.trust_rotation")
+    policy_crypto = import_module("sentinel_bs_shared.policy_crypto")
+
+    old = Ed25519PrivateKey.from_private_bytes(bytes([1]) * 32)
+    host = Ed25519PrivateKey.from_private_bytes(bytes([3]) * 32)
+    old_id = policy_crypto.key_id_for_public_key(old.public_key())
+    host_id = policy_crypto.key_id_for_public_key(host.public_key())
+    new_id = _rotation_key_id(2)
+
+    request = _valid_authority_rotation_request(rotation)
+    assert policy_crypto.verify_signed_model(
+        host.public_key(),
+        policy_crypto.sign_model(host, request, key_id=host_id),
+        rotation.AuthorityRotationRequestV1,
+    ) == request
+
+    authorization = rotation.AuthorityRotationAuthorizationV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        old_authority_key_id=old_id,
+        new_authority_key_id=new_id,
+        new_authority_public_key_b64u=_rotation_public_b64u(2),
+        expected_generation=1,
+        target_generation=2,
+        authorization_nonce_b64u=_ROTATION_NONCE,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    assert policy_crypto.verify_signed_model(
+        old.public_key(),
+        policy_crypto.sign_model(old, authorization, key_id=old_id),
+        rotation.AuthorityRotationAuthorizationV1,
+    ) == authorization
+
+    activation = rotation.AuthorityRotationActivationV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        new_authority_key_id=new_id,
+        target_generation=2,
+        authorization_nonce_b64u=_ROTATION_NONCE,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    abort = rotation.AuthorityRotationAbortV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        token_digest="22" * 32,
+        current_authority_key_id=old_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    status = rotation.AuthorityRotationStatusProofV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        attestation_key_id=host_id,
+        target_generation=2,
+        client_nonce_b64u=_ROTATION_NONCE,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    acceptance = rotation.AuthorityRotationAcceptanceV1(
+        rotation_id=_ROTATION_ID,
+        host_id=_ROTATION_HOST_ID,
+        authority_key_id=new_id,
+        authority_generation=2,
+        client_nonce_b64u=_ROTATION_NONCE,
+        config_digest="44" * 32,
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    assert activation.target_generation == 2
+    assert abort.target_generation == 2
+    assert status.target_generation == 2
+    assert acceptance.authority_generation == 2
+
+
+@pytest.mark.parametrize(
+    "model_name,payload,update",
+    [
+        (
+            "AuthorityRotationRequestV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "token_digest": "22" * 32,
+                "current_authority_key_id": _rotation_key_id(1),
+                "expected_generation": 1,
+                "target_generation": 2,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"target_generation": 3},
+        ),
+        (
+            "AuthorityRotationAuthorizationV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "old_authority_key_id": _rotation_key_id(1),
+                "new_authority_key_id": _rotation_key_id(2),
+                "new_authority_public_key_b64u": _rotation_public_b64u(2),
+                "expected_generation": 1,
+                "target_generation": 2,
+                "authorization_nonce_b64u": _ROTATION_NONCE,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"new_authority_public_key_b64u": "AA"},
+        ),
+        (
+            "AuthorityRotationActivationV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "new_authority_key_id": _rotation_key_id(2),
+                "target_generation": 2,
+                "authorization_nonce_b64u": _ROTATION_NONCE,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"target_generation": True},
+        ),
+        (
+            "AuthorityRotationAbortV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "token_digest": "22" * 32,
+                "current_authority_key_id": _rotation_key_id(1),
+                "expected_generation": 1,
+                "target_generation": 2,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"expected_generation": True},
+        ),
+        (
+            "AuthorityRotationStatusProofV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "attestation_key_id": _rotation_key_id(3),
+                "target_generation": 2,
+                "client_nonce_b64u": _ROTATION_NONCE,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"client_nonce_b64u": "AA"},
+        ),
+        (
+            "AuthorityRotationAcceptanceV1",
+            {
+                "rotation_id": _ROTATION_ID,
+                "host_id": _ROTATION_HOST_ID,
+                "authority_key_id": _rotation_key_id(2),
+                "authority_generation": 2,
+                "client_nonce_b64u": _ROTATION_NONCE,
+                "config_digest": "44" * 32,
+                "issued_at": 2_000_000_000,
+                "expires_at": 2_000_000_060,
+            },
+            {"config_digest": "AA" * 32},
+        ),
+    ],
+)
+def test_authority_rotation_models_reject_invalid_contracts(
+    model_name: str, payload: dict[str, object], update: dict[str, object]
+) -> None:
+    rotation = import_module("sentinel_bs_shared.trust_rotation")
+    model = getattr(rotation, model_name)
+    with pytest.raises(ValidationError):
+        model.model_validate({**payload, **update})
+    with pytest.raises(ValidationError):
+        model.model_validate({**payload, "extra": True})
+
+
+def test_authority_rotation_signed_payload_rejects_duplicate_json_keys() -> None:
+    import base64
+
+    rotation = import_module("sentinel_bs_shared.trust_rotation")
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    policy_crypto = import_module("sentinel_bs_shared.policy_crypto")
+    host = Ed25519PrivateKey.from_private_bytes(bytes([3]) * 32)
+    host_key_id = policy_crypto.key_id_for_public_key(host.public_key())
+    request = _valid_authority_rotation_request(rotation)
+    canonical = policy_control.canonical_bytes(request)
+    duplicated = b'{"host_id":"' + _ROTATION_HOST_ID.encode("ascii") + b'",' + canonical[1:]
+    envelope = policy_crypto.SignatureEnvelopeV1(
+        key_id=host_key_id,
+        payload_b64u=base64.urlsafe_b64encode(duplicated).rstrip(b"=").decode("ascii"),
+        signature_b64u=base64.urlsafe_b64encode(host.sign(duplicated)).rstrip(b"=").decode("ascii"),
+    )
+    with pytest.raises(policy_crypto.SignatureValidationError):
+        policy_crypto.verify_signed_model(
+            host.public_key(), envelope, rotation.AuthorityRotationRequestV1
+        )
+
+
+def test_authority_rotation_token_roundtrip_digest_and_cross_kind_rejection() -> None:
+    import hashlib
+
+    rotation = import_module("sentinel_bs_shared.trust_rotation")
+    secret = "c2VjcmV0"
+    token = rotation.encode_authority_rotation_token(_ROTATION_ID, secret)
+    assert token == f"aur1.{_ROTATION_ID}.{secret}"
+    assert rotation.parse_authority_rotation_token(token) == (_ROTATION_ID, secret)
+    assert rotation.authority_rotation_token_digest(token) == hashlib.sha256(
+        token.encode("ascii")
+    ).hexdigest()
+
+    with pytest.raises(ValueError):
+        rotation.parse_rotation_token(token)
+    with pytest.raises(ValueError):
+        rotation.parse_authority_rotation_token(
+            rotation.encode_rotation_token(_ROTATION_ID, secret)
+        )
+
+    for invalid in (
+        f"aur2.{_ROTATION_ID}.{secret}",
+        "aur1.not-a-uuid.c2VjcmV0",
+        f"aur1.{_ROTATION_ID}.",
+        f"aur1.{_ROTATION_ID}.c2VjcmV0=",
+        f"aur1.{_ROTATION_ID}.A",
+    ):
+        with pytest.raises(ValueError):
+            rotation.parse_authority_rotation_token(invalid)
