@@ -310,6 +310,26 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
 
 
 @pytest.mark.asyncio
+async def test_structured_admin_parity_matrix_is_pinned_in_public_schema() -> None:
+    server = build_mcp_server(DummyService())
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == EXPECTED_TOOLS
+
+    assert tools["host_read"].inputSchema["properties"]["operation"]["enum"] == [
+        "read", "stat", "list", "search", "project_snapshot", "download"
+    ]
+    assert tools["host_edit"].inputSchema["properties"]["operation"]["enum"] == [
+        "write", "append", "replace", "copy", "move", "delete", "chmod", "chown", "upload"
+    ]
+    assert tools["host_service"].inputSchema["properties"]["action"]["enum"] == [
+        "status", "is-active", "is-enabled", "start", "stop", "restart", "reload"
+    ]
+    assert tools["host_git"].inputSchema["properties"]["operation"]["enum"] == [
+        "status", "diff", "log", "rev-parse", "add", "commit", "apply-patch"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_host_service_schema_exposes_read_checks_and_rejects_unknown_actions() -> None:
     server = build_mcp_server(DummyService())
     tools = {tool.name: tool for tool in await server.list_tools()}

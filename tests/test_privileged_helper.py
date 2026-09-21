@@ -111,6 +111,57 @@ features:
 
 
 @pytest.mark.asyncio
+async def test_helper_reloads_canonical_policy_for_every_operation_request(tmp_path) -> None:
+    allowed = tmp_path / "allowed-reload"
+    allowed.mkdir()
+    config = tmp_path / "config-reload.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: rw
+features:
+  files: true
+""",
+        encoding="utf-8",
+    )
+    socket_path = tmp_path / "helper-reload.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    target = allowed / "file.txt"
+
+    try:
+        first = await client.execute(
+            OperationRequest("edit", {"path": str(target), "mode": "write", "content": "first"})
+        )
+        assert first.status is ExecutionStatus.SUCCESS
+        assert target.read_text(encoding="utf-8") == "first"
+
+        config.write_text(
+            f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: r
+features:
+  files: true
+""",
+            encoding="utf-8",
+        )
+        second = await client.execute(
+            OperationRequest("edit", {"path": str(target), "mode": "write", "content": "second"})
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert second.status is ExecutionStatus.FAILED
+    assert second.error_code == "policy_denied"
+    assert target.read_text(encoding="utf-8") == "first"
+
+
+@pytest.mark.asyncio
 async def test_helper_rejects_oversized_request_without_crashing(tmp_path) -> None:
     config = tmp_path / "config.yaml"
     socket_path = tmp_path / "helper.sock"
