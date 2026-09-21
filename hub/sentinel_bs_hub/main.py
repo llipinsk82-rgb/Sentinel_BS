@@ -74,6 +74,14 @@ def build_parser() -> argparse.ArgumentParser:
     credential_recover.add_argument("--host-id", required=True)
     credential_recover.add_argument("--ttl", type=int, default=600)
 
+    attestation_rotate = token_subparsers.add_parser(
+        "attestation-rotate",
+        help="utwórz host-scoped token rotacji klucza attestation",
+    )
+    attestation_rotate.add_argument("--db", default=_default_db_path())
+    attestation_rotate.add_argument("--host-id", required=True)
+    attestation_rotate.add_argument("--ttl", type=int, default=600)
+
     return parser
 
 
@@ -110,6 +118,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         storage.initialize()
         try:
             token = EnrollmentService(storage).create_credential_recovery_token(
+                args.host_id,
+                ttl_seconds=args.ttl,
+            )
+        except EnrollmentError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(token)
+        return
+
+    if args.command == "token" and args.token_command == "attestation-rotate":
+        storage = SQLiteStorage(Path(args.db))
+        storage.initialize()
+        try:
+            token = EnrollmentService(storage).create_attestation_rotation_token(
                 args.host_id,
                 ttl_seconds=args.ttl,
             )

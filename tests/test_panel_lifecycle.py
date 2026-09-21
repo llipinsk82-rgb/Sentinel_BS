@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 
 import sentinel_bs_hub.panel.routes as routes_module
@@ -278,4 +279,18 @@ def test_lifecycle_update_is_allowed_as_audit_filter() -> None:
 def test_credential_recover_is_allowed_as_audit_filter() -> None:
     client, _ = _client()
     response = client.get("/audit?operation=credential_recover")
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "trust_rotate_attestation_stage",
+        "trust_rotate_attestation_activate",
+        "trust_rotate_abort",
+    ],
+)
+def test_attestation_rotation_operations_are_allowed_as_audit_filters(operation: str) -> None:
+    client, _ = _client()
+    response = client.get(f"/audit?operation={operation}")
     assert response.status_code == 200

@@ -219,3 +219,56 @@ def test_credential_recovery_token_cli_mints_only_for_trusted_host(tmp_path, cap
         enrolled.host_id,
         None,
     )
+
+
+
+def test_attestation_rotation_token_cli_mints_only_for_trusted_nonterminal_host(tmp_path, capsys) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+    from sentinel_bs_shared.trust_rotation import parse_rotation_token, rotation_token_digest
+
+    db = tmp_path / "hub.db"
+    storage = SQLiteStorage(db)
+    storage.initialize()
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    service = EnrollmentService(storage, authority_public_key=authority_public)
+    host_key = Ed25519PrivateKey.from_private_bytes(b"\x51" * 32)
+    host_public = host_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    enrolled = service.enroll(
+        service.create_token(),
+        "rotation-cli.example",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+
+    main(
+        [
+            "token",
+            "attestation-rotate",
+            "--db",
+            str(db),
+            "--host-id",
+            enrolled.host_id,
+            "--ttl",
+            "600",
+        ]
+    )
+    token = capsys.readouterr().out.strip()
+    rotation_id, secret = parse_rotation_token(token)
+    assert rotation_id
+    assert secret
+    with sqlite3.connect(db) as connection:
+        row = connection.execute(
+            "SELECT rotation_id, token_hash, host_id, state FROM trust_rotation_tokens"
+        ).fetchone()
+    assert row == (rotation_id, rotation_token_digest(token), enrolled.host_id, "issued")
+    assert token not in repr(row)

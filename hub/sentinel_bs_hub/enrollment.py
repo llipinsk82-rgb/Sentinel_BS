@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import secrets
@@ -12,10 +13,24 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from sentinel_bs_shared.credential_recovery import credential_recovery_message
-from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+from sentinel_bs_shared.policy_crypto import (
+    SignatureEnvelopeV1,
+    SignatureValidationError,
+    key_id_for_public_key,
+    verify_signed_model,
+)
+from sentinel_bs_shared.trust_rotation import (
+    AttestationRotationAbortV1,
+    AttestationRotationActivationV1,
+    AttestationRotationStageV1,
+    AttestationRotationStatusProofV1,
+    encode_rotation_token,
+    parse_rotation_token,
+    rotation_token_digest,
+)
 
 from .models import HostRecord, HostStatus
-from .storage import SQLiteStorage
+from .storage import AttestationRotationRecord, SQLiteStorage
 
 
 class EnrollmentError(Exception):
@@ -38,6 +53,22 @@ class CredentialRecoveryResult:
 
 def secret_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _rotation_public_key_b64u_decode(value: str) -> bytes:
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(value + padding)
+    except ValueError as exc:
+        raise EnrollmentError("invalid attestation rotation") from exc
+    if len(raw) != 32:
+        raise EnrollmentError("invalid attestation rotation")
+    return raw
+
+
+def _rotation_signed_time_is_current(*, issued_at: int, expires_at: int) -> bool:
+    now = int(datetime.now(UTC).timestamp())
+    return issued_at <= now < expires_at
 
 
 def _recovery_key(token: str) -> bytes:
@@ -266,6 +297,246 @@ class EnrollmentService:
         if result.host_id != host_id:
             raise EnrollmentError("invalid credential recovery")
         return result
+
+    def create_attestation_rotation_token(
+        self,
+        host_id: str,
+        *,
+        ttl_seconds: int = 600,
+    ) -> str:
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, int)
+            or not 1 <= ttl_seconds <= 600
+        ):
+            raise EnrollmentError("attestation rotation ttl must be 1..600 seconds")
+        host = self.storage.get_host(host_id)
+        if host is None:
+            raise EnrollmentError("unknown host")
+        if host.status in {HostStatus.DISABLED, HostStatus.REVOKED}:
+            raise EnrollmentError("terminal host cannot rotate trust")
+        if self.storage.get_host_trust(host_id) is None:
+            raise EnrollmentError("host trust unavailable")
+        rotation_id = str(uuid4())
+        token = encode_rotation_token(rotation_id, secrets.token_urlsafe(32))
+        expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+        try:
+            self.storage.create_attestation_rotation(
+                rotation_id,
+                rotation_token_digest(token),
+                host_id,
+                expires_at,
+            )
+        except Exception as exc:
+            raise EnrollmentError("attestation rotation unavailable") from exc
+        return token
+
+    def stage_attestation_rotation(
+        self,
+        token: str,
+        envelope: SignatureEnvelopeV1,
+    ) -> AttestationRotationRecord:
+        try:
+            rotation_id, _ = parse_rotation_token(token)
+            record = self.storage.get_attestation_rotation(rotation_id)
+            if record is None or record.state not in {"issued", "staged"}:
+                raise EnrollmentError("invalid attestation rotation")
+            current = self.storage.get_host_trust(record.host_id)
+            if current is None:
+                raise EnrollmentError("invalid attestation rotation")
+            stage = verify_signed_model(
+                Ed25519PublicKey.from_public_bytes(current.attestation_public_key),
+                envelope,
+                AttestationRotationStageV1,
+            )
+            if not _rotation_signed_time_is_current(
+                issued_at=stage.issued_at,
+                expires_at=stage.expires_at,
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            target_public = _rotation_public_key_b64u_decode(
+                stage.new_attestation_public_key_b64u
+            )
+            target_key_id = key_id_for_public_key(
+                Ed25519PublicKey.from_public_bytes(target_public)
+            )
+            if (
+                stage.rotation_id != rotation_id
+                or stage.host_id != record.host_id
+                or stage.token_digest != rotation_token_digest(token)
+                or stage.current_attestation_key_id != current.attestation_key_id
+                or stage.current_attestation_key_id != record.expected_key_id
+                or stage.new_attestation_key_id != target_key_id
+                or stage.expected_generation != current.attestation_generation
+                or stage.expected_generation != record.expected_generation
+                or stage.target_generation != record.target_generation
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            activation_nonce = (
+                record.activation_nonce
+                if record.activation_nonce is not None
+                else secrets.token_bytes(32)
+            )
+            committed = self.storage.stage_attestation_rotation(
+                rotation_id,
+                rotation_token_digest(token),
+                record.host_id,
+                datetime.now(UTC),
+                expected_generation=stage.expected_generation,
+                target_generation=stage.target_generation,
+                expected_key_id=stage.current_attestation_key_id,
+                target_key_id=stage.new_attestation_key_id,
+                target_public_key=target_public,
+                activation_nonce=activation_nonce,
+            )
+            if committed is None:
+                raise EnrollmentError("invalid attestation rotation")
+            return committed
+        except EnrollmentError:
+            raise
+        except (SignatureValidationError, ValueError, TypeError) as exc:
+            raise EnrollmentError("invalid attestation rotation") from exc
+
+    def activate_attestation_rotation(
+        self,
+        token: str,
+        envelope: SignatureEnvelopeV1,
+    ) -> AttestationRotationRecord:
+        try:
+            rotation_id, _ = parse_rotation_token(token)
+            record = self.storage.get_attestation_rotation(rotation_id)
+            if (
+                record is None
+                or record.state not in {"staged", "activated"}
+                or record.target_public_key is None
+                or record.target_key_id is None
+                or record.activation_nonce is None
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            activation = verify_signed_model(
+                Ed25519PublicKey.from_public_bytes(record.target_public_key),
+                envelope,
+                AttestationRotationActivationV1,
+            )
+            if not _rotation_signed_time_is_current(
+                issued_at=activation.issued_at,
+                expires_at=activation.expires_at,
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            expected_nonce = base64.urlsafe_b64encode(record.activation_nonce).rstrip(b"=").decode("ascii")
+            if (
+                activation.rotation_id != rotation_id
+                or activation.host_id != record.host_id
+                or activation.new_attestation_key_id != record.target_key_id
+                or activation.target_generation != record.target_generation
+                or activation.activation_nonce_b64u != expected_nonce
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            committed = self.storage.activate_attestation_rotation(
+                rotation_id,
+                rotation_token_digest(token),
+                record.host_id,
+                datetime.now(UTC),
+                target_generation=activation.target_generation,
+                target_key_id=activation.new_attestation_key_id,
+                activation_nonce=record.activation_nonce,
+            )
+            if committed is None:
+                raise EnrollmentError("invalid attestation rotation")
+            return committed
+        except EnrollmentError:
+            raise
+        except (SignatureValidationError, ValueError, TypeError) as exc:
+            raise EnrollmentError("invalid attestation rotation") from exc
+
+    def abort_attestation_rotation(
+        self,
+        token: str,
+        envelope: SignatureEnvelopeV1,
+    ) -> AttestationRotationRecord:
+        try:
+            rotation_id, _ = parse_rotation_token(token)
+            record = self.storage.get_attestation_rotation(rotation_id)
+            if record is None or record.state == "activated":
+                raise EnrollmentError("invalid attestation rotation")
+            current = self.storage.get_host_trust(record.host_id)
+            if current is None:
+                raise EnrollmentError("invalid attestation rotation")
+            abort = verify_signed_model(
+                Ed25519PublicKey.from_public_bytes(current.attestation_public_key),
+                envelope,
+                AttestationRotationAbortV1,
+            )
+            if not _rotation_signed_time_is_current(
+                issued_at=abort.issued_at,
+                expires_at=abort.expires_at,
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            if (
+                abort.rotation_id != rotation_id
+                or abort.host_id != record.host_id
+                or abort.token_digest != rotation_token_digest(token)
+                or abort.current_attestation_key_id != current.attestation_key_id
+                or abort.current_attestation_key_id != record.expected_key_id
+                or abort.expected_generation != record.expected_generation
+                or abort.target_generation != record.target_generation
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            committed = self.storage.abort_attestation_rotation(
+                rotation_id,
+                rotation_token_digest(token),
+                record.host_id,
+                datetime.now(UTC),
+                expected_generation=abort.expected_generation,
+                target_generation=abort.target_generation,
+                expected_key_id=abort.current_attestation_key_id,
+            )
+            if committed is None:
+                raise EnrollmentError("invalid attestation rotation")
+            return committed
+        except EnrollmentError:
+            raise
+        except (SignatureValidationError, ValueError, TypeError) as exc:
+            raise EnrollmentError("invalid attestation rotation") from exc
+
+    def attestation_rotation_status(
+        self,
+        rotation_id: str,
+        envelope: SignatureEnvelopeV1,
+    ) -> AttestationRotationRecord:
+        try:
+            record = self.storage.get_attestation_rotation(rotation_id)
+            if (
+                record is None
+                or record.target_public_key is None
+                or record.target_key_id is None
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            status = verify_signed_model(
+                Ed25519PublicKey.from_public_bytes(record.target_public_key),
+                envelope,
+                AttestationRotationStatusProofV1,
+            )
+            if not _rotation_signed_time_is_current(
+                issued_at=status.issued_at,
+                expires_at=status.expires_at,
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            if (
+                status.rotation_id != record.rotation_id
+                or status.host_id != record.host_id
+                or status.attestation_key_id != record.target_key_id
+                or status.target_generation != record.target_generation
+            ):
+                raise EnrollmentError("invalid attestation rotation")
+            host = self.storage.get_host(record.host_id)
+            if host is None or host.status in {HostStatus.DISABLED, HostStatus.REVOKED}:
+                raise EnrollmentError("invalid attestation rotation")
+            return record
+        except EnrollmentError:
+            raise
+        except (SignatureValidationError, ValueError, TypeError) as exc:
+            raise EnrollmentError("invalid attestation rotation") from exc
 
     def create_trust_migration_token(
         self,

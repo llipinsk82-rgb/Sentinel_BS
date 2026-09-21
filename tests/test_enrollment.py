@@ -659,3 +659,299 @@ def test_credential_recovery_http_requires_attestation_proof_and_is_retry_safe(t
     assert bad.status_code == 401
     assert token not in str(app.state.jobs.audit.recent(host_id=enrolled.host_id))
     assert accepted.json()["credential"] not in str(app.state.jobs.audit.recent(host_id=enrolled.host_id))
+
+
+
+def _attestation_rotation_fixture(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    current = Ed25519PrivateKey.from_private_bytes(b"\x41" * 32)
+    enrolled = service.enroll(
+        service.create_token(ttl_seconds=600),
+        "rotation.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(current),
+        attestation_key_id=key_id_for_public_key(current.public_key()),
+    )
+    return storage, service, enrolled, current
+
+
+def _rotation_b64u(raw: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def test_attestation_rotation_service_stages_activates_and_status_survives_token_expiry(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationActivationV1,
+        AttestationRotationStageV1,
+        AttestationRotationStatusProofV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    storage, service, enrolled, current = _attestation_rotation_fixture(tmp_path)
+    current_id = key_id_for_public_key(current.public_key())
+    target = Ed25519PrivateKey.from_private_bytes(b"\x42" * 32)
+    target_id = key_id_for_public_key(target.public_key())
+    token = service.create_attestation_rotation_token(enrolled.host_id, ttl_seconds=600)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    stage = AttestationRotationStageV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    stage_envelope = sign_model(current, stage, key_id=current_id)
+    staged = service.stage_attestation_rotation(token, stage_envelope)
+    assert staged.state == "staged"
+    assert staged.activation_nonce is not None
+    assert service.stage_attestation_rotation(token, stage_envelope) == staged
+
+    activation = AttestationRotationActivationV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        new_attestation_key_id=target_id,
+        target_generation=2,
+        activation_nonce_b64u=_rotation_b64u(staged.activation_nonce),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        service.activate_attestation_rotation(
+            token,
+            sign_model(current, activation, key_id=current_id),
+        )
+    activated = service.activate_attestation_rotation(
+        token,
+        sign_model(target, activation, key_id=target_id),
+    )
+    assert activated.state == "activated"
+    trust = storage.get_host_trust(enrolled.host_id)
+    assert trust is not None
+    assert trust.attestation_key_id == target_id
+    assert trust.attestation_generation == 2
+
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE trust_rotation_tokens SET expires_at = ? WHERE rotation_id = ?",
+            ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), rotation_id),
+        )
+    status = AttestationRotationStatusProofV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        attestation_key_id=target_id,
+        target_generation=2,
+        client_nonce_b64u=_rotation_b64u(b"\x91" * 32),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    assert service.attestation_rotation_status(
+        rotation_id,
+        sign_model(target, status, key_id=target_id),
+    ).state == "activated"
+
+
+def test_attestation_rotation_service_abort_is_idempotent_and_terminal_hosts_fail_closed(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.enrollment import secret_hash
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationAbortV1,
+        AttestationRotationStageV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    storage, service, enrolled, current = _attestation_rotation_fixture(tmp_path)
+    current_id = key_id_for_public_key(current.public_key())
+    target = Ed25519PrivateKey.from_private_bytes(b"\x43" * 32)
+    target_id = key_id_for_public_key(target.public_key())
+    token = service.create_attestation_rotation_token(enrolled.host_id)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    stage = AttestationRotationStageV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    service.stage_attestation_rotation(token, sign_model(current, stage, key_id=current_id))
+    abort = AttestationRotationAbortV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    envelope = sign_model(current, abort, key_id=current_id)
+    first = service.abort_attestation_rotation(token, envelope)
+    assert first.state == "aborted"
+    assert service.abort_attestation_rotation(token, envelope) == first
+
+    storage.revoke_host(
+        enrolled.host_id,
+        revoked_credential_hash=secret_hash("rotation-terminal"),
+        revoked_at=datetime.now(UTC),
+    )
+    with pytest.raises(EnrollmentError):
+        service.create_attestation_rotation_token(enrolled.host_id)
+
+
+def test_attestation_rotation_service_rejects_wrong_host_token_digest_and_expired_retry(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationStageV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    storage, service, enrolled, current = _attestation_rotation_fixture(tmp_path)
+    current_id = key_id_for_public_key(current.public_key())
+    target = Ed25519PrivateKey.from_private_bytes(b"\x44" * 32)
+    target_id = key_id_for_public_key(target.public_key())
+    token = service.create_attestation_rotation_token(enrolled.host_id)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    base = dict(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    wrong_digest = AttestationRotationStageV1(**{**base, "token_digest": "99" * 32})
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        service.stage_attestation_rotation(
+            token, sign_model(current, wrong_digest, key_id=current_id)
+        )
+    wrong_host = AttestationRotationStageV1(
+        **{**base, "host_id": "00000000-0000-4000-8000-00000000dead"}
+    )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        service.stage_attestation_rotation(
+            token, sign_model(current, wrong_host, key_id=current_id)
+        )
+
+    valid = AttestationRotationStageV1(**base)
+    envelope = sign_model(current, valid, key_id=current_id)
+    service.stage_attestation_rotation(token, envelope)
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE trust_rotation_tokens SET expires_at = ? WHERE rotation_id = ?",
+            ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), rotation_id),
+        )
+    with pytest.raises(EnrollmentError, match="invalid attestation rotation"):
+        service.stage_attestation_rotation(token, envelope)
+
+
+def test_attestation_rotation_http_stage_activate_and_audit_are_redacted(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationActivationV1,
+        AttestationRotationStageV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(storage=storage, policy_authority_public_key=_raw_public_key(authority))
+    current = Ed25519PrivateKey.from_private_bytes(b"\x45" * 32)
+    current_id = key_id_for_public_key(current.public_key())
+    enrolled = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(),
+        "http-rotation.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(current),
+        attestation_key_id=current_id,
+    )
+    target = Ed25519PrivateKey.from_private_bytes(b"\x46" * 32)
+    target_id = key_id_for_public_key(target.public_key())
+    token = app.state.enrollment.create_attestation_rotation_token(enrolled.host_id)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    stage_model = AttestationRotationStageV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    stage_envelope = sign_model(current, stage_model, key_id=current_id)
+
+    with TestClient(app) as client:
+        stage = client.post(
+            "/api/trust/attestation/stage",
+            json={"token": token, "envelope": stage_envelope.model_dump(mode="json")},
+        )
+        assert stage.status_code == 200
+        stage_payload = stage.json()
+        assert stage_payload["state"] == "staged"
+        assert stage_payload["activation_nonce_b64u"]
+        activation_model = AttestationRotationActivationV1(
+            rotation_id=rotation_id,
+            host_id=enrolled.host_id,
+            new_attestation_key_id=target_id,
+            target_generation=2,
+            activation_nonce_b64u=stage_payload["activation_nonce_b64u"],
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        activation_envelope = sign_model(target, activation_model, key_id=target_id)
+        activated = client.post(
+            "/api/trust/attestation/activate",
+            json={"token": token, "envelope": activation_envelope.model_dump(mode="json")},
+        )
+        assert activated.status_code == 200
+        assert activated.json()["state"] == "activated"
+
+    events = app.state.jobs.audit.recent(host_id=enrolled.host_id, limit=20)
+    rotation_events = [event for event in events if event.operation.startswith("trust_rotate_")]
+    assert [event.operation for event in rotation_events] == [
+        "trust_rotate_attestation_activate",
+        "trust_rotate_attestation_stage",
+    ]
+    serialized = repr([event.args_summary for event in rotation_events])
+    assert token not in serialized
+    assert stage_envelope.signature_b64u not in serialized
+    assert _rotation_b64u(_raw_public_key(target)) not in serialized

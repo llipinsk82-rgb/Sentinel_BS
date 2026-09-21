@@ -1483,6 +1483,71 @@ class SQLiteStorage:
         finally:
             connection.close()
 
+    def abort_attestation_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        expected_generation: int,
+        target_generation: int,
+        expected_key_id: str,
+    ) -> AttestationRotationRecord | None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'attestation'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
+            if row is None or host is None:
+                connection.rollback()
+                return None
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["expected_generation"]) != expected_generation
+                or int(row["target_generation"]) != target_generation
+                or row["expected_key_id"] != expected_key_id
+                or row["state"] == "activated"
+            ):
+                connection.rollback()
+                return None
+            if row["state"] == "aborted":
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if row["state"] not in {"issued", "staged"} or (
+                host["attestation_key_id"] != expected_key_id
+                or int(host["attestation_generation"]) != expected_generation
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'aborted', invalidated_at = ?
+                WHERE rotation_id = ?
+                """,
+                (now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?", (rotation_id,)
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def invalidate_host_trust_rotations(self, host_id: str, at: datetime) -> None:
         with self._connect() as connection:
             connection.execute(

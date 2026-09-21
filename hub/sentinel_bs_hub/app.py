@@ -16,6 +16,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
+from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+from sentinel_bs_shared.trust_rotation import parse_rotation_token
 from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
     Envelope,
@@ -170,6 +172,43 @@ class CredentialRecoveryResponse(BaseModel):
 
     host_id: str
     credential: str
+
+
+class AttestationRotationMutationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    envelope: SignatureEnvelopeV1
+
+
+class AttestationRotationStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rotation_id: str
+    envelope: SignatureEnvelopeV1
+
+
+class AttestationRotationStageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str
+    activation_nonce_b64u: str
+
+
+class AttestationRotationStateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str | None
 
 
 def create_app(
@@ -443,6 +482,125 @@ def create_app(
         return CredentialRecoveryResponse(
             host_id=result.host_id,
             credential=result.credential,
+        )
+
+    def _audit_trust_rotation(operation: str, record, envelope: SignatureEnvelopeV1, started: float) -> None:
+        app.state.jobs.audit.append(
+            AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(),
+                actor=f"host-root-proof:{envelope.key_id}",
+                host_id=record.host_id,
+                operation=operation,
+                args_summary={
+                    "rotation_id": record.rotation_id,
+                    "expected_generation": record.expected_generation,
+                    "target_generation": record.target_generation,
+                    "old_key_id": record.expected_key_id,
+                    "new_key_id": record.target_key_id,
+                },
+                job_id=f"lifecycle-{uuid4()}",
+                result="success",
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                correlation_id=record.rotation_id,
+            )
+        )
+
+    @app.post("/api/trust/attestation/stage", response_model=AttestationRotationStageResponse)
+    async def stage_attestation_rotation(
+        request: AttestationRotationMutationRequest,
+    ) -> AttestationRotationStageResponse:
+        started = time.monotonic()
+        try:
+            rotation_id, _ = parse_rotation_token(request.token)
+            before = app.state.storage.get_attestation_rotation(rotation_id)
+            record = app.state.enrollment.stage_attestation_rotation(
+                request.token, request.envelope
+            )
+        except (EnrollmentError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation(
+                "trust_rotate_attestation_stage", record, request.envelope, started
+            )
+        if record.target_key_id is None or record.activation_nonce is None:
+            raise HTTPException(status_code=409, detail="attestation rotation state conflict")
+        return AttestationRotationStageResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+            activation_nonce_b64u=_b64u_encode(record.activation_nonce),
+        )
+
+    @app.post("/api/trust/attestation/activate", response_model=AttestationRotationStateResponse)
+    async def activate_attestation_rotation(
+        request: AttestationRotationMutationRequest,
+    ) -> AttestationRotationStateResponse:
+        started = time.monotonic()
+        try:
+            rotation_id, _ = parse_rotation_token(request.token)
+            before = app.state.storage.get_attestation_rotation(rotation_id)
+            record = app.state.enrollment.activate_attestation_rotation(
+                request.token, request.envelope
+            )
+        except (EnrollmentError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation(
+                "trust_rotate_attestation_activate", record, request.envelope, started
+            )
+        return AttestationRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+        )
+
+    @app.post("/api/trust/attestation/abort", response_model=AttestationRotationStateResponse)
+    async def abort_attestation_rotation(
+        request: AttestationRotationMutationRequest,
+    ) -> AttestationRotationStateResponse:
+        started = time.monotonic()
+        try:
+            rotation_id, _ = parse_rotation_token(request.token)
+            before = app.state.storage.get_attestation_rotation(rotation_id)
+            record = app.state.enrollment.abort_attestation_rotation(
+                request.token, request.envelope
+            )
+        except (EnrollmentError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation("trust_rotate_abort", record, request.envelope, started)
+        return AttestationRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+        )
+
+    @app.post("/api/trust/attestation/status", response_model=AttestationRotationStateResponse)
+    async def attestation_rotation_status(
+        request: AttestationRotationStatusRequest,
+    ) -> AttestationRotationStateResponse:
+        try:
+            record = app.state.enrollment.attestation_rotation_status(
+                request.rotation_id, request.envelope
+            )
+        except (EnrollmentError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
+        return AttestationRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
         )
 
     @app.websocket("/agent/ws")
