@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -135,12 +136,16 @@ class EnrollmentService:
     def __init__(
         self,
         storage: SQLiteStorage,
-        *,
         authority_public_key: bytes | None = None,
+        *,
+        authority_provider: Callable[[], tuple[bytes, str] | None] | None = None,
     ) -> None:
+        if authority_public_key is not None and authority_provider is not None:
+            raise ValueError("exactly one authority source may be configured")
         self.storage = storage
         self._authority_public_key = authority_public_key
         self._authority_key_id: str | None = None
+        self._authority_provider = authority_provider
         if authority_public_key is not None:
             if len(authority_public_key) != 32:
                 raise ValueError("authority public key must be 32 bytes")
@@ -150,13 +155,35 @@ class EnrollmentService:
                 raise ValueError("invalid authority public key") from exc
             self._authority_key_id = key_id_for_public_key(public_key)
 
+    def _authority_binding(self) -> tuple[bytes, str] | None:
+        if self._authority_provider is None:
+            if self._authority_public_key is None or self._authority_key_id is None:
+                return None
+            return self._authority_public_key, self._authority_key_id
+        binding = self._authority_provider()
+        if binding is None:
+            return None
+        public_bytes, key_id = binding
+        if not isinstance(public_bytes, bytes) or len(public_bytes) != 32:
+            raise EnrollmentError("policy authority unavailable")
+        try:
+            public_key = Ed25519PublicKey.from_public_bytes(public_bytes)
+        except ValueError as exc:
+            raise EnrollmentError("policy authority unavailable") from exc
+        derived_key_id = key_id_for_public_key(public_key)
+        if not isinstance(key_id, str) or not secrets.compare_digest(derived_key_id, key_id):
+            raise EnrollmentError("policy authority unavailable")
+        return public_bytes, key_id
+
     @property
     def authority_public_key(self) -> bytes | None:
-        return self._authority_public_key
+        binding = self._authority_binding()
+        return binding[0] if binding is not None else None
 
     @property
     def authority_key_id(self) -> str | None:
-        return self._authority_key_id
+        binding = self._authority_binding()
+        return binding[1] if binding is not None else None
 
     def create_token(self, ttl_seconds: int = 600) -> str:
         token = secrets.token_urlsafe(32)
@@ -168,12 +195,14 @@ class EnrollmentService:
         self,
         attestation_public_key: bytes | None,
         attestation_key_id: str | None,
+        *,
+        authority_binding: tuple[bytes, str] | None,
     ) -> tuple[bytes, str, str] | None:
         if attestation_public_key is None and attestation_key_id is None:
             return None
         if attestation_public_key is None or attestation_key_id is None:
             raise EnrollmentError("incomplete attestation binding")
-        if self._authority_public_key is None or self._authority_key_id is None:
+        if authority_binding is None:
             raise EnrollmentError("policy authority unavailable")
         if len(attestation_public_key) != 32:
             raise EnrollmentError("invalid attestation public key")
@@ -184,7 +213,7 @@ class EnrollmentService:
         derived_key_id = key_id_for_public_key(public_key)
         if not secrets.compare_digest(derived_key_id, attestation_key_id):
             raise EnrollmentError("attestation key id mismatch")
-        return attestation_public_key, derived_key_id, self._authority_key_id
+        return attestation_public_key, derived_key_id, authority_binding[1]
 
     def enroll(
         self,
@@ -195,9 +224,11 @@ class EnrollmentService:
         attestation_public_key: bytes | None = None,
         attestation_key_id: str | None = None,
     ) -> EnrollmentResult:
+        authority_binding = self._authority_binding()
         binding = self._validate_attestation_binding(
             attestation_public_key,
             attestation_key_id,
+            authority_binding=authority_binding,
         )
         host_id = str(uuid4())
         credential = secrets.token_urlsafe(32)
@@ -230,8 +261,8 @@ class EnrollmentService:
         return EnrollmentResult(
             host_id=host_id,
             credential=credential,
-            authority_public_key=(self._authority_public_key if binding else None),
-            authority_key_id=(self._authority_key_id if binding else None),
+            authority_public_key=(authority_binding[0] if binding and authority_binding else None),
+            authority_key_id=(authority_binding[1] if binding and authority_binding else None),
         )
 
     def create_credential_recovery_token(
@@ -544,7 +575,7 @@ class EnrollmentService:
         *,
         ttl_seconds: int = 600,
     ) -> str:
-        if self._authority_public_key is None or self._authority_key_id is None:
+        if self._authority_binding() is None:
             raise EnrollmentError("policy authority unavailable")
         if (
             isinstance(ttl_seconds, bool)
@@ -571,9 +602,11 @@ class EnrollmentService:
         attestation_public_key: bytes,
         attestation_key_id: str,
     ) -> None:
+        authority_binding = self._authority_binding()
         binding = self._validate_attestation_binding(
             attestation_public_key,
             attestation_key_id,
+            authority_binding=authority_binding,
         )
         if binding is None:
             raise EnrollmentError("attestation binding required")

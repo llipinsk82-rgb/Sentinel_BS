@@ -11,13 +11,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
-from sentinel_bs_shared.trust_rotation import parse_rotation_token
+from sentinel_bs_shared.trust_rotation import (
+    parse_authority_rotation_token,
+    parse_rotation_token,
+)
 from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
     Envelope,
@@ -31,6 +32,8 @@ from sentinel_bs_shared.protocol import (
 )
 
 from .audit import AuditEvent
+from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
+from .authority_rotation import AuthorityRotationError, AuthorityRotationService
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
@@ -211,6 +214,44 @@ class AttestationRotationStateResponse(BaseModel):
     new_key_id: str | None
 
 
+class AuthorityRotationMutationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    envelope: SignatureEnvelopeV1
+
+
+class AuthorityRotationStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rotation_id: str
+    envelope: SignatureEnvelopeV1
+
+
+class AuthorityRotationStageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    authorization: SignatureEnvelopeV1
+
+
+class AuthorityRotationStateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str | None
+    expires_at: str
+
+
+class AuthorityRotationAcceptanceResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    acceptance: SignatureEnvelopeV1
+
+
 def create_app(
     storage: SQLiteStorage | None = None,
     *,
@@ -236,49 +277,56 @@ def create_app(
     resolved_policy_security = policy_security or PolicyManagerSecuritySettings.from_values(
         mode="off"
     )
-    authority_private_key: Ed25519PrivateKey | None = None
-    effective_authority_public_key = policy_authority_public_key
     if resolved_policy_security.mode == "enabled":
         if resolved_panel_auth_settings.mode != "cloudflare-access":
             raise ValueError("Policy Manager requires panel Cloudflare Access")
         if resolved_policy_security.signing_key_file is None:
             raise ValueError("Policy Manager signing key unavailable")
-        seed = resolved_policy_security.signing_key_file.read_bytes()
-        if len(seed) != 32:
-            raise ValueError("Policy Manager signing key invalid")
-        authority_private_key = Ed25519PrivateKey.from_private_bytes(seed)
-        derived_public = authority_private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
-        if (
-            policy_authority_public_key is not None
-            and policy_authority_public_key != derived_public
-        ):
-            raise ValueError("Policy Manager authority key mismatch")
-        effective_authority_public_key = derived_public
-    elif resolved_policy_security.signing_key_file is not None:
-        try:
-            seed = resolved_policy_security.signing_key_file.read_bytes()
-        except OSError:
-            seed = b""
-        if len(seed) == 32:
-            candidate = Ed25519PrivateKey.from_private_bytes(seed)
-            derived_public = candidate.public_key().public_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PublicFormat.Raw,
-            )
-            if (
-                policy_authority_public_key is None
-                or policy_authority_public_key == derived_public
-            ):
-                authority_private_key = candidate
-                effective_authority_public_key = derived_public
 
-    enrollment = EnrollmentService(
-        storage,
-        authority_public_key=effective_authority_public_key,
-    )
+    authority_key_store: PolicyAuthorityKeyStore | None = None
+    authority_keyring_provider = None
+    effective_authority_public_key = policy_authority_public_key
+    signing_key_file = resolved_policy_security.signing_key_file
+    if signing_key_file is not None:
+        candidate_store = PolicyAuthorityKeyStore(signing_key_file)
+        try:
+            _current_public, current_key_id = candidate_store.current_public_binding()
+        except AuthorityKeyError as exc:
+            if resolved_policy_security.mode == "enabled":
+                raise ValueError("Policy Manager signing key invalid") from exc
+        else:
+            try:
+                if storage.get_authority_campaign_state() is None:
+                    storage.ensure_authority_state(current_key_id)
+                keyring = candidate_store.load(storage)
+                canonical_public, _canonical_key_id = keyring.canonical_public_binding()
+                if (
+                    policy_authority_public_key is not None
+                    and policy_authority_public_key != canonical_public
+                ):
+                    raise ValueError("Policy Manager authority key mismatch")
+            except (AuthorityKeyError, ValueError) as exc:
+                if isinstance(exc, ValueError) and str(exc) == "Policy Manager authority key mismatch":
+                    raise
+                raise ValueError("Policy Manager authority key state invalid") from exc
+            authority_key_store = candidate_store
+            effective_authority_public_key = canonical_public
+
+            def authority_keyring_provider():
+                assert authority_key_store is not None
+                return authority_key_store.load(storage)
+
+    if authority_keyring_provider is not None:
+        enrollment = EnrollmentService(
+            storage,
+            authority_provider=lambda: authority_keyring_provider().canonical_public_binding(),
+        )
+    else:
+        enrollment = EnrollmentService(
+            storage,
+            authority_public_key=effective_authority_public_key,
+        )
+
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
@@ -290,9 +338,24 @@ def create_app(
         if not task.cancelled():
             task.exception()
 
-    policy_service = (
-        PolicyControlService(storage, sessions, authority_private_key, audit=jobs.audit)
-        if authority_private_key is not None
+    if authority_keyring_provider is not None:
+        policy_service = PolicyControlService(
+            storage,
+            sessions,
+            None,
+            authority_keyring_provider=authority_keyring_provider,
+            audit=jobs.audit,
+        )
+    else:
+        policy_service = None
+
+    authority_rotation = (
+        AuthorityRotationService(
+            storage,
+            authority_keyring_provider=authority_keyring_provider,
+            policy_control=policy_service,
+        )
+        if authority_keyring_provider is not None
         else None
     )
     policy_backend = (
@@ -363,6 +426,8 @@ def create_app(
     app.state.policy_security = resolved_policy_security
     app.state.policy_service = policy_service
     app.state.policy_backend = policy_backend
+    app.state.authority_key_store = authority_key_store
+    app.state.authority_rotation = authority_rotation
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -602,6 +667,150 @@ def create_app(
             old_key_id=record.expected_key_id,
             new_key_id=record.target_key_id,
         )
+
+    @app.post("/api/trust/authority/stage", response_model=AuthorityRotationStageResponse)
+    async def stage_authority_rotation(
+        request: AuthorityRotationMutationRequest,
+        response: Response,
+    ) -> AuthorityRotationStageResponse:
+        started = time.monotonic()
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            if app.state.authority_rotation is None:
+                raise AuthorityRotationError("invalid authority rotation")
+            rotation_id, _ = parse_authority_rotation_token(request.token)
+            before = app.state.storage.get_authority_rotation(rotation_id)
+            authorization = app.state.authority_rotation.stage(
+                request.token, request.envelope
+            )
+            record = app.state.storage.get_authority_rotation(rotation_id)
+            if record is None:
+                raise AuthorityRotationError("invalid authority rotation")
+        except (AuthorityRotationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid authority rotation",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation(
+                "trust_rotate_authority_stage", record, request.envelope, started
+            )
+        return AuthorityRotationStageResponse(authorization=authorization)
+
+    @app.post("/api/trust/authority/activate", response_model=AuthorityRotationStateResponse)
+    async def activate_authority_rotation(
+        request: AuthorityRotationMutationRequest,
+        response: Response,
+    ) -> AuthorityRotationStateResponse:
+        started = time.monotonic()
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            if app.state.authority_rotation is None:
+                raise AuthorityRotationError("invalid authority rotation")
+            rotation_id, _ = parse_authority_rotation_token(request.token)
+            before = app.state.storage.get_authority_rotation(rotation_id)
+            record = app.state.authority_rotation.activate(
+                request.token, request.envelope
+            )
+        except (AuthorityRotationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid authority rotation",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation(
+                "trust_rotate_authority_activate", record, request.envelope, started
+            )
+        return AuthorityRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+            expires_at=record.expires_at.isoformat(),
+        )
+
+    @app.post("/api/trust/authority/abort", response_model=AuthorityRotationStateResponse)
+    async def abort_authority_rotation(
+        request: AuthorityRotationMutationRequest,
+        response: Response,
+    ) -> AuthorityRotationStateResponse:
+        started = time.monotonic()
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            if app.state.authority_rotation is None:
+                raise AuthorityRotationError("invalid authority rotation")
+            rotation_id, _ = parse_authority_rotation_token(request.token)
+            before = app.state.storage.get_authority_rotation(rotation_id)
+            record = app.state.authority_rotation.abort(request.token, request.envelope)
+        except (AuthorityRotationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid authority rotation",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        if before is not None and before.state != record.state:
+            _audit_trust_rotation("trust_rotate_abort", record, request.envelope, started)
+        return AuthorityRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+            expires_at=record.expires_at.isoformat(),
+        )
+
+    @app.post("/api/trust/authority/status", response_model=AuthorityRotationStateResponse)
+    async def authority_rotation_status(
+        request: AuthorityRotationStatusRequest,
+        response: Response,
+    ) -> AuthorityRotationStateResponse:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            if app.state.authority_rotation is None:
+                raise AuthorityRotationError("invalid authority rotation")
+            record = app.state.authority_rotation.status(
+                request.rotation_id, request.envelope
+            )
+        except (AuthorityRotationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid authority rotation",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        return AuthorityRotationStateResponse(
+            rotation_id=record.rotation_id,
+            state=record.state,
+            expected_generation=record.expected_generation,
+            target_generation=record.target_generation,
+            old_key_id=record.expected_key_id,
+            new_key_id=record.target_key_id,
+            expires_at=record.expires_at.isoformat(),
+        )
+
+    @app.post("/api/trust/authority/accept", response_model=AuthorityRotationAcceptanceResponse)
+    async def authority_rotation_accept(
+        request: AuthorityRotationStatusRequest,
+        response: Response,
+    ) -> AuthorityRotationAcceptanceResponse:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            if app.state.authority_rotation is None:
+                raise AuthorityRotationError("invalid authority rotation")
+            acceptance = await app.state.authority_rotation.accept(
+                request.rotation_id, request.envelope
+            )
+        except (AuthorityRotationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid authority rotation",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        return AuthorityRotationAcceptanceResponse(acceptance=acceptance)
 
     @app.websocket("/agent/ws")
     async def agent_ws(websocket: WebSocket) -> None:

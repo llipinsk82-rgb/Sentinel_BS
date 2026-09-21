@@ -955,3 +955,527 @@ def test_attestation_rotation_http_stage_activate_and_audit_are_redacted(tmp_pat
     assert token not in serialized
     assert stage_envelope.signature_b64u not in serialized
     assert _rotation_b64u(_raw_public_key(target)) not in serialized
+
+
+def test_dynamic_authority_provider_is_atomic_and_tracks_canonical_cutover(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    old = Ed25519PrivateKey.from_private_bytes(b"\x71" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x72" * 32)
+    host_a = Ed25519PrivateKey.from_private_bytes(b"\x73" * 32)
+    host_b = Ed25519PrivateKey.from_private_bytes(b"\x74" * 32)
+    bindings = [
+        (_raw_public_key(old), key_id_for_public_key(old.public_key())),
+        (_raw_public_key(new), key_id_for_public_key(new.public_key())),
+    ]
+    selected = {"index": 0, "calls": 0}
+
+    def provider():
+        selected["calls"] += 1
+        return bindings[selected["index"]]
+
+    service = EnrollmentService(storage, authority_provider=provider)
+    token_a = service.create_token()
+    result_a = service.enroll(
+        token_a,
+        "old-canonical.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_a),
+        attestation_key_id=key_id_for_public_key(host_a.public_key()),
+    )
+    assert result_a.authority_public_key == bindings[0][0]
+    assert result_a.authority_key_id == bindings[0][1]
+    assert storage.get_host_trust(result_a.host_id).authority_key_id == bindings[0][1]
+    assert selected["calls"] == 1
+
+    selected["index"] = 1
+    token_b = service.create_token()
+    result_b = service.enroll(
+        token_b,
+        "new-canonical.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_b),
+        attestation_key_id=key_id_for_public_key(host_b.public_key()),
+    )
+    assert result_b.authority_public_key == bindings[1][0]
+    assert result_b.authority_key_id == bindings[1][1]
+    assert storage.get_host_trust(result_b.host_id).authority_key_id == bindings[1][1]
+    assert selected["calls"] == 2
+
+    with pytest.raises(ValueError, match="authority source"):
+        EnrollmentService(
+            storage,
+            authority_public_key=bindings[0][0],
+            authority_provider=provider,
+        )
+
+
+def _authority_rotation_fixture(tmp_path):
+    from types import MappingProxyType
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyring
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    old = Ed25519PrivateKey.from_private_bytes(b"\x75" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x76" * 32)
+    host_key = Ed25519PrivateKey.from_private_bytes(b"\x77" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    enrollment = EnrollmentService(storage, authority_public_key=_raw_public_key(old))
+    enrolled = enrollment.enroll(
+        enrollment.create_token(),
+        "authority-rotation.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+    storage.ensure_authority_state(old_id)
+    storage.stage_authority_campaign(
+        "00000000-0000-4000-8000-000000000601",
+        new_id,
+        _raw_public_key(new),
+        2,
+        __import__("datetime").datetime.now(__import__("datetime").UTC),
+    )
+    ring = PolicyAuthorityKeyring(
+        canonical_key_id=old_id,
+        canonical_generation=1,
+        staged_key_id=new_id,
+        staged_generation=2,
+        signers=MappingProxyType({old_id: old, new_id: new}),
+    )
+    return storage, enrolled, host_key, old, new, ring
+
+
+def test_authority_rotation_service_stage_activate_status_and_abort(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+    from sentinel_bs_hub.authority_rotation import AuthorityRotationError, AuthorityRotationService
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model, verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationAbortV1,
+        AuthorityRotationActivationV1,
+        AuthorityRotationAuthorizationV1,
+        AuthorityRotationRequestV1,
+        AuthorityRotationStatusProofV1,
+        authority_rotation_token_digest,
+        parse_authority_rotation_token,
+    )
+
+    storage, enrolled, host_key, old, new, ring = _authority_rotation_fixture(tmp_path)
+    service = AuthorityRotationService(storage, authority_keyring_provider=lambda: ring)
+    token = service.create_token(enrolled.host_id, ttl_seconds=600)
+    rotation_id, _ = parse_authority_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+
+    request = AuthorityRotationRequestV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=authority_rotation_token_digest(token),
+        current_authority_key_id=old_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    request_envelope = sign_model(host_key, request, key_id=host_key_id)
+    authorization_envelope = service.stage(token, request_envelope)
+    authorization = verify_signed_model(
+        old.public_key(), authorization_envelope, AuthorityRotationAuthorizationV1
+    )
+    assert authorization.rotation_id == rotation_id
+    assert authorization.old_authority_key_id == old_id
+    assert authorization.new_authority_key_id == new_id
+    assert authorization.target_generation == 2
+    assert service.stage(token, request_envelope) == authorization_envelope
+
+    activation = AuthorityRotationActivationV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        new_authority_key_id=new_id,
+        target_generation=2,
+        authorization_nonce_b64u=authorization.authorization_nonce_b64u,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    activated = service.activate(
+        token, sign_model(host_key, activation, key_id=host_key_id)
+    )
+    assert activated.state == "activated"
+    trust = storage.get_host_trust(enrolled.host_id)
+    assert trust is not None
+    assert trust.authority_key_id == new_id
+    assert trust.authority_generation == 2
+
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE trust_rotation_tokens SET expires_at=? WHERE rotation_id=?",
+            ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), rotation_id),
+        )
+    with pytest.raises(AuthorityRotationError, match="invalid authority rotation"):
+        service.activate(token, sign_model(host_key, activation, key_id=host_key_id))
+
+    status = AuthorityRotationStatusProofV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        attestation_key_id=host_key_id,
+        target_generation=2,
+        client_nonce_b64u=_rotation_b64u(b"\x79" * 32),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    status_result = service.status(
+        rotation_id, sign_model(host_key, status, key_id=host_key_id)
+    )
+    assert status_result.state == "activated"
+    assert status_result.expires_at < datetime.now(UTC)
+
+    # Separate pre-activation row proves signed abort and exact idempotency.
+    storage2, enrolled2, host_key2, old2, _new2, ring2 = _authority_rotation_fixture(tmp_path / "abort")
+    service2 = AuthorityRotationService(storage2, authority_keyring_provider=lambda: ring2)
+    token2 = service2.create_token(enrolled2.host_id)
+    rotation_id2, _ = parse_authority_rotation_token(token2)
+    host_key_id2 = key_id_for_public_key(host_key2.public_key())
+    old_id2 = key_id_for_public_key(old2.public_key())
+    abort = AuthorityRotationAbortV1(
+        rotation_id=rotation_id2,
+        host_id=enrolled2.host_id,
+        token_digest=authority_rotation_token_digest(token2),
+        current_authority_key_id=old_id2,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    abort_envelope = sign_model(host_key2, abort, key_id=host_key_id2)
+    first_abort = service2.abort(token2, abort_envelope)
+    assert first_abort.state == "aborted"
+    assert service2.abort(token2, abort_envelope) == first_abort
+
+
+@pytest.mark.asyncio
+async def test_authority_rotation_acceptance_is_live_attested_and_signed_by_new_authority(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from sentinel_bs_hub.authority_rotation import AuthorityRotationService
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model, verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationActivationV1,
+        AuthorityRotationAcceptanceV1,
+        AuthorityRotationRequestV1,
+        AuthorityRotationStatusProofV1,
+        authority_rotation_token_digest,
+        parse_authority_rotation_token,
+    )
+
+    storage, enrolled, host_key, old, new, ring = _authority_rotation_fixture(tmp_path)
+    config_digest = "ab" * 32
+
+    class PolicyControl:
+        async def attest(self, host_id: str):
+            assert host_id == enrolled.host_id
+            return SimpleNamespace(config_digest=config_digest)
+
+    service = AuthorityRotationService(
+        storage,
+        authority_keyring_provider=lambda: ring,
+        policy_control=PolicyControl(),
+    )
+    token = service.create_token(enrolled.host_id)
+    rotation_id, _ = parse_authority_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    request = AuthorityRotationRequestV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=authority_rotation_token_digest(token),
+        current_authority_key_id=old_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    authorization = verify_signed_model(
+        old.public_key(),
+        service.stage(token, sign_model(host_key, request, key_id=host_key_id)),
+        __import__("sentinel_bs_shared.trust_rotation", fromlist=["AuthorityRotationAuthorizationV1"]).AuthorityRotationAuthorizationV1,
+    )
+    activation = AuthorityRotationActivationV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        new_authority_key_id=new_id,
+        target_generation=2,
+        authorization_nonce_b64u=authorization.authorization_nonce_b64u,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    service.activate(token, sign_model(host_key, activation, key_id=host_key_id))
+    proof = AuthorityRotationStatusProofV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        attestation_key_id=host_key_id,
+        target_generation=2,
+        client_nonce_b64u=_rotation_b64u(b"\x7a" * 32),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    acceptance_envelope = await service.accept(
+        rotation_id, sign_model(host_key, proof, key_id=host_key_id)
+    )
+    acceptance = verify_signed_model(
+        new.public_key(), acceptance_envelope, AuthorityRotationAcceptanceV1
+    )
+    assert acceptance.authority_key_id == new_id
+    assert acceptance.authority_generation == 2
+    assert acceptance.client_nonce_b64u == proof.client_nonce_b64u
+    assert acceptance.config_digest == config_digest
+
+
+@pytest.mark.asyncio
+async def test_authority_rotation_http_flow_is_no_store_and_audit_redacted(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyStore
+    from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+    from sentinel_bs_shared.policy_crypto import (
+        SignatureEnvelopeV1,
+        key_id_for_public_key,
+        sign_model,
+        verify_signed_model,
+    )
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationActivationV1,
+        AuthorityRotationAcceptanceV1,
+        AuthorityRotationAuthorizationV1,
+        AuthorityRotationRequestV1,
+        AuthorityRotationStatusProofV1,
+        authority_rotation_token_digest,
+        parse_authority_rotation_token,
+    )
+
+    storage = _storage(tmp_path)
+    old = Ed25519PrivateKey.from_private_bytes(b"\x7b" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x7c" * 32)
+    host_key = Ed25519PrivateKey.from_private_bytes(b"\x7d" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    enrollment = EnrollmentService(storage, authority_public_key=_raw_public_key(old))
+    enrolled = enrollment.enroll(
+        enrollment.create_token(),
+        "authority-http.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+    storage.ensure_authority_state(old_id)
+
+    security_dir = tmp_path / "authority-security"
+    security_dir.mkdir(mode=0o700)
+    signing = security_dir / "policy-signing.seed"
+    signing.write_bytes(
+        old.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    signing.chmod(0o640)
+    key_store = PolicyAuthorityKeyStore(signing)
+    target_public, target_id = key_store.stage_next_seed(
+        new.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    assert target_id == new_id
+    storage.stage_authority_campaign(
+        "00000000-0000-4000-8000-000000000611",
+        target_id,
+        target_public,
+        2,
+        datetime.now(UTC),
+    )
+    security = PolicyManagerSecuritySettings.from_values(
+        mode="off",
+        signing_key_file=signing,
+    )
+    app = create_app(storage=storage, policy_security=security)
+    assert app.state.authority_rotation is not None
+
+    class PolicyControl:
+        async def attest(self, host_id: str):
+            assert host_id == enrolled.host_id
+            return SimpleNamespace(config_digest="cd" * 32)
+
+    app.state.authority_rotation.policy_control = PolicyControl()
+    token = app.state.authority_rotation.create_token(enrolled.host_id)
+    rotation_id, _ = parse_authority_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    request = AuthorityRotationRequestV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=authority_rotation_token_digest(token),
+        current_authority_key_id=old_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    request_envelope = sign_model(host_key, request, key_id=host_key_id)
+
+    with TestClient(app) as client:
+        stage = client.post(
+            "/api/trust/authority/stage",
+            json={"token": token, "envelope": request_envelope.model_dump(mode="json")},
+        )
+        assert stage.status_code == 200
+        assert stage.headers["cache-control"] == "no-store"
+        authorization_envelope = SignatureEnvelopeV1.model_validate(stage.json()["authorization"])
+        authorization = verify_signed_model(
+            old.public_key(), authorization_envelope, AuthorityRotationAuthorizationV1
+        )
+
+        activation = AuthorityRotationActivationV1(
+            rotation_id=rotation_id,
+            host_id=enrolled.host_id,
+            new_authority_key_id=new_id,
+            target_generation=2,
+            authorization_nonce_b64u=authorization.authorization_nonce_b64u,
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        activation_envelope = sign_model(host_key, activation, key_id=host_key_id)
+        activated = client.post(
+            "/api/trust/authority/activate",
+            json={"token": token, "envelope": activation_envelope.model_dump(mode="json")},
+        )
+        assert activated.status_code == 200
+        assert activated.headers["cache-control"] == "no-store"
+        assert activated.json()["state"] == "activated"
+        assert activated.json()["new_key_id"] == new_id
+        assert activated.json()["target_generation"] == 2
+        assert "expires_at" in activated.json()
+
+        proof = AuthorityRotationStatusProofV1(
+            rotation_id=rotation_id,
+            host_id=enrolled.host_id,
+            attestation_key_id=host_key_id,
+            target_generation=2,
+            client_nonce_b64u=_rotation_b64u(b"\x7e" * 32),
+            issued_at=now,
+            expires_at=now + 60,
+        )
+        proof_envelope = sign_model(host_key, proof, key_id=host_key_id)
+        status = client.post(
+            "/api/trust/authority/status",
+            json={"rotation_id": rotation_id, "envelope": proof_envelope.model_dump(mode="json")},
+        )
+        assert status.status_code == 200
+        assert status.headers["cache-control"] == "no-store"
+        assert status.json()["state"] == "activated"
+
+        accepted = client.post(
+            "/api/trust/authority/accept",
+            json={"rotation_id": rotation_id, "envelope": proof_envelope.model_dump(mode="json")},
+        )
+        assert accepted.status_code == 200
+        assert accepted.headers["cache-control"] == "no-store"
+        acceptance_envelope = SignatureEnvelopeV1.model_validate(accepted.json()["acceptance"])
+        acceptance = verify_signed_model(
+            new.public_key(), acceptance_envelope, AuthorityRotationAcceptanceV1
+        )
+        assert acceptance.config_digest == "cd" * 32
+
+        invalid = client.post(
+            "/api/trust/authority/stage",
+            json={"token": token + "x", "envelope": request_envelope.model_dump(mode="json")},
+        )
+        assert invalid.status_code == 401
+        assert invalid.json() == {"detail": "invalid authority rotation"}
+
+    events = app.state.jobs.audit.recent(host_id=enrolled.host_id, limit=20)
+    operations = [event.operation for event in events]
+    assert "trust_rotate_authority_stage" in operations
+    assert "trust_rotate_authority_activate" in operations
+    assert "trust_rotate_authority_promote" not in operations
+    assert operations.count("trust_rotate_authority_stage") == 1
+    assert operations.count("trust_rotate_authority_activate") == 1
+    serialized = str(events)
+    assert token not in serialized
+    assert request_envelope.signature_b64u not in serialized
+    assert authorization.authorization_nonce_b64u not in serialized
+    assert _rotation_b64u(target_public) not in serialized
+
+
+
+def test_app_restart_after_db_authority_promotion_uses_next_seed_before_file_normalization(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyStore
+    from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    old = Ed25519PrivateKey.from_private_bytes(b"\x91" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x92" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+
+    security_dir = tmp_path / "restart-security"
+    security_dir.mkdir(mode=0o700)
+    signing = security_dir / "policy-signing.seed"
+    signing.write_bytes(
+        old.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    signing.chmod(0o640)
+    key_store = PolicyAuthorityKeyStore(signing)
+    target_public, target_id = key_store.stage_next_seed(
+        new.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    assert target_id == new_id
+    storage.ensure_authority_state(old_id)
+    state = storage.stage_authority_campaign(
+        "00000000-0000-4000-8000-000000000631",
+        new_id,
+        target_public,
+        2,
+        datetime.now(UTC),
+    )
+    promoted = storage.promote_authority_campaign(state.campaign_id, datetime.now(UTC))
+    assert promoted is not None
+    assert promoted.canonical_key_id == new_id
+    assert key_store.current_public_binding()[1] == old_id
+    assert key_store.next_path.exists()
+
+    security = PolicyManagerSecuritySettings.from_values(
+        mode="off",
+        signing_key_file=signing,
+    )
+    app = create_app(storage=storage, policy_security=security)
+
+    assert app.state.authority_key_store is not None
+    assert app.state.enrollment.authority_key_id == new_id
+    assert app.state.policy_service is not None
+    assert app.state.authority_rotation is not None
+    assert key_store.current_public_binding()[1] == old_id
+    assert key_store.next_path.exists()

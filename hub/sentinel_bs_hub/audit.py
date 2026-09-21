@@ -153,6 +153,30 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
             "archive_sha256": archive_sha256 if isinstance(archive_sha256, str) else None,
         }
 
+    if operation in {
+        "trust_rotate_attestation_stage",
+        "trust_rotate_attestation_activate",
+        "trust_rotate_authority_stage",
+        "trust_rotate_authority_activate",
+        "trust_rotate_authority_promote",
+        "trust_rotate_abort",
+    }:
+        return {
+            "rotation_id": args.get("rotation_id") if isinstance(args.get("rotation_id"), str) else None,
+            "expected_generation": (
+                args.get("expected_generation")
+                if type(args.get("expected_generation")) is int
+                else None
+            ),
+            "target_generation": (
+                args.get("target_generation")
+                if type(args.get("target_generation")) is int
+                else None
+            ),
+            "old_key_id": args.get("old_key_id") if isinstance(args.get("old_key_id"), str) else None,
+            "new_key_id": args.get("new_key_id") if isinstance(args.get("new_key_id"), str) else None,
+        }
+
     return {"keys": sorted(str(key) for key in args)}
 
 

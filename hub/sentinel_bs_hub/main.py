@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Sequence
+from uuid import uuid4
 
 import uvicorn
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .app import create_app
+from .audit import AuditEvent, AuditLog, safe_args_summary
+from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
+from .authority_rotation import AuthorityRotationError, AuthorityRotationService
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
@@ -82,7 +88,60 @@ def build_parser() -> argparse.ArgumentParser:
     attestation_rotate.add_argument("--host-id", required=True)
     attestation_rotate.add_argument("--ttl", type=int, default=600)
 
+    authority_rotate = token_subparsers.add_parser(
+        "authority-rotate",
+        help="utwórz host-scoped token rotacji policy authority",
+    )
+    authority_rotate.add_argument("--db", default=_default_db_path())
+    authority_rotate.add_argument("--host-id", required=True)
+    authority_rotate.add_argument("--ttl", type=int, default=600)
+    authority_rotate.add_argument(
+        "--signing-key-file",
+        default=os.environ.get(
+            "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
+            "/etc/sentinel-bs/policy-signing.seed",
+        ),
+    )
+
+    authority_campaign = subparsers.add_parser(
+        "authority-campaign",
+        help="zarządzaj staged policy-authority campaign",
+    )
+    authority_campaign_subparsers = authority_campaign.add_subparsers(
+        dest="authority_campaign_command",
+        required=True,
+    )
+    for command_name in ("stage", "promote"):
+        command = authority_campaign_subparsers.add_parser(command_name)
+        command.add_argument("--db", default=_default_db_path())
+        command.add_argument(
+            "--signing-key-file",
+            default=os.environ.get(
+                "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
+                "/etc/sentinel-bs/policy-signing.seed",
+            ),
+        )
+    retire_previous = authority_campaign_subparsers.add_parser("retire-previous")
+    retire_previous.add_argument("--db", default=_default_db_path())
+    retire_previous.add_argument(
+        "--signing-key-file",
+        default=os.environ.get(
+            "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
+            "/etc/sentinel-bs/policy-signing.seed",
+        ),
+    )
+    retire_previous.add_argument("--previous-key-id", required=True)
+
     return parser
+
+
+def _require_authority_root() -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("authority trust operations require root")
+
+
+def _print_json(value: dict[str, object]) -> None:
+    print(json.dumps(value, sort_keys=True, separators=(",", ":")))
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -138,6 +197,138 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(str(exc)) from exc
         print(token)
         return
+
+    if args.command == "token" and args.token_command == "authority-rotate":
+        _require_authority_root()
+        storage = SQLiteStorage(Path(args.db))
+        storage.initialize()
+        key_store = PolicyAuthorityKeyStore(Path(args.signing_key_file))
+        try:
+            _current_public, current_key_id = key_store.current_public_binding()
+            if storage.get_authority_campaign_state() is None:
+                storage.ensure_authority_state(current_key_id)
+            service = AuthorityRotationService(
+                storage,
+                authority_keyring_provider=lambda: key_store.load(storage),
+            )
+            token = service.create_token(args.host_id, ttl_seconds=args.ttl)
+        except (AuthorityKeyError, AuthorityRotationError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(token)
+        return
+
+    if args.command == "authority-campaign":
+        _require_authority_root()
+        storage = SQLiteStorage(Path(args.db))
+        storage.initialize()
+        key_store = PolicyAuthorityKeyStore(Path(args.signing_key_file))
+        try:
+            if args.authority_campaign_command == "stage":
+                _current_public, current_key_id = key_store.current_public_binding()
+                state = storage.get_authority_campaign_state()
+                if state is None:
+                    state = storage.ensure_authority_state(current_key_id)
+                if state.campaign_id is None:
+                    if state.canonical_key_id != current_key_id:
+                        raise AuthorityKeyError(
+                            "authority files require promotion normalization"
+                        )
+                    target_public, target_key_id = key_store.stage_or_adopt_next_seed()
+                    state = storage.stage_authority_campaign(
+                        str(uuid4()),
+                        target_key_id,
+                        target_public,
+                        state.canonical_generation + 1,
+                        datetime.now(UTC),
+                    )
+                else:
+                    if state.canonical_key_id != current_key_id:
+                        raise AuthorityKeyError("authority keyring does not match campaign")
+                    key_store.load(storage)
+                assert state.campaign_id is not None
+                assert state.target_key_id is not None
+                assert state.target_generation is not None
+                _print_json(
+                    {
+                        "campaign_id": state.campaign_id,
+                        "current_key_id": state.canonical_key_id,
+                        "current_generation": state.canonical_generation,
+                        "target_key_id": state.target_key_id,
+                        "target_generation": state.target_generation,
+                    }
+                )
+                return
+
+            if args.authority_campaign_command == "promote":
+                state = storage.get_authority_campaign_state()
+                if state is None:
+                    _current_public, current_key_id = key_store.current_public_binding()
+                    state = storage.ensure_authority_state(current_key_id)
+                old_key_id: str | None = None
+                if state.campaign_id is not None:
+                    old_key_id = state.canonical_key_id
+                    old_generation = state.canonical_generation
+                    campaign_id = state.campaign_id
+                    promoted = storage.promote_authority_campaign(
+                        campaign_id,
+                        datetime.now(UTC),
+                    )
+                    if promoted is None:
+                        raise AuthorityKeyError("authority campaign promotion blocked")
+                    state = promoted
+                    audit = AuditLog(storage)
+                    audit.initialize()
+                    audit.append(
+                        AuditEvent(
+                            timestamp=datetime.now(UTC).isoformat(),
+                            actor="hub-root-cli",
+                            host_id="*",
+                            operation="trust_rotate_authority_promote",
+                            args_summary=safe_args_summary(
+                                "trust_rotate_authority_promote",
+                                {
+                                    "rotation_id": campaign_id,
+                                    "expected_generation": old_generation,
+                                    "target_generation": state.canonical_generation,
+                                    "old_key_id": old_key_id,
+                                    "new_key_id": state.canonical_key_id,
+                                },
+                            ),
+                            job_id=f"lifecycle-{uuid4()}",
+                            result="success",
+                            duration_ms=0,
+                            correlation_id=campaign_id,
+                        )
+                    )
+                else:
+                    current_binding = key_store.current_public_binding()
+                    previous_binding = key_store.previous_public_binding()
+                    if current_binding[1] != state.canonical_key_id:
+                        old_key_id = current_binding[1]
+                    elif previous_binding is not None:
+                        old_key_id = previous_binding[1]
+
+                key_store.finalize_promoted_files(state.canonical_key_id)
+                previous_binding = key_store.previous_public_binding()
+                if old_key_id is None and previous_binding is not None:
+                    old_key_id = previous_binding[1]
+                if old_key_id is None:
+                    raise AuthorityKeyError("authority previous key unavailable")
+                _print_json(
+                    {
+                        "current_key_id": state.canonical_key_id,
+                        "current_generation": state.canonical_generation,
+                        "previous_key_id": old_key_id,
+                    }
+                )
+                return
+
+            if args.authority_campaign_command == "retire-previous":
+                key_store.retire_previous(storage, args.previous_key_id)
+                _print_json({"retired_previous_key_id": args.previous_key_id})
+                return
+        except (AuthorityKeyError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
 
     if args.command not in {None, "serve"}:
         raise SystemExit("unsupported command")

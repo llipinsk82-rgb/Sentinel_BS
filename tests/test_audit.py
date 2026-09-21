@@ -181,3 +181,33 @@ def test_lifecycle_update_summary_records_only_release_and_archive_hash() -> Non
         "archive_sha256": "b" * 64,
     }
     assert "must-not-be-recorded" not in str(summary)
+
+
+def test_authority_rotation_audit_summary_allowlists_only_ids_and_generations() -> None:
+    from sentinel_bs_hub.audit import safe_args_summary
+
+    raw = {
+        "rotation_id": "00000000-0000-4000-8000-000000000699",
+        "expected_generation": 1,
+        "target_generation": 2,
+        "old_key_id": "ed25519-sha256:" + "11" * 32,
+        "new_key_id": "ed25519-sha256:" + "22" * 32,
+        "token": "aur1.secret",
+        "signature": "secret-signature",
+        "nonce": "secret-nonce",
+        "public_key": "secret-public-key",
+    }
+    expected = {
+        "rotation_id": raw["rotation_id"],
+        "expected_generation": 1,
+        "target_generation": 2,
+        "old_key_id": raw["old_key_id"],
+        "new_key_id": raw["new_key_id"],
+    }
+    for operation in (
+        "trust_rotate_authority_stage",
+        "trust_rotate_authority_activate",
+        "trust_rotate_authority_promote",
+        "trust_rotate_abort",
+    ):
+        assert safe_args_summary(operation, raw) == expected

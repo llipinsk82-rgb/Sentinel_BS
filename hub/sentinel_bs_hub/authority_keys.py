@@ -326,6 +326,42 @@ class PolicyAuthorityKeyStore:
             signers=MappingProxyType({canonical.key_id: canonical.key}),
         )
 
+    def current_public_binding(self) -> tuple[bytes, str]:
+        current = self._read_seed(self.current_path, mode=0o640)
+        return current.public, current.key_id
+
+    def previous_public_binding(self) -> tuple[bytes, str] | None:
+        current = self._read_seed(self.current_path, mode=0o640)
+        previous = self._optional_seed(
+            self.previous_path,
+            mode=0o600,
+            expected_uid=current.uid,
+            expected_gid=current.gid,
+        )
+        if previous is None:
+            return None
+        return previous.public, previous.key_id
+
+    def stage_or_adopt_next_seed(self) -> tuple[bytes, str]:
+        current = self._read_seed(self.current_path, mode=0o640)
+        if self._exists(self.previous_path):
+            self._read_seed(
+                self.previous_path,
+                mode=0o600,
+                expected_uid=current.uid,
+                expected_gid=current.gid,
+            )
+            raise AuthorityKeyError("authority recovery slot occupied")
+        existing = self._optional_seed(
+            self.next_path,
+            mode=0o640,
+            expected_uid=current.uid,
+            expected_gid=current.gid,
+        )
+        if existing is not None:
+            return existing.public, existing.key_id
+        return self.stage_next_seed(secrets.token_bytes(32))
+
     def stage_next_seed(self, seed: bytes) -> tuple[bytes, str]:
         try:
             key = Ed25519PrivateKey.from_private_bytes(seed)
