@@ -165,3 +165,57 @@ def test_oauth_env_is_wired_into_app(monkeypatch, tmp_path) -> None:
     assert settings.oauth_jwks_uri == "https://auth.example.test/.well-known/jwks.json"
     assert settings.oauth_scopes == ("sentinel:read", "sentinel:write")
     assert isinstance(app.state.oauth_verifier, mcp_oauth.JWTBearerVerifier)
+
+
+def test_credential_recovery_token_cli_mints_only_for_trusted_host(tmp_path, capsys) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    db = tmp_path / "hub.db"
+    storage = SQLiteStorage(db)
+    storage.initialize()
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    enrollment = EnrollmentService(storage, authority_public_key=authority_public)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = host_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    enrolled = enrollment.enroll(
+        enrollment.create_token(ttl_seconds=600),
+        "os1",
+        "0.11.18",
+        attestation_public_key=host_public,
+        attestation_key_id=key_id_for_public_key(host_key.public_key()),
+    )
+
+    main(
+        [
+            "token",
+            "credential-recover",
+            "--db",
+            str(db),
+            "--host-id",
+            enrolled.host_id,
+            "--ttl",
+            "600",
+        ]
+    )
+
+    token = capsys.readouterr().out.strip()
+    assert token
+    assert " " not in token
+    with sqlite3.connect(db) as connection:
+        row = connection.execute(
+            "SELECT token_hash, host_id, consumed_at FROM credential_recovery_tokens"
+        ).fetchone()
+    assert row == (
+        hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        enrolled.host_id,
+        None,
+    )

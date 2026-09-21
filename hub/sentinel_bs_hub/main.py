@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .app import create_app
 from .cloudflare_access import CloudflareAccessVerifier
-from .enrollment import EnrollmentService
+from .enrollment import EnrollmentError, EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
 from .mcp_oauth import JWTBearerVerifier
 from .panel.auth import PanelAuthSettings
@@ -66,6 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    credential_recover = token_subparsers.add_parser(
+        "credential-recover",
+        help="utwórz host-scoped token odzyskania credentialu",
+    )
+    credential_recover.add_argument("--db", default=_default_db_path())
+    credential_recover.add_argument("--host-id", required=True)
+    credential_recover.add_argument("--ttl", type=int, default=600)
+
     return parser
 
 
@@ -94,6 +102,19 @@ def main(argv: Sequence[str] | None = None) -> None:
             storage,
             authority_public_key=authority_public_key,
         ).create_trust_migration_token(args.host_id, ttl_seconds=args.ttl)
+        print(token)
+        return
+
+    if args.command == "token" and args.token_command == "credential-recover":
+        storage = SQLiteStorage(Path(args.db))
+        storage.initialize()
+        try:
+            token = EnrollmentService(storage).create_credential_recovery_token(
+                args.host_id,
+                ttl_seconds=args.ttl,
+            )
+        except EnrollmentError as exc:
+            raise SystemExit(str(exc)) from exc
         print(token)
         return
 

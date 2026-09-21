@@ -273,3 +273,9 @@ def test_lifecycle_update_is_allowed_as_audit_filter() -> None:
     client, _ = _client()
     response = client.get("/audit?operation=lifecycle_update")
     assert response.status_code == 200
+
+
+def test_credential_recover_is_allowed_as_audit_filter() -> None:
+    client, _ = _client()
+    response = client.get("/audit?operation=credential_recover")
+    assert response.status_code == 200

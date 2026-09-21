@@ -229,3 +229,76 @@ def test_terminal_state_race_closes_existing_websocket_without_reviving_host(tmp
     host = storage.get_host(host_a.host_id)
     assert host is not None
     assert host.status is HostStatus.REVOKED
+
+
+def test_credential_recovery_fences_old_session_and_only_new_credential_reconnects(tmp_path) -> None:
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    app = create_app(storage=storage, policy_authority_public_key=authority_public)
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = host_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(),
+        "os1",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+    original_trust = storage.get_host_trust(enrolled.host_id)
+    token = app.state.enrollment.create_credential_recovery_token(enrolled.host_id)
+    signature = b64u(host_key.sign(credential_recovery_message(enrolled.host_id, token)))
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/agent/ws",
+            headers={"Authorization": f"Bearer {enrolled.credential}"},
+        ) as old_ws:
+            old_ws.send_text(_hello(enrolled.host_id).model_dump_json())
+            assert Envelope.model_validate_json(old_ws.receive_text()).message_type is MessageType.PONG
+            response = client.post(
+                "/api/credential/recover",
+                json={
+                    "token": token,
+                    "host_id": enrolled.host_id,
+                    "attestation_key_id": host_key_id,
+                    "signature_b64u": signature,
+                },
+            )
+            assert response.status_code == 200
+            assert storage.get_host(enrolled.host_id).status is HostStatus.RECONNECTING
+            with pytest.raises(WebSocketDisconnect) as closed:
+                old_ws.receive_text()
+            assert closed.value.code == 1008
+
+        new_credential = response.json()["credential"]
+        assert _expect_policy_close(
+            client,
+            headers={"Authorization": f"Bearer {enrolled.credential}"},
+            message=_hello(enrolled.host_id),
+        ) == 1008
+        with client.websocket_connect(
+            "/agent/ws",
+            headers={"Authorization": f"Bearer {new_credential}"},
+        ) as new_ws:
+            new_ws.send_text(_hello(enrolled.host_id).model_dump_json())
+            assert Envelope.model_validate_json(new_ws.receive_text()).message_type is MessageType.PONG
+
+    assert storage.get_host_trust(enrolled.host_id) == original_trust

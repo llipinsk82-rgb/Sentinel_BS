@@ -36,7 +36,15 @@ def load_identity(path: str | Path) -> AgentIdentityFile | None:
         raise ValueError("invalid agent identity file") from exc
 
 
-def save_identity(path: str | Path, identity: AgentIdentityFile) -> None:
+def save_identity(
+    path: str | Path,
+    identity: AgentIdentityFile,
+    *,
+    owner_uid: int | None = None,
+    owner_gid: int | None = None,
+) -> None:
+    if (owner_uid is None) != (owner_gid is None):
+        raise ValueError("identity owner must include uid and gid")
     identity_path = Path(path)
     identity_path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
@@ -51,8 +59,10 @@ def save_identity(path: str | Path, identity: AgentIdentityFile) -> None:
                 separators=(",", ":"),
             )
             handle.flush()
+            if owner_uid is not None and owner_gid is not None:
+                os.fchown(handle.fileno(), owner_uid, owner_gid)
+            os.fchmod(handle.fileno(), 0o600)
             os.fsync(handle.fileno())
-        os.chmod(temp_path, 0o600)
         os.replace(temp_path, identity_path)
         os.chmod(identity_path, 0o600)
         dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)

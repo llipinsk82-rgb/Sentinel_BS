@@ -84,6 +84,12 @@ class TrustMigrationResult:
     authority_key_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class CredentialRecoveryResult:
+    host_id: str
+    credential: str
+
+
 def _b64u_encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
@@ -181,6 +187,38 @@ async def migrate_root_trust_once(
         authority_public_key=authority_public_key,
         authority_key_id=authority_key_id,
     )
+
+
+async def recover_root_credential_once(
+    hub_http_url: str,
+    token: str,
+    host_id: str,
+    *,
+    attestation_key_id: str,
+    signature: bytes,
+) -> CredentialRecoveryResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("credential recovery requires verified HTTPS")
+    if not token or not attestation_key_id or len(signature) != 64:
+        raise RuntimeError("invalid credential recovery request")
+    url = f"{hub_http_url.rstrip('/')}/api/credential/recover"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "token": token,
+                "host_id": host_id,
+                "attestation_key_id": attestation_key_id,
+                "signature_b64u": _b64u_encode(signature),
+            },
+        )
+    response.raise_for_status()
+    payload = response.json()
+    recovered_host_id = str(payload.get("host_id", ""))
+    credential = str(payload.get("credential", ""))
+    if recovered_host_id != host_id or not credential:
+        raise RuntimeError("invalid credential recovery response")
+    return CredentialRecoveryResult(host_id=recovered_host_id, credential=credential)
 
 
 async def enroll_once(

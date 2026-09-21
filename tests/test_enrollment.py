@@ -466,3 +466,196 @@ def test_trusted_enrollment_recovery_expires_with_original_token(tmp_path) -> No
         authority_key_id=None,
         recovery_blob=b"retry-marker",
     ) is None
+
+
+def test_credential_recovery_rotates_atomically_and_retry_returns_same_secret(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.enrollment import secret_hash
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = service.enroll(
+        service.create_token(ttl_seconds=600),
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+
+    token = service.create_credential_recovery_token(enrolled.host_id, ttl_seconds=600)
+    signature = host_key.sign(credential_recovery_message(enrolled.host_id, token))
+    first = service.recover_credential(
+        token,
+        enrolled.host_id,
+        attestation_key_id=host_key_id,
+        signature=signature,
+    )
+    retry = service.recover_credential(
+        token,
+        enrolled.host_id,
+        attestation_key_id=host_key_id,
+        signature=signature,
+    )
+
+    assert first == retry
+    assert first.host_id == enrolled.host_id
+    assert first.credential != enrolled.credential
+    host = storage.get_host(enrolled.host_id)
+    assert host is not None
+    assert host.credential_hash == secret_hash(first.credential)
+    with sqlite3.connect(storage.path) as connection:
+        row = connection.execute(
+            "SELECT token_hash, consumed_at, recovery_blob, result_credential_hash "
+            "FROM credential_recovery_tokens"
+        ).fetchone()
+    assert row is not None
+    assert row[0] == secret_hash(token)
+    assert row[1] is not None
+    assert row[3] == secret_hash(first.credential)
+    assert token.encode() not in bytes(row[2])
+    assert first.credential.encode() not in bytes(row[2])
+
+
+def test_credential_recovery_retry_expires_with_original_token(tmp_path) -> None:
+    from datetime import datetime, timedelta
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.enrollment import secret_hash
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_public = _raw_public_key(host_key)
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = service.enroll(
+        service.create_token(ttl_seconds=600),
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+    )
+    token = service.create_credential_recovery_token(enrolled.host_id, ttl_seconds=600)
+    signature = host_key.sign(credential_recovery_message(enrolled.host_id, token))
+    recovered = service.recover_credential(
+        token,
+        enrolled.host_id,
+        attestation_key_id=host_key_id,
+        signature=signature,
+    )
+    with sqlite3.connect(storage.path) as connection:
+        expires_at_raw = connection.execute(
+            "SELECT expires_at FROM credential_recovery_tokens WHERE token_hash = ?",
+            (secret_hash(token),),
+        ).fetchone()[0]
+    expired_now = datetime.fromisoformat(expires_at_raw) + timedelta(seconds=1)
+
+    committed = storage.consume_credential_recovery_token_and_rotate(
+        secret_hash(token),
+        enrolled.host_id,
+        expired_now,
+        attestation_public_key=host_public,
+        attestation_key_id=host_key_id,
+        credential_hash=secret_hash("ignored-new-credential"),
+        recovery_blob=b"ignored-new-recovery",
+    )
+
+    assert committed is None
+    host = storage.get_host(enrolled.host_id)
+    assert host is not None
+    assert host.credential_hash == secret_hash(recovered.credential)
+
+
+def test_credential_recovery_fails_closed_after_host_revocation(tmp_path) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.enrollment import secret_hash
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    service = EnrollmentService(storage, authority_public_key=_raw_public_key(authority))
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = service.enroll(
+        service.create_token(ttl_seconds=600),
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=host_key_id,
+    )
+    token = service.create_credential_recovery_token(enrolled.host_id, ttl_seconds=600)
+    signature = host_key.sign(credential_recovery_message(enrolled.host_id, token))
+    storage.revoke_host(
+        enrolled.host_id,
+        revoked_credential_hash=secret_hash("revoked-tombstone"),
+        revoked_at=datetime.now(UTC),
+    )
+
+    with pytest.raises(EnrollmentError, match="invalid credential recovery"):
+        service.recover_credential(
+            token,
+            enrolled.host_id,
+            attestation_key_id=host_key_id,
+            signature=signature,
+        )
+    with pytest.raises(EnrollmentError, match="terminal"):
+        service.create_credential_recovery_token(enrolled.host_id, ttl_seconds=600)
+
+
+def test_credential_recovery_http_requires_attestation_proof_and_is_retry_safe(tmp_path) -> None:
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(storage=storage, policy_authority_public_key=_raw_public_key(authority))
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(),
+        "os1.blackserv.eu",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=host_key_id,
+    )
+    token = app.state.enrollment.create_credential_recovery_token(enrolled.host_id)
+    signature = b64u(host_key.sign(credential_recovery_message(enrolled.host_id, token)))
+    request = {
+        "token": token,
+        "host_id": enrolled.host_id,
+        "attestation_key_id": host_key_id,
+        "signature_b64u": signature,
+    }
+
+    with TestClient(app) as client:
+        accepted = client.post("/api/credential/recover", json=request)
+        retry = client.post("/api/credential/recover", json=request)
+        bad = client.post(
+            "/api/credential/recover",
+            json={**request, "signature_b64u": b64u(b"x" * 64)},
+        )
+
+    assert accepted.status_code == 200
+    assert accepted.headers["cache-control"] == "no-store"
+    assert retry.status_code == 200
+    assert retry.headers["cache-control"] == "no-store"
+    assert retry.json() == accepted.json()
+    assert accepted.json()["host_id"] == enrolled.host_id
+    assert accepted.json()["credential"] != enrolled.credential
+    assert bad.status_code == 401
+    assert token not in str(app.state.jobs.audit.recent(host_id=enrolled.host_id))
+    assert accepted.json()["credential"] not in str(app.state.jobs.audit.recent(host_id=enrolled.host_id))

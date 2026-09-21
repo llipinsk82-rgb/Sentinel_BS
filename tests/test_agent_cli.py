@@ -434,3 +434,140 @@ async def test_root_trusted_enrollment_recovers_after_identity_save_failure(
     assert recovered == issued
     assert load_identity(identity_path) == issued
     assert enrollment_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_root_credential_recovery_proves_attestation_and_replaces_only_credential(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.identity import save_identity
+    from sentinel_bs_agent.main import recover_root_credential
+    from sentinel_bs_agent.policy_trust import finalize_root_trust, prepare_host_attestation_key
+    from sentinel_bs_agent.runtime import CredentialRecoveryResult
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+
+    host_id = "00000000-0000-0000-0000-0000000000ac"
+    trust_dir = tmp_path / "trust-recovery"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+    _, attestation_key_id = prepare_host_attestation_key(
+        trust_dir, expected_uid=0, expected_gid=0
+    )
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority_public,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    identity_path = tmp_path / "identity.json"
+    save_identity(identity_path, AgentIdentityFile(host_id, "old-credential"))
+    import os
+    os.chown(identity_path, 12345, 12346)
+    original_identity_stat = identity_path.stat()
+    observed = {}
+    restarts = []
+
+    async def fake_recover(
+        hub_url,
+        token,
+        supplied_host_id,
+        *,
+        attestation_key_id: str,
+        signature: bytes,
+    ):
+        trust = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+        trust.attestation_private_key.public_key().verify(
+            signature, credential_recovery_message(supplied_host_id, token)
+        )
+        observed.update(
+            hub=hub_url,
+            token=token,
+            host_id=supplied_host_id,
+            key_id=attestation_key_id,
+        )
+        return CredentialRecoveryResult(host_id=supplied_host_id, credential="new-credential")
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    recovered = await recover_root_credential(
+        identity_path=identity_path,
+        hub_http_url="https://hub.example",
+        token="recovery-token",
+        policy_trust_dir=trust_dir,
+        recover_func=fake_recover,
+        restart_func=lambda: restarts.append("sentinel-bs-agent.service"),
+    )
+
+    assert recovered == AgentIdentityFile(host_id, "new-credential")
+    assert load_identity(identity_path) == recovered
+    recovered_stat = identity_path.stat()
+    assert (recovered_stat.st_uid, recovered_stat.st_gid) == (
+        original_identity_stat.st_uid,
+        original_identity_stat.st_gid,
+    )
+    assert recovered_stat.st_mode & 0o777 == 0o600
+    assert observed == {
+        "hub": "https://hub.example",
+        "token": "recovery-token",
+        "host_id": host_id,
+        "key_id": attestation_key_id,
+    }
+    assert restarts == ["sentinel-bs-agent.service"]
+
+
+def test_credential_recovery_has_explicit_root_admin_cli() -> None:
+    args = parse_args(
+        [
+            "credential-recover",
+            "--hub-http-url",
+            "https://hub.example",
+            "--identity-path",
+            "/etc/sentinel-bs/identity.json",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+            "--no-systemctl",
+        ]
+    )
+    assert args.command == "credential-recover"
+    assert args.hub_http_url == "https://hub.example"
+    assert args.identity_path == Path("/etc/sentinel-bs/identity.json")
+    assert args.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert args.token_stdin is True
+    assert args.no_systemctl is True
+
+
+@pytest.mark.asyncio
+async def test_root_credential_recovery_rejects_symlink_identity_before_network(tmp_path, monkeypatch) -> None:
+    from sentinel_bs_agent.identity import save_identity
+    from sentinel_bs_agent.main import recover_root_credential
+
+    real_identity = tmp_path / "real-identity.json"
+    save_identity(
+        real_identity,
+        AgentIdentityFile("00000000-0000-0000-0000-0000000000ac", "old-credential"),
+    )
+    identity_link = tmp_path / "identity.json"
+    identity_link.symlink_to(real_identity)
+    trust_dir = tmp_path / "trust"
+    trust_dir.mkdir()
+    trust_dir.chmod(0o755)
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("network recovery must not run for symlink identity")
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    with pytest.raises(RuntimeError, match="identity file"):
+        await recover_root_credential(
+            identity_path=identity_link,
+            hub_http_url="https://hub.example",
+            token="recovery-token",
+            policy_trust_dir=trust_dir,
+            recover_func=must_not_run,
+            restart_func=lambda: None,
+        )

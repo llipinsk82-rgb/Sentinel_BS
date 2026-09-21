@@ -240,6 +240,18 @@ class SQLiteStorage:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS credential_recovery_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    recovery_blob BLOB,
+                    result_credential_hash TEXT
+                )
+                """
+            )
 
 
     def create_policy_review(
@@ -971,6 +983,100 @@ class SQLiteStorage:
         finally:
             connection.close()
 
+    def create_credential_recovery_token(
+        self,
+        token_hash: str,
+        host_id: str,
+        expires_at: datetime,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO credential_recovery_tokens (
+                    token_hash, host_id, expires_at, consumed_at,
+                    recovery_blob, result_credential_hash
+                ) VALUES (?, ?, ?, NULL, NULL, NULL)
+                """,
+                (token_hash, host_id, expires_at.isoformat()),
+            )
+
+    def consume_credential_recovery_token_and_rotate(
+        self,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        attestation_public_key: bytes,
+        attestation_key_id: str,
+        credential_hash: str,
+        recovery_blob: bytes,
+    ) -> bytes | None:
+        if len(credential_hash) != 64 or any(ch not in "0123456789abcdef" for ch in credential_hash):
+            raise ValueError("invalid credential hash")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            token = connection.execute(
+                """
+                SELECT host_id, expires_at, consumed_at, recovery_blob,
+                       result_credential_hash
+                FROM credential_recovery_tokens WHERE token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            host = connection.execute(
+                """
+                SELECT status, credential_hash, attestation_public_key,
+                       attestation_key_id
+                FROM hosts WHERE host_id = ?
+                """,
+                (host_id,),
+            ).fetchone()
+            if token is None or token["host_id"] != host_id or host is None:
+                connection.rollback()
+                return None
+            if host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}:
+                connection.rollback()
+                return None
+            if (
+                host["attestation_public_key"] != attestation_public_key
+                or host["attestation_key_id"] != attestation_key_id
+            ):
+                connection.rollback()
+                return None
+            if datetime.fromisoformat(token["expires_at"]) < now:
+                connection.rollback()
+                return None
+            if token["consumed_at"] is not None:
+                committed = token["recovery_blob"]
+                committed_hash = token["result_credential_hash"]
+                valid_retry = (
+                    committed is not None
+                    and committed_hash is not None
+                    and host["credential_hash"] == committed_hash
+                )
+                connection.rollback()
+                return bytes(committed) if valid_retry else None
+            connection.execute(
+                "UPDATE hosts SET credential_hash = ? WHERE host_id = ?",
+                (credential_hash, host_id),
+            )
+            connection.execute(
+                """
+                UPDATE credential_recovery_tokens
+                SET consumed_at = ?, recovery_blob = ?, result_credential_hash = ?
+                WHERE token_hash = ?
+                """,
+                (now.isoformat(), recovery_blob, credential_hash, token_hash),
+            )
+            connection.commit()
+            return recovery_blob
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def create_trust_migration_token(
         self,
         token_hash: str,
@@ -1198,6 +1304,16 @@ class SQLiteStorage:
                 UPDATE trust_migration_tokens
                 SET consumed_at = ?
                 WHERE host_id = ? AND consumed_at IS NULL
+                """,
+                (revoked_at.isoformat(), host_id),
+            )
+            connection.execute(
+                """
+                UPDATE credential_recovery_tokens
+                SET consumed_at = COALESCE(consumed_at, ?),
+                    recovery_blob = NULL,
+                    result_credential_hash = NULL
+                WHERE host_id = ?
                 """,
                 (revoked_at.isoformat(), host_id),
             )

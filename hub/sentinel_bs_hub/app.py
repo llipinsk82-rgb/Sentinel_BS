@@ -6,7 +6,10 @@ import binascii
 import contextlib
 import hmac
 import tempfile
+import time
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -25,6 +28,7 @@ from sentinel_bs_shared.protocol import (
     PROTOCOL_VERSION,
 )
 
+from .audit import AuditEvent
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
@@ -86,6 +90,19 @@ def _b64u_decode_32(value: str) -> bytes:
     return raw
 
 
+def _b64u_decode_64(value: str) -> bytes:
+    if not value or "=" in value:
+        raise ValueError("invalid signature encoding")
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid signature encoding") from exc
+    if len(raw) != 64 or _b64u_encode(raw) != value:
+        raise ValueError("invalid signature encoding")
+    return raw
+
+
 class EnrollmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,6 +149,27 @@ class TrustMigrationResponse(BaseModel):
 
     authority_public_key_b64u: str
     authority_key_id: str
+
+
+class CredentialRecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    host_id: str
+    attestation_key_id: str
+    signature_b64u: str
+
+    @model_validator(mode="after")
+    def validate_signature(self) -> "CredentialRecoveryRequest":
+        _b64u_decode_64(self.signature_b64u)
+        return self
+
+
+class CredentialRecoveryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host_id: str
+    credential: str
 
 
 def create_app(
@@ -364,6 +402,47 @@ def create_app(
         return TrustMigrationResponse(
             authority_public_key_b64u=_b64u_encode(authority_public_key),
             authority_key_id=authority_key_id,
+        )
+
+    @app.post("/api/credential/recover", response_model=CredentialRecoveryResponse)
+    async def recover_credential(
+        request: CredentialRecoveryRequest,
+        response: Response,
+    ) -> CredentialRecoveryResponse:
+        started = time.monotonic()
+        try:
+            result = app.state.enrollment.recover_credential(
+                request.token,
+                request.host_id,
+                attestation_key_id=request.attestation_key_id,
+                signature=_b64u_decode_64(request.signature_b64u),
+            )
+        except (EnrollmentError, ValueError) as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="invalid credential recovery",
+            ) from exc
+        session_closed = await app.state.sessions.close(request.host_id, code=1008)
+        if session_closed:
+            app.state.registry.mark_reconnecting(request.host_id)
+        now = datetime.now(UTC)
+        app.state.jobs.audit.append(
+            AuditEvent(
+                timestamp=now.isoformat(),
+                actor=f"host-root-proof:{request.attestation_key_id}",
+                host_id=request.host_id,
+                operation="credential_recover",
+                args_summary={"attestation_key_id": request.attestation_key_id},
+                job_id=f"lifecycle-{uuid4()}",
+                result="success",
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                correlation_id=str(uuid4()),
+            )
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return CredentialRecoveryResponse(
+            host_id=result.host_id,
+            credential=result.credential,
         )
 
     @app.websocket("/agent/ws")
