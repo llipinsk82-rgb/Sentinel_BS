@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sentinel_bs_hub.audit import AuditEvent
 from sentinel_bs_hub.jobs import JobRecord, JobStatus
@@ -235,3 +235,72 @@ def test_missing_host_telemetry_uses_single_placeholders() -> None:
     assert detail.telemetry.storage == "—"
     assert detail.telemetry.uptime == "—"
     assert detail.telemetry.updated_at == "—"
+
+
+def test_host_control_summary_and_actionable_warnings() -> None:
+    now = datetime(2026, 9, 21, 1, 30, tzinfo=UTC)
+    h = host("h1", "os1.blackserv.eu", "online", label="os1")
+    h["agent_version"] = "0.0.9"
+    h["telemetry"] = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 512 * 1024**2,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 5 * 1024**3,
+        "uptime_seconds": 12345,
+        "config": {
+            "config_digest": "ab" * 32,
+            "allowed_command_count": 7,
+            "allowed_path_count": 4,
+            "allowed_service_count": 3,
+            "policy_manager_compatible": True,
+        },
+    }
+    h["telemetry_updated_at"] = now - timedelta(seconds=31)
+
+    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
+    assert detail.control.config_digest == "abababababab"
+    assert detail.control.policy_counts == "7 commands · 4 paths · 3 services"
+    assert detail.control.release_state == "Agent 0.0.9 · Hub 0.1.0 · version mismatch"
+    assert detail.control.policy_manager == "compatible"
+    assert "Telemetry is stale" in detail.warnings
+    assert "Low available RAM" in detail.warnings
+    assert "Low free storage" in detail.warnings
+    assert "Agent version differs from Hub" in detail.warnings
+
+    dashboard = build_dashboard_view([h], [], now=now, expected_agent_version="0.1.0")
+    assert dashboard.hosts[0].warning_count == 4
+    assert dashboard.hosts[0].warning_summary == "4 warnings"
+
+
+def test_aligned_fresh_host_has_no_warnings() -> None:
+    now = datetime(2026, 9, 21, 1, 30, tzinfo=UTC)
+    h = host("h1", "os1.blackserv.eu", "online", label="os1")
+    h["agent_version"] = "0.1.0"
+    h["telemetry"] = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 4 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 50 * 1024**3,
+        "uptime_seconds": 12345,
+        "config": {
+            "config_digest": "cd" * 32,
+            "allowed_command_count": 7,
+            "allowed_path_count": 4,
+            "allowed_service_count": 3,
+            "policy_manager_compatible": True,
+        },
+    }
+    h["telemetry_updated_at"] = now - timedelta(seconds=5)
+    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
+    assert detail.control.release_state.endswith("aligned")
+    assert detail.warnings == ()

@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from .policy_crypto import SignatureEnvelopeV1
 
@@ -32,6 +32,16 @@ class MessageType(StrEnum):
     POLICY_APPLY_RESULT = "policy_apply_result"
 
 
+class HostConfigSummaryPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    config_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    allowed_command_count: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+    allowed_path_count: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+    allowed_service_count: Annotated[StrictInt, Field(ge=0, le=100000)] = 0
+    policy_manager_compatible: StrictBool = False
+
+
 class HostTelemetryPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -45,6 +55,7 @@ class HostTelemetryPayload(BaseModel):
     storage_total_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     storage_free_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     uptime_seconds: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    config: HostConfigSummaryPayload | None = None
 
 
 class HelloPayload(BaseModel):

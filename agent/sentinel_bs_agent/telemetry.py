@@ -4,8 +4,12 @@ import os
 import platform
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from sentinel_bs_shared.protocol import HostTelemetryPayload
+from sentinel_bs_shared.protocol import HostConfigSummaryPayload, HostTelemetryPayload
+
+if TYPE_CHECKING:
+    from .config import AgentConfigSnapshot
 
 _OS_RELEASE_MAX_BYTES = 8192
 _PROC_MAX_BYTES = 32768
@@ -60,7 +64,7 @@ def _uptime_seconds() -> int | None:
         return None
 
 
-def collect_host_telemetry() -> HostTelemetryPayload:
+def collect_host_telemetry(config: "AgentConfigSnapshot | None" = None) -> HostTelemetryPayload:
     os_name, os_version = _os_release()
     memory_total, memory_available = _memory()
     try:
@@ -73,6 +77,15 @@ def collect_host_telemetry() -> HostTelemetryPayload:
     cpu_count = os.cpu_count()
     if cpu_count is not None:
         cpu_count = min(4096, max(1, cpu_count))
+    config_summary = None
+    if config is not None:
+        config_summary = HostConfigSummaryPayload(
+            config_digest=config.config_digest,
+            allowed_command_count=len(config.policy.command_rules),
+            allowed_path_count=len(config.policy.file_rules),
+            allowed_service_count=len(config.policy.service_rules),
+            policy_manager_compatible=config.policy_manager_compatible,
+        )
     return HostTelemetryPayload(
         os_name=os_name[:128],
         os_version=os_version[:128],
@@ -84,4 +97,5 @@ def collect_host_telemetry() -> HostTelemetryPayload:
         storage_total_bytes=storage_total,
         storage_free_bytes=storage_free,
         uptime_seconds=_uptime_seconds(),
+        config=config_summary,
     )

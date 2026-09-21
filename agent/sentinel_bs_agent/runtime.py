@@ -453,7 +453,7 @@ class AgentRuntime:
                             MessageType.HEARTBEAT,
                             host_id=self.identity.host_id,
                             payload=HeartbeatPayload(
-                                status="ok", telemetry=collect_host_telemetry()
+                                status="ok", telemetry=collect_host_telemetry(current_snapshot)
                             ).model_dump(mode="json"),
                         )
                         await send_envelope(heartbeat)

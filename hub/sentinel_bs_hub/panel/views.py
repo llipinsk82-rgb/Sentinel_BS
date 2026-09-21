@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
 
+from .. import __version__ as HUB_VERSION
 from ..audit import AuditEvent
 from ..jobs import JobRecord
 
@@ -44,6 +45,8 @@ class HostRowView:
     config_revision: int
     os_summary: str
     resource_summary: str
+    warning_count: int
+    warning_summary: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,14 @@ class HostTelemetryView:
     storage: str
     uptime: str
     updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostControlView:
+    config_digest: str
+    policy_counts: str
+    policy_manager: str
+    release_state: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +116,8 @@ class DashboardView:
 class HostDetailView:
     host: HostRowView
     telemetry: HostTelemetryView
+    control: HostControlView
+    warnings: tuple[str, ...]
     capabilities: tuple[str, ...]
     jobs: tuple[JobRowView, ...]
     audit_events: tuple[AuditRowView, ...]
@@ -142,6 +155,26 @@ def _telemetry_mapping(host: Mapping[str, object]) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _config_mapping(host: Mapping[str, object]) -> Mapping[str, object]:
+    value = _telemetry_mapping(host).get("config")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _as_utc_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _gib(value: object) -> str:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return "—"
@@ -159,6 +192,72 @@ def _uptime(value: object) -> str:
     if hours:
         return f"{hours}h {minutes}m"
     return f"{minutes}m"
+
+
+def _control_view(host: Mapping[str, object], expected_agent_version: str) -> HostControlView:
+    config = _config_mapping(host)
+    digest = config.get("config_digest")
+    digest_short = str(digest)[:12] if isinstance(digest, str) and digest else "—"
+    commands = config.get("allowed_command_count")
+    paths = config.get("allowed_path_count")
+    services = config.get("allowed_service_count")
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in (commands, paths, services)):
+        policy_counts = f"{commands} commands · {paths} paths · {services} services"
+    else:
+        policy_counts = "—"
+    compatible = config.get("policy_manager_compatible")
+    policy_manager = "compatible" if compatible is True else ("incompatible" if compatible is False else "—")
+    agent_version = str(host.get("agent_version") or "—")
+    if agent_version == "—" or not expected_agent_version:
+        release_state = "—"
+    else:
+        state = "aligned" if agent_version == expected_agent_version else "version mismatch"
+        release_state = f"Agent {agent_version} · Hub {expected_agent_version} · {state}"
+    return HostControlView(
+        config_digest=digest_short,
+        policy_counts=policy_counts,
+        policy_manager=policy_manager,
+        release_state=release_state,
+    )
+
+
+def _host_warnings(
+    host: Mapping[str, object], *, now: datetime, expected_agent_version: str
+) -> tuple[str, ...]:
+    warnings: list[str] = []
+    telemetry = _telemetry_mapping(host)
+    updated_at = _as_utc_datetime(host.get("telemetry_updated_at"))
+    if str(host.get("status") or "unknown") == "online":
+        if updated_at is None:
+            warnings.append("Telemetry is unavailable")
+        elif (now - updated_at).total_seconds() > 30:
+            warnings.append("Telemetry is stale")
+    total_ram = telemetry.get("memory_total_bytes")
+    free_ram = telemetry.get("memory_available_bytes")
+    if (
+        isinstance(total_ram, int)
+        and not isinstance(total_ram, bool)
+        and total_ram > 0
+        and isinstance(free_ram, int)
+        and not isinstance(free_ram, bool)
+        and free_ram / total_ram < 0.10
+    ):
+        warnings.append("Low available RAM")
+    total_storage = telemetry.get("storage_total_bytes")
+    free_storage = telemetry.get("storage_free_bytes")
+    if (
+        isinstance(total_storage, int)
+        and not isinstance(total_storage, bool)
+        and total_storage > 0
+        and isinstance(free_storage, int)
+        and not isinstance(free_storage, bool)
+        and free_storage / total_storage < 0.10
+    ):
+        warnings.append("Low free storage")
+    agent_version = str(host.get("agent_version") or "")
+    if agent_version and expected_agent_version and agent_version != expected_agent_version:
+        warnings.append("Agent version differs from Hub")
+    return tuple(warnings)
 
 
 def _telemetry_view(host: Mapping[str, object]) -> HostTelemetryView:
@@ -189,7 +288,9 @@ def _telemetry_view(host: Mapping[str, object]) -> HostTelemetryView:
     )
 
 
-def _host_row(host: Mapping[str, object]) -> HostRowView:
+def _host_row(
+    host: Mapping[str, object], *, now: datetime, expected_agent_version: str
+) -> HostRowView:
     label = host.get("label")
     label_text = str(label) if label not in {None, ""} else None
     hostname = str(host.get("hostname") or "—")
@@ -218,6 +319,7 @@ def _host_row(host: Mapping[str, object]) -> HostRowView:
         if telemetry
         else "—"
     )
+    warnings = _host_warnings(host, now=now, expected_agent_version=expected_agent_version)
     return HostRowView(
         host_id=str(host.get("host_id") or ""),
         display_name=label_text or hostname,
@@ -231,6 +333,8 @@ def _host_row(host: Mapping[str, object]) -> HostRowView:
         config_revision=int(config_revision) if isinstance(config_revision, int) else 1,
         os_summary=os_summary,
         resource_summary=resource_summary,
+        warning_count=len(warnings),
+        warning_summary=("No warnings" if not warnings else ("1 warning" if len(warnings) == 1 else f"{len(warnings)} warnings")),
     )
 
 
@@ -243,9 +347,22 @@ def _host_sort_key(row: HostRowView) -> tuple[int, str, str]:
 
 
 def build_dashboard_view(
-    hosts: Sequence[Mapping[str, object]], jobs: Sequence[JobRecord]
+    hosts: Sequence[Mapping[str, object]],
+    jobs: Sequence[JobRecord],
+    *,
+    now: datetime | None = None,
+    expected_agent_version: str = HUB_VERSION,
 ) -> DashboardView:
-    rows = tuple(sorted((_host_row(host) for host in hosts), key=_host_sort_key))
+    current = now or datetime.now(UTC)
+    rows = tuple(
+        sorted(
+            (
+                _host_row(host, now=current, expected_agent_version=expected_agent_version)
+                for host in hosts
+            ),
+            key=_host_sort_key,
+        )
+    )
     return DashboardView(
         total_hosts=len(rows),
         online_hosts=sum(row.status == "online" for row in rows),
@@ -305,14 +422,20 @@ def build_host_view(
     host: Mapping[str, object],
     jobs: Sequence[JobRecord],
     audit_events: Sequence[AuditEvent],
+    *,
+    now: datetime | None = None,
+    expected_agent_version: str = HUB_VERSION,
 ) -> HostDetailView:
-    row = _host_row(host)
+    current = now or datetime.now(UTC)
+    row = _host_row(host, now=current, expected_agent_version=expected_agent_version)
     capabilities = host.get("capabilities")
     normalized_caps = tuple(sorted(str(item) for item in capabilities)) if isinstance(capabilities, list) else ()
     names = {row.host_id: row.display_name}
     return HostDetailView(
         host=row,
         telemetry=_telemetry_view(host),
+        control=_control_view(host, expected_agent_version),
+        warnings=_host_warnings(host, now=current, expected_agent_version=expected_agent_version),
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),
         audit_events=tuple(build_audit_rows(audit_events, names)),
