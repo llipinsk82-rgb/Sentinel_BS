@@ -155,8 +155,8 @@ async def test_service_health_is_bounded_and_preserves_inactive_state() -> None:
     assert health.truncated is True
 
 
-def test_telemetry_reports_exact_current_release_id(monkeypatch) -> None:
+def test_telemetry_reports_exact_running_release_id(monkeypatch) -> None:
     release_id = "a" * 40
-    monkeypatch.setattr(telemetry, "current_release_id", lambda: release_id)
+    monkeypatch.setattr(telemetry, "running_release_id", lambda: release_id)
     payload = telemetry.collect_host_telemetry()
     assert payload.release_id == release_id

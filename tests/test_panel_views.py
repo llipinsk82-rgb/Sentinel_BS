@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import importlib
 from datetime import UTC, datetime, timedelta
 
+import sentinel_bs_hub.panel.views as panel_views
+import sentinel_bs_shared.release_runtime as release_runtime
 from sentinel_bs_hub.audit import AuditEvent
 from sentinel_bs_hub.jobs import JobRecord, JobStatus
 from sentinel_bs_hub.panel.views import (
@@ -383,3 +386,14 @@ def test_release_sha_drives_update_state_and_warning() -> None:
     )
     assert aligned.control.release_state == "Agent aaaaaaaaaaaa · Hub aaaaaaaaaaaa · aligned"
     assert aligned.warnings == ()
+
+
+def test_hub_release_identity_uses_running_process_release(monkeypatch) -> None:
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(release_runtime, "current_release_id", lambda: "b" * 40)
+            patch.setattr(release_runtime, "running_release_id", lambda: "a" * 40)
+            reloaded = importlib.reload(panel_views)
+            assert reloaded.HUB_RELEASE_ID == "a" * 40
+    finally:
+        importlib.reload(panel_views)

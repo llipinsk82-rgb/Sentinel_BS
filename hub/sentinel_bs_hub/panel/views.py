@@ -7,9 +7,9 @@ from typing import Any, Mapping, Sequence
 from .. import __version__ as HUB_VERSION
 from ..audit import AuditEvent
 from ..jobs import JobRecord
-from sentinel_bs_shared.release_runtime import current_release_id
+from sentinel_bs_shared.release_runtime import running_release_id
 
-HUB_RELEASE_ID = current_release_id()
+HUB_RELEASE_ID = running_release_id()
 
 _STATUS_PRIORITY = {
     "offline": 0,
