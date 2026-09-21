@@ -1,5 +1,16 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 6B2 bounded service health / Task 6 source closure
+
+- Exact pushed source commit: `42cc8ac064ea4587f962aca6f0e20e5c6b633279` (`feat(telemetry): add bounded service health`) on `feature/m5b-policy-manager`; local/origin matched immediately after push. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and MUST NOT be cleaned/reset/deleted.
+- Added strict nested service-health telemetry with at most 16 entries. Only policy-listed services that explicitly allow `is-active` are sampled. Checks reuse `OperationExecutor`; production rules are privileged, so they route through the existing `UnixPrivilegedClient` and the root-owned helper reloads/revalidates policy. No direct parallel `systemctl` escape path was added.
+- Each check requests max 3s and collection concurrency is capped at 8; >16 eligible services are not scanned in this heartbeat and the payload sets `truncated=true`. Service output/stderr is not published. Only the service logical name plus a normalized bounded state (`active`, `inactive`, `failed`, transitional states, or `unknown`) reaches telemetry.
+- Runtime HELLO remains lightweight; the first normal heartbeat and subsequent heartbeats publish service health from the currently loaded policy snapshot. Config hot reload therefore changes the monitored service set without Agent restart.
+- Host Detail Control now renders active/attention summary and bounded service-state chips. Every non-active monitored service produces an actionable warning; Dashboard warning count includes it. Legacy/no-service-health hosts remain compatible and render `—`/no extra warning.
+- TDD evidence: initial 6B2 contract RED `3/3`; collector/model/runtime/render focused gate `8/8 PASS` on Python 3.12 and `8/8 PASS` on Python 3.13. Affected protocol/Agent runtime/privileged helper/Hub transport/registry/storage/panel/package gate `94/94 PASS` on Python 3.12 and `94/94 PASS` on Python 3.13. Final exact full source gate `747/747 PASS` on Python 3.12 and `747/747 PASS` on Python 3.13. `pip check` x2, forced root-context compileall x2 with bytecode outside worktree, `systemd-analyze verify`, and `git diff --check` PASS. Known Starlette/httpx deprecation warnings only.
+- Task 6 is now `SOURCE_COMPLETE / LIVE_ACCEPTANCE_OPEN`. Production mutation: NONE; CT103 remains on prior production release; Policy Manager remains OFF; independent exact-head Codex review/release gate remains externally quota-blocked; `RELEASE_READY=NOT_VERIFIED`.
+- NEXT safe source work: Task 7 lifecycle/update/enrollment completion. Start with a read-only audit of installer/enrollment/trust/release/update/rollback/decommission/rotation/recovery primitives and pin the actual missing state-machine gaps before implementation. Do not deploy current branch merely to advance the plan.
+
 ## 2026-09-21 CTO continuation — Task 6B1 reported control state + warnings
 
 - Exact pushed source commit: `e72dc9ad05647b880a9d5d1faca73a2d466cbc25` (`feat(telemetry): add control-state warnings`) on `feature/m5b-policy-manager`; local/origin matched immediately after push. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and MUST NOT be cleaned/reset/deleted.
