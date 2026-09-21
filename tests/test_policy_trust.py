@@ -413,3 +413,346 @@ def test_pending_enrollment_publish_is_atomic_on_write_failure(tmp_path, monkeyp
         )
     assert failed
     assert not (trust_dir / "pending-enrollment.json").exists()
+
+
+ROTATION_ID = "11111111-1111-4111-8111-111111111111"
+ROTATION_ID_2 = "22222222-2222-4222-8222-222222222222"
+
+
+def test_attestation_rotation_pending_state_is_root_safe_idempotent_and_token_bound(tmp_path) -> None:
+    from sentinel_bs_agent.policy_trust import (
+        PolicyTrustError,
+        load_pending_attestation_rotation,
+        prepare_pending_attestation_rotation,
+    )
+    from sentinel_bs_shared.trust_rotation import rotation_token_digest
+
+    trust = tmp_path / "rotation-pending"
+    active = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, active)
+    uid = os.geteuid()
+    gid = os.getegid()
+    token = f"atr1.{ROTATION_ID}.c2VjcmV0"
+    digest = rotation_token_digest(token)
+
+    first, first_seed = prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest=digest,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    second, second_seed = prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest=digest,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    assert first == second
+    assert first_seed == second_seed
+    assert first.host_id == HOST_ID
+    assert first.old_key_id == key_id_for_public_key(active.public_key())
+    assert first.expected_generation == 1
+    assert first.target_generation == 2
+    assert first.new_key_id == key_id_for_public_key(
+        Ed25519PrivateKey.from_private_bytes(first_seed).public_key()
+    )
+    assert load_pending_attestation_rotation(
+        trust, expected_uid=uid, expected_gid=gid
+    ) == first
+    assert (trust / "attestation.next.key").stat().st_mode & 0o777 == 0o600
+    assert (trust / "attestation-rotation.json").stat().st_mode & 0o777 == 0o600
+    assert (trust / "trust-generations.json").stat().st_mode & 0o777 == 0o600
+    assert (trust / "trust-generations.json").read_text(encoding="ascii") == (
+        '{"attestation_generation":1,"authority_generation":1,"version":1}'
+    )
+    receipt = (trust / "attestation-rotation.json").read_text(encoding="ascii")
+    assert token not in receipt
+    assert first_seed.hex() not in receipt
+    assert digest in receipt
+
+    with pytest.raises(PolicyTrustError, match="pending attestation rotation"):
+        prepare_pending_attestation_rotation(
+            trust,
+            rotation_id=ROTATION_ID_2,
+            token_digest="22" * 32,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+    with pytest.raises(PolicyTrustError, match="pending attestation rotation"):
+        prepare_pending_attestation_rotation(
+            trust,
+            rotation_id=ROTATION_ID,
+            token_digest="33" * 32,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+
+
+def test_attestation_rotation_pending_state_rejects_symlink_wrong_mode_and_receipt_tamper(tmp_path) -> None:
+    import json
+
+    from sentinel_bs_agent.policy_trust import (
+        PolicyTrustError,
+        load_pending_attestation_rotation,
+        prepare_pending_attestation_rotation,
+    )
+
+    uid = os.geteuid()
+    gid = os.getegid()
+
+    trust_symlink = tmp_path / "rotation-symlink"
+    _write_trust(trust_symlink, Ed25519PrivateKey.from_private_bytes(bytes(range(32))))
+    outside = tmp_path / "outside-next.key"
+    outside.write_bytes(b"x" * 32)
+    outside.chmod(0o600)
+    (trust_symlink / "attestation.next.key").symlink_to(outside)
+    with pytest.raises(PolicyTrustError):
+        prepare_pending_attestation_rotation(
+            trust_symlink,
+            rotation_id=ROTATION_ID,
+            token_digest="11" * 32,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+
+    trust_mode = tmp_path / "rotation-mode"
+    _write_trust(trust_mode, Ed25519PrivateKey.from_private_bytes(bytes(range(32))))
+    pending, _ = prepare_pending_attestation_rotation(
+        trust_mode,
+        rotation_id=ROTATION_ID,
+        token_digest="11" * 32,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    (trust_mode / "attestation.next.key").chmod(0o640)
+    with pytest.raises(PolicyTrustError, match="mode"):
+        load_pending_attestation_rotation(
+            trust_mode, expected_uid=uid, expected_gid=gid
+        )
+    (trust_mode / "attestation.next.key").chmod(0o600)
+
+    receipt_path = trust_mode / "attestation-rotation.json"
+    receipt = json.loads(receipt_path.read_text(encoding="ascii"))
+    receipt["new_key_id"] = pending.old_key_id
+    receipt_path.write_text(
+        json.dumps(receipt, sort_keys=True, separators=(",", ":")), encoding="ascii"
+    )
+    receipt_path.chmod(0o600)
+    with pytest.raises(PolicyTrustError, match="pending attestation rotation"):
+        load_pending_attestation_rotation(
+            trust_mode, expected_uid=uid, expected_gid=gid
+        )
+
+
+def test_attestation_rotation_promotion_is_atomic_monotonic_and_cleanup_is_separate(tmp_path) -> None:
+    import json
+
+    from sentinel_bs_agent.policy_trust import (
+        clear_completed_attestation_rotation,
+        load_pending_attestation_rotation,
+        load_root_trust,
+        prepare_pending_attestation_rotation,
+        promote_pending_attestation_rotation,
+    )
+
+    trust = tmp_path / "rotation-promote"
+    old = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, old)
+    uid = os.geteuid()
+    gid = os.getegid()
+    pending, new_seed = prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest="11" * 32,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    promoted = promote_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        expected_new_key_id=pending.new_key_id,
+        target_generation=2,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    assert promoted.attestation_key_id == pending.new_key_id
+    assert (trust / "attestation.key").read_bytes() == new_seed
+    assert (trust / "attestation.previous.key").read_bytes() == _raw_private(old)
+    assert not (trust / "attestation.next.key").exists()
+    assert load_pending_attestation_rotation(
+        trust, expected_uid=uid, expected_gid=gid
+    ) == pending
+    generations = json.loads((trust / "trust-generations.json").read_text(encoding="ascii"))
+    assert generations == {
+        "version": 1,
+        "attestation_generation": 2,
+        "authority_generation": 1,
+    }
+    assert load_root_trust(trust, expected_uid=uid, expected_gid=gid).attestation_key_id == pending.new_key_id
+
+    again = promote_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        expected_new_key_id=pending.new_key_id,
+        target_generation=2,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    assert again.attestation_key_id == pending.new_key_id
+    assert (trust / "attestation.previous.key").read_bytes() == _raw_private(old)
+
+    clear_completed_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    assert not (trust / "attestation.previous.key").exists()
+    assert not (trust / "attestation-rotation.json").exists()
+    assert not (trust / "attestation.next.key").exists()
+    assert (trust / "attestation.key").read_bytes() == new_seed
+
+
+def test_attestation_rotation_clear_pending_before_activation_never_deletes_active_key(tmp_path) -> None:
+    from sentinel_bs_agent.policy_trust import (
+        clear_pending_attestation_rotation,
+        prepare_pending_attestation_rotation,
+    )
+
+    trust = tmp_path / "rotation-abort-cleanup"
+    active = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, active)
+    uid = os.geteuid()
+    gid = os.getegid()
+    prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest="11" * 32,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    clear_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    assert (trust / "attestation.key").read_bytes() == _raw_private(active)
+    assert not (trust / "attestation.next.key").exists()
+    assert not (trust / "attestation-rotation.json").exists()
+    assert not (trust / "attestation.previous.key").exists()
+
+
+def test_attestation_rotation_prepare_recovers_orphan_next_after_receipt_write_crash(
+    tmp_path, monkeypatch
+) -> None:
+    import sentinel_bs_agent.policy_trust as policy_trust
+
+    trust = tmp_path / "rotation-prepare-crash"
+    active = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, active)
+    uid = os.geteuid()
+    gid = os.getegid()
+    token_digest = "44" * 32
+    real_write = policy_trust._write_atomic_new_or_match_file
+    failed = False
+
+    def fail_receipt_once(dir_fd, name, content, **kwargs):
+        nonlocal failed
+        if name == "attestation-rotation.json" and not failed:
+            failed = True
+            raise PolicyTrustError("simulated receipt crash")
+        return real_write(dir_fd, name, content, **kwargs)
+
+    monkeypatch.setattr(policy_trust, "_write_atomic_new_or_match_file", fail_receipt_once)
+    with pytest.raises(PolicyTrustError, match="receipt crash"):
+        policy_trust.prepare_pending_attestation_rotation(
+            trust,
+            rotation_id=ROTATION_ID,
+            token_digest=token_digest,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+    assert failed
+    orphan_seed = (trust / "attestation.next.key").read_bytes()
+    assert len(orphan_seed) == 32
+    assert not (trust / "attestation-rotation.json").exists()
+
+    monkeypatch.setattr(policy_trust, "_write_atomic_new_or_match_file", real_write)
+    pending, resumed_seed = policy_trust.prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest=token_digest,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    assert resumed_seed == orphan_seed
+    assert pending.new_key_id == key_id_for_public_key(
+        Ed25519PrivateKey.from_private_bytes(orphan_seed).public_key()
+    )
+    assert (trust / "attestation-rotation.json").is_file()
+
+
+def test_attestation_rotation_promotion_resumes_after_previous_written_before_rename_crash(
+    tmp_path, monkeypatch
+) -> None:
+    import sentinel_bs_agent.policy_trust as policy_trust
+
+    trust = tmp_path / "rotation-promote-crash"
+    old = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    _write_trust(trust, old)
+    uid = os.geteuid()
+    gid = os.getegid()
+    pending, new_seed = policy_trust.prepare_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        token_digest="55" * 32,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+    real_rename = policy_trust.os.rename
+    failed = False
+
+    def fail_promotion_rename(src, dst, *args, **kwargs):
+        nonlocal failed
+        if src == "attestation.next.key" and dst == "attestation.key" and not failed:
+            failed = True
+            raise OSError("simulated promotion crash")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(policy_trust.os, "rename", fail_promotion_rename)
+    with pytest.raises(PolicyTrustError, match="promotion"):
+        policy_trust.promote_pending_attestation_rotation(
+            trust,
+            rotation_id=ROTATION_ID,
+            expected_new_key_id=pending.new_key_id,
+            target_generation=pending.target_generation,
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+    assert failed
+    assert (trust / "attestation.key").read_bytes() == _raw_private(old)
+    assert (trust / "attestation.next.key").read_bytes() == new_seed
+    assert (trust / "attestation.previous.key").read_bytes() == _raw_private(old)
+
+    monkeypatch.setattr(policy_trust.os, "rename", real_rename)
+    promoted = policy_trust.promote_pending_attestation_rotation(
+        trust,
+        rotation_id=ROTATION_ID,
+        expected_new_key_id=pending.new_key_id,
+        target_generation=pending.target_generation,
+        expected_uid=uid,
+        expected_gid=gid,
+    )
+
+    assert promoted.attestation_key_id == pending.new_key_id
+    assert (trust / "attestation.key").read_bytes() == new_seed
+    assert (trust / "attestation.previous.key").read_bytes() == _raw_private(old)

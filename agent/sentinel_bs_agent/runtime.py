@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
-from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1, key_id_for_public_key
 from sentinel_bs_shared.release_runtime import current_release_id
 from sentinel_bs_shared.protocol import (
     Envelope,
@@ -88,6 +88,27 @@ class TrustMigrationResult:
 class CredentialRecoveryResult:
     host_id: str
     credential: str
+
+
+@dataclass(frozen=True, slots=True)
+class AttestationRotationStageResult:
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str
+    activation_nonce: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class AttestationRotationStateResult:
+    rotation_id: str
+    state: str
+    expected_generation: int
+    target_generation: int
+    old_key_id: str
+    new_key_id: str | None
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -219,6 +240,145 @@ async def recover_root_credential_once(
     if recovered_host_id != host_id or not credential:
         raise RuntimeError("invalid credential recovery response")
     return CredentialRecoveryResult(host_id=recovered_host_id, credential=credential)
+
+
+def _decode_rotation_b64u_32(value: object) -> bytes:
+    if not isinstance(value, str) or not value or "=" in value:
+        raise RuntimeError("invalid attestation rotation response")
+    padding = "=" * ((4 - len(value) % 4) % 4)
+    try:
+        raw = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise RuntimeError("invalid attestation rotation response") from exc
+    if len(raw) != 32 or _b64u_encode(raw) != value:
+        raise RuntimeError("invalid attestation rotation response")
+    return raw
+
+
+def _rotation_state_result(payload: object) -> AttestationRotationStateResult:
+    if not isinstance(payload, dict):
+        raise RuntimeError("invalid attestation rotation response")
+    rotation_id = payload.get("rotation_id")
+    state = payload.get("state")
+    expected_generation = payload.get("expected_generation")
+    target_generation = payload.get("target_generation")
+    old_key_id = payload.get("old_key_id")
+    new_key_id = payload.get("new_key_id")
+    if (
+        not isinstance(rotation_id, str)
+        or state not in {"issued", "staged", "activated", "aborted"}
+        or isinstance(expected_generation, bool)
+        or not isinstance(expected_generation, int)
+        or expected_generation < 1
+        or isinstance(target_generation, bool)
+        or not isinstance(target_generation, int)
+        or target_generation != expected_generation + 1
+        or not isinstance(old_key_id, str)
+        or (new_key_id is not None and not isinstance(new_key_id, str))
+    ):
+        raise RuntimeError("invalid attestation rotation response")
+    return AttestationRotationStateResult(
+        rotation_id=rotation_id,
+        state=state,
+        expected_generation=expected_generation,
+        target_generation=target_generation,
+        old_key_id=old_key_id,
+        new_key_id=new_key_id,
+    )
+
+
+async def stage_attestation_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> AttestationRotationStageResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("attestation rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid attestation rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/attestation/stage"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    payload = response.json()
+    state = _rotation_state_result(payload)
+    nonce = _decode_rotation_b64u_32(
+        payload.get("activation_nonce_b64u") if isinstance(payload, dict) else None
+    )
+    if state.state != "staged" or state.new_key_id is None:
+        raise RuntimeError("invalid attestation rotation response")
+    return AttestationRotationStageResult(
+        rotation_id=state.rotation_id,
+        state=state.state,
+        expected_generation=state.expected_generation,
+        target_generation=state.target_generation,
+        old_key_id=state.old_key_id,
+        new_key_id=state.new_key_id,
+        activation_nonce=nonce,
+    )
+
+
+async def activate_attestation_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> AttestationRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("attestation rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid attestation rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/attestation/activate"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    return _rotation_state_result(response.json())
+
+
+async def abort_attestation_rotation_once(
+    hub_http_url: str,
+    token: str,
+    envelope: SignatureEnvelopeV1,
+) -> AttestationRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("attestation rotation requires verified HTTPS")
+    if not token:
+        raise RuntimeError("invalid attestation rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/attestation/abort"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    response.raise_for_status()
+    return _rotation_state_result(response.json())
+
+
+async def attestation_rotation_status_once(
+    hub_http_url: str,
+    rotation_id: str,
+    envelope: SignatureEnvelopeV1,
+) -> AttestationRotationStateResult:
+    if not hub_http_url.startswith("https://"):
+        raise RuntimeError("attestation rotation requires verified HTTPS")
+    if not rotation_id:
+        raise RuntimeError("invalid attestation rotation request")
+    url = f"{hub_http_url.rstrip('/')}/api/trust/attestation/status"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            url,
+            json={
+                "rotation_id": rotation_id,
+                "envelope": envelope.model_dump(mode="json"),
+            },
+        )
+    response.raise_for_status()
+    return _rotation_state_result(response.json())
 
 
 async def enroll_once(

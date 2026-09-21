@@ -40,6 +40,12 @@ _POLICY_CHALLENGE_TTL_SECONDS = 30
 _POLICY_AUTHORIZATION_MAX_TTL_SECONDS = 60
 _REPLAY_LEDGER_MAX_ENTRIES = 10_000
 _REPLAY_LEDGER_VERSION = 1
+_TRUST_GENERATIONS_NAME = "trust-generations.json"
+_ATTESTATION_NEXT_NAME = "attestation.next.key"
+_ATTESTATION_PREVIOUS_NAME = "attestation.previous.key"
+_ATTESTATION_ROTATION_RECEIPT_NAME = "attestation-rotation.json"
+_TRUST_GENERATIONS_VERSION = 1
+_ATTESTATION_ROTATION_RECEIPT_VERSION = 1
 
 
 class PolicyTrustError(RuntimeError):
@@ -65,6 +71,17 @@ class PendingTrustedEnrollment:
     credential: str
     authority_public_key: bytes
     attestation_key_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class PendingAttestationRotation:
+    rotation_id: str
+    host_id: str
+    token_digest: str
+    old_key_id: str
+    new_key_id: str
+    expected_generation: int
+    target_generation: int
 
 
 def _trusted_dir_fd(path: Path, *, expected_uid: int) -> int:
@@ -537,6 +554,727 @@ def policy_transaction_lock(
             finally:
                 os.close(fd)
         os.close(dir_fd)
+
+
+def _managed_file_exists(dir_fd: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file unavailable: {name}") from exc
+    return True
+
+
+def _validate_rotation_uuid(value: object) -> str:
+    if not isinstance(value, str):
+        raise PolicyTrustError("pending attestation rotation invalid")
+    try:
+        canonical = str(UUID(value))
+    except (ValueError, AttributeError) as exc:
+        raise PolicyTrustError("pending attestation rotation invalid") from exc
+    if value != canonical:
+        raise PolicyTrustError("pending attestation rotation invalid")
+    return value
+
+
+def _validate_rotation_digest(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise PolicyTrustError("pending attestation rotation invalid")
+    return value
+
+
+def _canonical_generation_bytes(attestation_generation: int, authority_generation: int) -> bytes:
+    if (
+        isinstance(attestation_generation, bool)
+        or not isinstance(attestation_generation, int)
+        or attestation_generation < 1
+        or isinstance(authority_generation, bool)
+        or not isinstance(authority_generation, int)
+        or authority_generation < 1
+    ):
+        raise PolicyTrustError("trust generations invalid")
+    return json.dumps(
+        {
+            "version": _TRUST_GENERATIONS_VERSION,
+            "attestation_generation": attestation_generation,
+            "authority_generation": authority_generation,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+
+
+def _read_generations_unlocked(
+    dir_fd: int,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    materialize_legacy: bool,
+) -> tuple[int, int]:
+    if not _managed_file_exists(dir_fd, _TRUST_GENERATIONS_NAME):
+        if materialize_legacy:
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _TRUST_GENERATIONS_NAME,
+                _canonical_generation_bytes(1, 1),
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+        return 1, 1
+    raw = _read_exact_file(
+        dir_fd,
+        _TRUST_GENERATIONS_NAME,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+        mode=0o600,
+        max_size=1024,
+    )
+    try:
+        payload = json.loads(raw.decode("ascii"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PolicyTrustError("trust generations invalid") from exc
+    if not isinstance(payload, dict) or set(payload) != {
+        "version",
+        "attestation_generation",
+        "authority_generation",
+    }:
+        raise PolicyTrustError("trust generations invalid")
+    if payload.get("version") != _TRUST_GENERATIONS_VERSION:
+        raise PolicyTrustError("trust generations invalid")
+    attestation_generation = payload.get("attestation_generation")
+    authority_generation = payload.get("authority_generation")
+    _canonical_generation_bytes(attestation_generation, authority_generation)
+    return int(attestation_generation), int(authority_generation)
+
+
+def _atomic_replace_managed_file(
+    dir_fd: int,
+    name: str,
+    content: bytes,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+    mode: int,
+) -> None:
+    temp_name = f".{name}.tmp-{secrets.token_hex(8)}"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = -1
+    try:
+        fd = os.open(temp_name, flags, mode, dir_fd=dir_fd)
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, expected_uid, expected_gid)
+        view = memoryview(content)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.rename(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.fsync(dir_fd)
+    except OSError as exc:
+        raise PolicyTrustError(f"trust file atomic replace failed: {name}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(temp_name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+
+def _pending_rotation_payload(pending: PendingAttestationRotation) -> bytes:
+    return json.dumps(
+        {
+            "version": _ATTESTATION_ROTATION_RECEIPT_VERSION,
+            "kind": "attestation",
+            "rotation_id": pending.rotation_id,
+            "host_id": pending.host_id,
+            "token_digest": pending.token_digest,
+            "old_key_id": pending.old_key_id,
+            "new_key_id": pending.new_key_id,
+            "expected_generation": pending.expected_generation,
+            "target_generation": pending.target_generation,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+
+
+def _load_pending_attestation_rotation_unlocked(
+    trust_dir: str | Path,
+    dir_fd: int,
+    *,
+    expected_uid: int,
+    expected_gid: int,
+) -> PendingAttestationRotation | None:
+    receipt_exists = _managed_file_exists(dir_fd, _ATTESTATION_ROTATION_RECEIPT_NAME)
+    next_exists = _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+    previous_exists = _managed_file_exists(dir_fd, _ATTESTATION_PREVIOUS_NAME)
+    if not receipt_exists:
+        if next_exists or previous_exists:
+            raise PolicyTrustError("pending attestation rotation invalid")
+        return None
+    raw = _read_exact_file(
+        dir_fd,
+        _ATTESTATION_ROTATION_RECEIPT_NAME,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+        mode=0o600,
+        max_size=4096,
+    )
+    try:
+        payload = json.loads(raw.decode("ascii"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PolicyTrustError("pending attestation rotation invalid") from exc
+    expected_fields = {
+        "version",
+        "kind",
+        "rotation_id",
+        "host_id",
+        "token_digest",
+        "old_key_id",
+        "new_key_id",
+        "expected_generation",
+        "target_generation",
+    }
+    if not isinstance(payload, dict) or set(payload) != expected_fields:
+        raise PolicyTrustError("pending attestation rotation invalid")
+    if (
+        payload.get("version") != _ATTESTATION_ROTATION_RECEIPT_VERSION
+        or payload.get("kind") != "attestation"
+    ):
+        raise PolicyTrustError("pending attestation rotation invalid")
+    rotation_id = _validate_rotation_uuid(payload.get("rotation_id"))
+    host_id = _validate_rotation_uuid(payload.get("host_id"))
+    token_digest = _validate_rotation_digest(payload.get("token_digest"))
+    old_key_id = payload.get("old_key_id")
+    new_key_id = payload.get("new_key_id")
+    expected_generation = payload.get("expected_generation")
+    target_generation = payload.get("target_generation")
+    if (
+        not isinstance(old_key_id, str)
+        or not isinstance(new_key_id, str)
+        or not old_key_id.startswith("ed25519-sha256:")
+        or not new_key_id.startswith("ed25519-sha256:")
+        or len(old_key_id) != 79
+        or len(new_key_id) != 79
+        or isinstance(expected_generation, bool)
+        or not isinstance(expected_generation, int)
+        or expected_generation < 1
+        or isinstance(target_generation, bool)
+        or not isinstance(target_generation, int)
+        or target_generation != expected_generation + 1
+    ):
+        raise PolicyTrustError("pending attestation rotation invalid")
+    pending = PendingAttestationRotation(
+        rotation_id=rotation_id,
+        host_id=host_id,
+        token_digest=token_digest,
+        old_key_id=old_key_id,
+        new_key_id=new_key_id,
+        expected_generation=expected_generation,
+        target_generation=target_generation,
+    )
+    trust = load_root_trust(
+        trust_dir,
+        expected_uid=expected_uid,
+        expected_gid=expected_gid,
+    )
+    if trust.host_id != pending.host_id:
+        raise PolicyTrustError("pending attestation rotation invalid")
+    if next_exists:
+        if trust.attestation_key_id != pending.old_key_id:
+            raise PolicyTrustError("pending attestation rotation invalid")
+        seed = _read_exact_file(
+            dir_fd,
+            _ATTESTATION_NEXT_NAME,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o600,
+            exact_size=32,
+        )
+        actual_new_key_id = key_id_for_public_key(
+            Ed25519PrivateKey.from_private_bytes(seed).public_key()
+        )
+        if not secrets.compare_digest(actual_new_key_id, pending.new_key_id):
+            raise PolicyTrustError("pending attestation rotation invalid")
+        if previous_exists:
+            previous_seed = _read_exact_file(
+                dir_fd,
+                _ATTESTATION_PREVIOUS_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            actual_old_key_id = key_id_for_public_key(
+                Ed25519PrivateKey.from_private_bytes(previous_seed).public_key()
+            )
+            if not secrets.compare_digest(actual_old_key_id, pending.old_key_id):
+                raise PolicyTrustError("pending attestation rotation invalid")
+    elif previous_exists:
+        if trust.attestation_key_id != pending.new_key_id:
+            raise PolicyTrustError("pending attestation rotation invalid")
+        previous_seed = _read_exact_file(
+            dir_fd,
+            _ATTESTATION_PREVIOUS_NAME,
+            expected_uid=expected_uid,
+            expected_gid=expected_gid,
+            mode=0o600,
+            exact_size=32,
+        )
+        actual_old_key_id = key_id_for_public_key(
+            Ed25519PrivateKey.from_private_bytes(previous_seed).public_key()
+        )
+        if not secrets.compare_digest(actual_old_key_id, pending.old_key_id):
+            raise PolicyTrustError("pending attestation rotation invalid")
+    else:
+        raise PolicyTrustError("pending attestation rotation invalid")
+    return pending
+
+
+def load_pending_attestation_rotation(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> PendingAttestationRotation | None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            return _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        finally:
+            os.close(dir_fd)
+
+
+def attestation_rotation_local_phase(
+    trust_dir: str | Path,
+    *,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> str | None:
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None:
+                return None
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            next_exists = _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+            previous_exists = _managed_file_exists(
+                dir_fd, _ATTESTATION_PREVIOUS_NAME
+            )
+            if (
+                next_exists
+                and not previous_exists
+                and trust.attestation_key_id == pending.old_key_id
+            ):
+                return "prepared"
+            if (
+                next_exists
+                and previous_exists
+                and trust.attestation_key_id == pending.old_key_id
+            ):
+                return "promotion_started"
+            if (
+                not next_exists
+                and previous_exists
+                and trust.attestation_key_id == pending.new_key_id
+            ):
+                return "promoted"
+            raise PolicyTrustError("pending attestation rotation invalid")
+        finally:
+            os.close(dir_fd)
+
+
+def prepare_pending_attestation_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    token_digest: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> tuple[PendingAttestationRotation, bytes]:
+    rotation_id = _validate_rotation_uuid(rotation_id)
+    token_digest = _validate_rotation_digest(token_digest)
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        root = Path(trust_dir)
+        dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+        try:
+            receipt_exists = _managed_file_exists(
+                dir_fd, _ATTESTATION_ROTATION_RECEIPT_NAME
+            )
+            next_exists = _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+            previous_exists = _managed_file_exists(
+                dir_fd, _ATTESTATION_PREVIOUS_NAME
+            )
+            if not receipt_exists and next_exists and not previous_exists:
+                trust = load_root_trust(
+                    trust_dir,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                )
+                attestation_generation, _ = _read_generations_unlocked(
+                    dir_fd,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    materialize_legacy=True,
+                )
+                seed = _read_exact_file(
+                    dir_fd,
+                    _ATTESTATION_NEXT_NAME,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                    exact_size=32,
+                )
+                private_key = Ed25519PrivateKey.from_private_bytes(seed)
+                pending = PendingAttestationRotation(
+                    rotation_id=rotation_id,
+                    host_id=trust.host_id,
+                    token_digest=token_digest,
+                    old_key_id=trust.attestation_key_id,
+                    new_key_id=key_id_for_public_key(private_key.public_key()),
+                    expected_generation=attestation_generation,
+                    target_generation=attestation_generation + 1,
+                )
+                _write_atomic_new_or_match_file(
+                    dir_fd,
+                    _ATTESTATION_ROTATION_RECEIPT_NAME,
+                    _pending_rotation_payload(pending),
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                )
+                return pending, seed
+            existing = _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if existing is not None:
+                if (
+                    existing.rotation_id != rotation_id
+                    or not secrets.compare_digest(existing.token_digest, token_digest)
+                ):
+                    raise PolicyTrustError("different pending attestation rotation exists")
+                source_name = (
+                    _ATTESTATION_NEXT_NAME
+                    if _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+                    else "attestation.key"
+                )
+                seed = _read_exact_file(
+                    dir_fd,
+                    source_name,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    mode=0o600,
+                    exact_size=32,
+                )
+                return existing, seed
+
+            if _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME) or _managed_file_exists(
+                dir_fd, _ATTESTATION_PREVIOUS_NAME
+            ):
+                raise PolicyTrustError("pending attestation rotation invalid")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            attestation_generation, _ = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            private_key = Ed25519PrivateKey.generate()
+            seed = private_key.private_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PrivateFormat.Raw,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            pending = PendingAttestationRotation(
+                rotation_id=rotation_id,
+                host_id=trust.host_id,
+                token_digest=token_digest,
+                old_key_id=trust.attestation_key_id,
+                new_key_id=key_id_for_public_key(private_key.public_key()),
+                expected_generation=attestation_generation,
+                target_generation=attestation_generation + 1,
+            )
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _ATTESTATION_NEXT_NAME,
+                seed,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _ATTESTATION_ROTATION_RECEIPT_NAME,
+                _pending_rotation_payload(pending),
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+            return pending, seed
+        finally:
+            os.close(dir_fd)
+
+
+def promote_pending_attestation_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_new_key_id: str,
+    target_generation: int,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> RootTrustMaterial:
+    rotation_id = _validate_rotation_uuid(rotation_id)
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        root = Path(trust_dir)
+        dir_fd = _trusted_dir_fd(root, expected_uid=expected_uid)
+        try:
+            pending = _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if (
+                pending is None
+                or pending.rotation_id != rotation_id
+                or pending.new_key_id != expected_new_key_id
+                or pending.target_generation != target_generation
+            ):
+                raise PolicyTrustError("pending attestation rotation mismatch")
+            attestation_generation, authority_generation = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=True,
+            )
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if trust.attestation_key_id == pending.new_key_id:
+                if attestation_generation == pending.expected_generation:
+                    _atomic_replace_managed_file(
+                        dir_fd,
+                        _TRUST_GENERATIONS_NAME,
+                        _canonical_generation_bytes(
+                            pending.target_generation, authority_generation
+                        ),
+                        expected_uid=expected_uid,
+                        expected_gid=expected_gid,
+                        mode=0o600,
+                    )
+                elif attestation_generation != pending.target_generation:
+                    raise PolicyTrustError("attestation generation mismatch")
+                return load_root_trust(
+                    trust_dir,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                )
+            if (
+                trust.attestation_key_id != pending.old_key_id
+                or attestation_generation != pending.expected_generation
+            ):
+                raise PolicyTrustError("attestation generation mismatch")
+            old_seed = _read_exact_file(
+                dir_fd,
+                "attestation.key",
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            new_seed = _read_exact_file(
+                dir_fd,
+                _ATTESTATION_NEXT_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            if key_id_for_public_key(
+                Ed25519PrivateKey.from_private_bytes(new_seed).public_key()
+            ) != pending.new_key_id:
+                raise PolicyTrustError("pending attestation rotation mismatch")
+            _write_atomic_new_or_match_file(
+                dir_fd,
+                _ATTESTATION_PREVIOUS_NAME,
+                old_seed,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+            try:
+                os.rename(
+                    _ATTESTATION_NEXT_NAME,
+                    "attestation.key",
+                    src_dir_fd=dir_fd,
+                    dst_dir_fd=dir_fd,
+                )
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise PolicyTrustError("attestation key promotion failed") from exc
+            _atomic_replace_managed_file(
+                dir_fd,
+                _TRUST_GENERATIONS_NAME,
+                _canonical_generation_bytes(
+                    pending.target_generation, authority_generation
+                ),
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+            )
+            return load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+        finally:
+            os.close(dir_fd)
+
+
+def clear_completed_attestation_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    rotation_id = _validate_rotation_uuid(rotation_id)
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None or pending.rotation_id != rotation_id:
+                raise PolicyTrustError("pending attestation rotation mismatch")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            attestation_generation, _ = _read_generations_unlocked(
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                materialize_legacy=False,
+            )
+            if (
+                trust.attestation_key_id != pending.new_key_id
+                or attestation_generation != pending.target_generation
+                or _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+                or not _managed_file_exists(dir_fd, _ATTESTATION_PREVIOUS_NAME)
+            ):
+                raise PolicyTrustError("completed attestation rotation invalid")
+            _read_exact_file(
+                dir_fd,
+                _ATTESTATION_PREVIOUS_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            os.unlink(_ATTESTATION_PREVIOUS_NAME, dir_fd=dir_fd)
+            os.unlink(_ATTESTATION_ROTATION_RECEIPT_NAME, dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        except OSError as exc:
+            raise PolicyTrustError("attestation rotation cleanup failed") from exc
+        finally:
+            os.close(dir_fd)
+
+
+def clear_pending_attestation_rotation(
+    trust_dir: str | Path,
+    *,
+    rotation_id: str,
+    expected_uid: int = 0,
+    expected_gid: int = 0,
+) -> None:
+    rotation_id = _validate_rotation_uuid(rotation_id)
+    with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
+        dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)
+        try:
+            pending = _load_pending_attestation_rotation_unlocked(
+                trust_dir,
+                dir_fd,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if pending is None or pending.rotation_id != rotation_id:
+                raise PolicyTrustError("pending attestation rotation mismatch")
+            trust = load_root_trust(
+                trust_dir,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+            )
+            if (
+                trust.attestation_key_id != pending.old_key_id
+                or _managed_file_exists(dir_fd, _ATTESTATION_PREVIOUS_NAME)
+                or not _managed_file_exists(dir_fd, _ATTESTATION_NEXT_NAME)
+            ):
+                raise PolicyTrustError("pending attestation rotation cannot be cleared")
+            _read_exact_file(
+                dir_fd,
+                _ATTESTATION_NEXT_NAME,
+                expected_uid=expected_uid,
+                expected_gid=expected_gid,
+                mode=0o600,
+                exact_size=32,
+            )
+            os.unlink(_ATTESTATION_NEXT_NAME, dir_fd=dir_fd)
+            os.unlink(_ATTESTATION_ROTATION_RECEIPT_NAME, dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        except OSError as exc:
+            raise PolicyTrustError("attestation rotation cleanup failed") from exc
+        finally:
+            os.close(dir_fd)
 
 
 def prepare_host_attestation_key(

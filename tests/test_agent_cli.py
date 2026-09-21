@@ -571,3 +571,508 @@ async def test_root_credential_recovery_rejects_symlink_identity_before_network(
             recover_func=must_not_run,
             restart_func=lambda: None,
         )
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_root_flow_recovers_lost_activation_and_cleans_only_after_acceptance(
+    tmp_path, monkeypatch
+) -> None:
+    import base64
+
+    from sentinel_bs_agent.main import rotate_root_attestation
+    from sentinel_bs_agent.policy_trust import (
+        finalize_root_trust,
+        load_pending_attestation_rotation,
+        load_root_trust,
+        prepare_host_attestation_key,
+    )
+    from sentinel_bs_agent.runtime import (
+        AttestationRotationStageResult,
+        AttestationRotationStateResult,
+    )
+    from sentinel_bs_shared.policy_crypto import verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationActivationV1,
+        AttestationRotationStageV1,
+        AttestationRotationStatusProofV1,
+    )
+
+    rotation_id = "11111111-1111-4111-8111-111111111111"
+    host_id = "00000000-0000-0000-0000-0000000000ad"
+    token = f"atr1.{rotation_id}.c2VjcmV0"
+    trust_dir = tmp_path / "attestation-rotate"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=0, expected_gid=0)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    authority_public = authority.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority_public,
+        expected_uid=0,
+        expected_gid=0,
+    )
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    activation_nonce = b"\x55" * 32
+    observed: dict[str, object] = {"status_calls": 0}
+
+    async def fake_stage(hub_url, supplied_token, envelope):
+        assert hub_url == "https://hub.example"
+        assert supplied_token == token
+        stage = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AttestationRotationStageV1,
+        )
+        observed["stage"] = stage
+        assert stage.rotation_id == rotation_id
+        assert stage.host_id == host_id
+        assert stage.current_attestation_key_id == original.attestation_key_id
+        return AttestationRotationStageResult(
+            rotation_id=rotation_id,
+            state="staged",
+            expected_generation=1,
+            target_generation=2,
+            old_key_id=stage.current_attestation_key_id,
+            new_key_id=stage.new_attestation_key_id,
+            activation_nonce=activation_nonce,
+        )
+
+    async def fake_activate(hub_url, supplied_token, envelope):
+        stage = observed["stage"]
+        raw = base64.urlsafe_b64decode(stage.new_attestation_public_key_b64u + "=")
+        activation = verify_signed_model(
+            Ed25519PrivateKey.from_private_bytes(
+                (trust_dir / "attestation.next.key").read_bytes()
+            ).public_key(),
+            envelope,
+            AttestationRotationActivationV1,
+        )
+        assert raw == Ed25519PrivateKey.from_private_bytes(
+            (trust_dir / "attestation.next.key").read_bytes()
+        ).public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        assert activation.activation_nonce_b64u == base64.urlsafe_b64encode(
+            activation_nonce
+        ).rstrip(b"=").decode("ascii")
+        raise RuntimeError("simulated lost activation response")
+
+    async def fake_status(hub_url, supplied_rotation_id, envelope):
+        observed["status_calls"] = int(observed["status_calls"]) + 1
+        pending_seed = (
+            (trust_dir / "attestation.next.key").read_bytes()
+            if (trust_dir / "attestation.next.key").exists()
+            else (trust_dir / "attestation.key").read_bytes()
+        )
+        pending_key = Ed25519PrivateKey.from_private_bytes(pending_seed)
+        proof = verify_signed_model(
+            pending_key.public_key(), envelope, AttestationRotationStatusProofV1
+        )
+        assert supplied_rotation_id == rotation_id
+        assert proof.rotation_id == rotation_id
+        return AttestationRotationStateResult(
+            rotation_id=rotation_id,
+            state="activated",
+            expected_generation=1,
+            target_generation=2,
+            old_key_id=original.attestation_key_id,
+            new_key_id=proof.attestation_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    rotated = await rotate_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        stage_func=fake_stage,
+        activate_func=fake_activate,
+        status_func=fake_status,
+    )
+
+    assert rotated.host_id == host_id
+    assert rotated.attestation_key_id != original.attestation_key_id
+    assert observed["status_calls"] == 2
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).attestation_key_id == rotated.attestation_key_id
+    assert load_pending_attestation_rotation(
+        trust_dir, expected_uid=0, expected_gid=0
+    ) is None
+    assert not (trust_dir / "attestation.previous.key").exists()
+    assert not (trust_dir / "attestation.next.key").exists()
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_abort_uses_current_key_and_keeps_active_binding(tmp_path, monkeypatch) -> None:
+    from sentinel_bs_agent.main import abort_root_attestation
+    from sentinel_bs_agent.policy_trust import (
+        finalize_root_trust,
+        load_pending_attestation_rotation,
+        load_root_trust,
+        prepare_host_attestation_key,
+        prepare_pending_attestation_rotation,
+    )
+    from sentinel_bs_agent.runtime import AttestationRotationStateResult
+    from sentinel_bs_shared.policy_crypto import verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationAbortV1,
+        rotation_token_digest,
+    )
+
+    rotation_id = "11111111-1111-4111-8111-111111111111"
+    host_id = "00000000-0000-0000-0000-0000000000ae"
+    token = f"atr1.{rotation_id}.c2VjcmV0"
+    trust_dir = tmp_path / "attestation-abort"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=0, expected_gid=0)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        ),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    pending, _ = prepare_pending_attestation_rotation(
+        trust_dir,
+        rotation_id=rotation_id,
+        token_digest=rotation_token_digest(token),
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    async def fake_abort(hub_url, supplied_token, envelope):
+        proof = verify_signed_model(
+            original.attestation_private_key.public_key(),
+            envelope,
+            AttestationRotationAbortV1,
+        )
+        assert supplied_token == token
+        assert proof.current_attestation_key_id == original.attestation_key_id
+        return AttestationRotationStateResult(
+            rotation_id=rotation_id,
+            state="aborted",
+            expected_generation=1,
+            target_generation=2,
+            old_key_id=original.attestation_key_id,
+            new_key_id=pending.new_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    result = await abort_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        abort_func=fake_abort,
+    )
+
+    assert result.state == "aborted"
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).attestation_key_id == original.attestation_key_id
+    assert load_pending_attestation_rotation(
+        trust_dir, expected_uid=0, expected_gid=0
+    ) is None
+    assert not (trust_dir / "attestation.next.key").exists()
+
+
+def test_attestation_rotation_has_explicit_root_admin_cli_commands() -> None:
+    rotate = parse_args(
+        [
+            "trust-rotate-attestation",
+            "--hub-http-url",
+            "https://hub.example",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+        ]
+    )
+    assert rotate.command == "trust-rotate-attestation"
+    assert rotate.hub_http_url == "https://hub.example"
+    assert rotate.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert rotate.token_stdin is True
+
+    abort = parse_args(
+        [
+            "trust-rotate-attestation-abort",
+            "--hub-http-url",
+            "https://hub.example",
+            "--policy-trust-dir",
+            "/etc/sentinel-bs",
+            "--token-stdin",
+        ]
+    )
+    assert abort.command == "trust-rotate-attestation-abort"
+    assert abort.hub_http_url == "https://hub.example"
+    assert abort.policy_trust_dir == Path("/etc/sentinel-bs")
+    assert abort.token_stdin is True
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_root_flow_rejects_nonroot_http_and_blank_token_before_network(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.main import rotate_root_attestation
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("network must not run")
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 1000)
+    with pytest.raises(RuntimeError, match="root"):
+        await rotate_root_attestation(
+            hub_http_url="https://hub.example",
+            token="x",
+            policy_trust_dir=tmp_path,
+            stage_func=must_not_run,
+            activate_func=must_not_run,
+            status_func=must_not_run,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        await rotate_root_attestation(
+            hub_http_url="http://hub.example",
+            token="x",
+            policy_trust_dir=tmp_path,
+            stage_func=must_not_run,
+            activate_func=must_not_run,
+            status_func=must_not_run,
+        )
+    with pytest.raises(RuntimeError, match="token"):
+        await rotate_root_attestation(
+            hub_http_url="https://hub.example",
+            token="   ",
+            policy_trust_dir=tmp_path,
+            stage_func=must_not_run,
+            activate_func=must_not_run,
+            status_func=must_not_run,
+        )
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_http_clients_require_verified_https_before_network() -> None:
+    from sentinel_bs_agent.runtime import (
+        abort_attestation_rotation_once,
+        activate_attestation_rotation_once,
+        attestation_rotation_status_once,
+        stage_attestation_rotation_once,
+    )
+    from sentinel_bs_shared.policy_crypto import sign_model, key_id_for_public_key
+    from sentinel_bs_shared.trust_rotation import AttestationRotationStatusProofV1
+
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    key_id = key_id_for_public_key(key.public_key())
+    proof = AttestationRotationStatusProofV1(
+        rotation_id="11111111-1111-4111-8111-111111111111",
+        host_id="00000000-0000-0000-0000-0000000000af",
+        attestation_key_id=key_id,
+        target_generation=2,
+        client_nonce_b64u="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        issued_at=2_000_000_000,
+        expires_at=2_000_000_060,
+    )
+    envelope = sign_model(key, proof, key_id=key_id)
+
+    for func, args in (
+        (stage_attestation_rotation_once, ("http://hub.example", "token", envelope)),
+        (activate_attestation_rotation_once, ("http://hub.example", "token", envelope)),
+        (abort_attestation_rotation_once, ("http://hub.example", "token", envelope)),
+        (
+            attestation_rotation_status_once,
+            ("http://hub.example", proof.rotation_id, envelope),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="HTTPS"):
+            await func(*args)
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_abort_revalidates_pending_key_after_network_race(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.main import abort_root_attestation
+    from sentinel_bs_agent.policy_trust import (
+        finalize_root_trust,
+        load_root_trust,
+        prepare_host_attestation_key,
+        prepare_pending_attestation_rotation,
+    )
+    from sentinel_bs_shared.trust_rotation import rotation_token_digest
+
+    rotation_id = "33333333-3333-4333-8333-333333333333"
+    host_id = "00000000-0000-0000-0000-0000000000b0"
+    token = f"atr1.{rotation_id}.c2VjcmV0"
+    trust_dir = tmp_path / "attestation-abort-race"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=0, expected_gid=0)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        ),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    prepare_pending_attestation_rotation(
+        trust_dir,
+        rotation_id=rotation_id,
+        token_digest=rotation_token_digest(token),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    attacker_seed = tmp_path / "attacker.key"
+    attacker_seed.write_bytes((trust_dir / "attestation.next.key").read_bytes())
+    attacker_seed.chmod(0o600)
+    status_calls = 0
+
+    async def racing_abort(*args, **kwargs):
+        next_key = trust_dir / "attestation.next.key"
+        next_key.unlink()
+        next_key.symlink_to(attacker_seed)
+        raise RuntimeError("simulated ambiguous abort response")
+
+    async def must_not_status(*args, **kwargs):
+        nonlocal status_calls
+        status_calls += 1
+        raise AssertionError("status must not use a raced symlink key")
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    with pytest.raises(Exception):
+        await abort_root_attestation(
+            hub_http_url="https://hub.example",
+            token=token,
+            policy_trust_dir=trust_dir,
+            abort_func=racing_abort,
+            status_func=must_not_status,
+        )
+
+    assert status_calls == 0
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).attestation_key_id == original.attestation_key_id
+
+
+@pytest.mark.asyncio
+async def test_attestation_rotation_root_flow_resumes_after_local_promotion_crash_without_restage(
+    tmp_path, monkeypatch
+) -> None:
+    import sentinel_bs_agent.policy_trust as policy_trust
+    from sentinel_bs_agent.main import rotate_root_attestation
+    from sentinel_bs_agent.runtime import AttestationRotationStateResult
+    from sentinel_bs_shared.policy_crypto import verify_signed_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationStatusProofV1,
+        rotation_token_digest,
+    )
+
+    rotation_id = "44444444-4444-4444-8444-444444444444"
+    host_id = "00000000-0000-0000-0000-0000000000b1"
+    token = f"atr1.{rotation_id}.c2VjcmV0"
+    trust_dir = tmp_path / "attestation-resume-promotion"
+    trust_dir.mkdir(mode=0o755)
+    policy_trust.prepare_host_attestation_key(
+        trust_dir, expected_uid=0, expected_gid=0
+    )
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    policy_trust.finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        ),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    original = policy_trust.load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    )
+    pending, _ = policy_trust.prepare_pending_attestation_rotation(
+        trust_dir,
+        rotation_id=rotation_id,
+        token_digest=rotation_token_digest(token),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    real_rename = policy_trust.os.rename
+    failed = False
+
+    def crash_between_previous_and_active(src, dst, *args, **kwargs):
+        nonlocal failed
+        if src == "attestation.next.key" and dst == "attestation.key" and not failed:
+            failed = True
+            raise OSError("simulated local promotion crash")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(policy_trust.os, "rename", crash_between_previous_and_active)
+    with pytest.raises(policy_trust.PolicyTrustError, match="promotion"):
+        policy_trust.promote_pending_attestation_rotation(
+            trust_dir,
+            rotation_id=rotation_id,
+            expected_new_key_id=pending.new_key_id,
+            target_generation=pending.target_generation,
+            expected_uid=0,
+            expected_gid=0,
+        )
+    monkeypatch.setattr(policy_trust.os, "rename", real_rename)
+
+    async def must_not_stage(*args, **kwargs):
+        raise AssertionError("resume after local promotion start must not restage old key")
+
+    async def must_not_activate(*args, **kwargs):
+        raise AssertionError("resume after local promotion start must not reactivate")
+
+    status_calls = 0
+
+    async def activated_status(hub_url, supplied_rotation_id, envelope):
+        nonlocal status_calls
+        status_calls += 1
+        next_seed = (
+            (trust_dir / "attestation.next.key").read_bytes()
+            if (trust_dir / "attestation.next.key").exists()
+            else (trust_dir / "attestation.key").read_bytes()
+        )
+        next_private = Ed25519PrivateKey.from_private_bytes(next_seed)
+        proof = verify_signed_model(
+            next_private.public_key(), envelope, AttestationRotationStatusProofV1
+        )
+        assert hub_url == "https://hub.example"
+        assert supplied_rotation_id == rotation_id
+        assert proof.attestation_key_id == pending.new_key_id
+        return AttestationRotationStateResult(
+            rotation_id=rotation_id,
+            state="activated",
+            expected_generation=pending.expected_generation,
+            target_generation=pending.target_generation,
+            old_key_id=original.attestation_key_id,
+            new_key_id=pending.new_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    rotated = await rotate_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        stage_func=must_not_stage,
+        activate_func=must_not_activate,
+        status_func=activated_status,
+    )
+
+    assert rotated.attestation_key_id == pending.new_key_id
+    assert status_calls == 2
+    assert not (trust_dir / "attestation.next.key").exists()
+    assert not (trust_dir / "attestation.previous.key").exists()
+    assert not (trust_dir / "attestation-rotation.json").exists()
