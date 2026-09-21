@@ -128,6 +128,8 @@ class SQLiteStorage:
                     capabilities_json TEXT NOT NULL,
                     capabilities_hash TEXT NOT NULL,
                     config_revision INTEGER NOT NULL CHECK(config_revision >= 1),
+                    telemetry_json TEXT NOT NULL DEFAULT '{}',
+                    telemetry_updated_at TEXT,
                     attestation_public_key BLOB,
                     attestation_key_id TEXT,
                     authority_key_id TEXT
@@ -139,6 +141,8 @@ class SQLiteStorage:
                 for row in connection.execute("PRAGMA table_info(hosts)").fetchall()
             }
             for name, definition in (
+                ("telemetry_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("telemetry_updated_at", "TEXT"),
                 ("attestation_public_key", "BLOB"),
                 ("attestation_key_id", "TEXT"),
                 ("authority_key_id", "TEXT"),
@@ -1098,8 +1102,8 @@ class SQLiteStorage:
                 INSERT INTO hosts (
                     host_id, hostname, label, agent_version, credential_hash,
                     status, last_seen_at, capabilities_json, capabilities_hash,
-                    config_revision
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    config_revision, telemetry_json, telemetry_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     host.host_id,
@@ -1112,6 +1116,10 @@ class SQLiteStorage:
                     json.dumps(host.capabilities, separators=(",", ":")),
                     host.capabilities_hash,
                     host.config_revision,
+                    json.dumps(host.telemetry, sort_keys=True, separators=(",", ":")),
+                    host.telemetry_updated_at.isoformat()
+                    if host.telemetry_updated_at is not None
+                    else None,
                 ),
             )
 
@@ -1173,6 +1181,23 @@ class SQLiteStorage:
                 (last_seen_at.isoformat(), host_id),
             )
 
+    def update_host_telemetry(
+        self,
+        host_id: str,
+        *,
+        telemetry: dict[str, object],
+        updated_at: datetime,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE hosts SET telemetry_json = ?, telemetry_updated_at = ? WHERE host_id = ?",
+                (
+                    json.dumps(telemetry, sort_keys=True, separators=(",", ":")),
+                    updated_at.isoformat(),
+                    host_id,
+                ),
+            )
+
     def update_host_capabilities(
         self,
         host_id: str,
@@ -1218,4 +1243,10 @@ class SQLiteStorage:
             capabilities=list(json.loads(row["capabilities_json"])),
             capabilities_hash=row["capabilities_hash"],
             config_revision=int(row["config_revision"]),
+            telemetry=dict(json.loads(row["telemetry_json"] or "{}")),
+            telemetry_updated_at=(
+                datetime.fromisoformat(row["telemetry_updated_at"])
+                if row["telemetry_updated_at"] is not None
+                else None
+            ),
         )

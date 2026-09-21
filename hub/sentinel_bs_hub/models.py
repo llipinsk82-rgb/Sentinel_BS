@@ -25,3 +25,5 @@ class HostRecord:
     capabilities: list[str] = field(default_factory=list)
     capabilities_hash: str = ""
     config_revision: int = 1
+    telemetry: dict[str, object] = field(default_factory=dict)
+    telemetry_updated_at: datetime | None = None

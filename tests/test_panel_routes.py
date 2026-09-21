@@ -31,6 +31,19 @@ def panel_fixture(tmp_path):
             capabilities=["exec", "read"],
             capabilities_hash="caps",
             config_revision=7,
+            telemetry={
+                "os_name": "Debian GNU/Linux",
+                "os_version": "12",
+                "kernel_release": "6.8.12-amd64",
+                "architecture": "x86_64",
+                "cpu_count": 8,
+                "memory_total_bytes": 8 * 1024**3,
+                "memory_available_bytes": 3 * 1024**3,
+                "storage_total_bytes": 100 * 1024**3,
+                "storage_free_bytes": 40 * 1024**3,
+                "uptime_seconds": 12345,
+            },
+            telemetry_updated_at=datetime(2026, 9, 14, 20, 0, tzinfo=UTC),
         )
     )
     storage.set_host_status(host_id, HostStatus.ONLINE)
@@ -83,6 +96,8 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert response.status_code == 200
     assert "Alpha" in response.text
     assert "status-online" in response.text
+    assert "Debian GNU/Linux 12 · x86_64" in response.text
+    assert "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk" in response.text
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
@@ -96,6 +111,11 @@ def test_host_detail_and_unknown_host(panel_fixture):
     assert response.status_code == 200
     assert host_id in response.text
     assert "exec" in response.text
+    assert "Debian GNU/Linux 12" in response.text
+    assert "6.8.12-amd64" in response.text
+    assert "3.0 GiB free / 8.0 GiB" in response.text
+    assert "40.0 GiB free / 100.0 GiB" in response.text
+    assert "3h 25m" in response.text
 
     missing = client.get("/hosts/missing-host")
     assert missing.status_code == 404

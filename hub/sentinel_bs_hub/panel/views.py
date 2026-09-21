@@ -42,6 +42,20 @@ class HostRowView:
     last_seen: str
     capability_count: int
     config_revision: int
+    os_summary: str
+    resource_summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostTelemetryView:
+    os_name: str
+    kernel: str
+    architecture: str
+    cpu: str
+    memory: str
+    storage: str
+    uptime: str
+    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +104,7 @@ class DashboardView:
 @dataclass(frozen=True, slots=True)
 class HostDetailView:
     host: HostRowView
+    telemetry: HostTelemetryView
     capabilities: tuple[str, ...]
     jobs: tuple[JobRowView, ...]
     audit_events: tuple[AuditRowView, ...]
@@ -122,6 +137,58 @@ def _status_class(status: str) -> str:
     return _STATUS_CLASS.get(status, "status-unknown")
 
 
+def _telemetry_mapping(host: Mapping[str, object]) -> Mapping[str, object]:
+    value = host.get("telemetry")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _gib(value: object) -> str:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return "—"
+    return f"{value / 1024**3:.1f} GiB"
+
+
+def _uptime(value: object) -> str:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return "—"
+    days, remainder = divmod(value, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes = remainder // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def _telemetry_view(host: Mapping[str, object]) -> HostTelemetryView:
+    telemetry = _telemetry_mapping(host)
+    if not telemetry:
+        return HostTelemetryView(
+            os_name="—",
+            kernel="—",
+            architecture="—",
+            cpu="—",
+            memory="—",
+            storage="—",
+            uptime="—",
+            updated_at="—",
+        )
+    os_name = str(telemetry.get("os_name") or "—")
+    os_version = str(telemetry.get("os_version") or "")
+    cpu_count = telemetry.get("cpu_count")
+    return HostTelemetryView(
+        os_name=(f"{os_name} {os_version}".strip() if os_name != "—" else "—"),
+        kernel=str(telemetry.get("kernel_release") or "—"),
+        architecture=str(telemetry.get("architecture") or "—"),
+        cpu=(f"{cpu_count} CPU" if isinstance(cpu_count, int) and not isinstance(cpu_count, bool) else "—"),
+        memory=f"{_gib(telemetry.get('memory_available_bytes'))} free / {_gib(telemetry.get('memory_total_bytes'))}",
+        storage=f"{_gib(telemetry.get('storage_free_bytes'))} free / {_gib(telemetry.get('storage_total_bytes'))}",
+        uptime=_uptime(telemetry.get("uptime_seconds")),
+        updated_at=format_timestamp(host.get("telemetry_updated_at")),  # type: ignore[arg-type]
+    )
+
+
 def _host_row(host: Mapping[str, object]) -> HostRowView:
     label = host.get("label")
     label_text = str(label) if label not in {None, ""} else None
@@ -130,6 +197,27 @@ def _host_row(host: Mapping[str, object]) -> HostRowView:
     capabilities = host.get("capabilities")
     capability_count = len(capabilities) if isinstance(capabilities, list) else 0
     config_revision = host.get("config_revision")
+    telemetry = _telemetry_mapping(host)
+    os_name = str(telemetry.get("os_name") or "—")
+    os_version = str(telemetry.get("os_version") or "")
+    architecture = str(telemetry.get("architecture") or "—")
+    cpu_count = telemetry.get("cpu_count")
+    os_summary = (
+        f"{os_name} {os_version} · {architecture}".replace("  ", " ").strip()
+        if os_name != "—"
+        else "—"
+    )
+    cpu_summary = (
+        f"{cpu_count} CPU"
+        if isinstance(cpu_count, int) and not isinstance(cpu_count, bool)
+        else "— CPU"
+    )
+    resource_summary = (
+        f"{cpu_summary} · {_gib(telemetry.get('memory_available_bytes'))} free RAM · "
+        f"{_gib(telemetry.get('storage_free_bytes'))} free disk"
+        if telemetry
+        else "—"
+    )
     return HostRowView(
         host_id=str(host.get("host_id") or ""),
         display_name=label_text or hostname,
@@ -141,6 +229,8 @@ def _host_row(host: Mapping[str, object]) -> HostRowView:
         last_seen=format_timestamp(host.get("last_seen_at")),  # type: ignore[arg-type]
         capability_count=capability_count,
         config_revision=int(config_revision) if isinstance(config_revision, int) else 1,
+        os_summary=os_summary,
+        resource_summary=resource_summary,
     )
 
 
@@ -222,6 +312,7 @@ def build_host_view(
     names = {row.host_id: row.display_name}
     return HostDetailView(
         host=row,
+        telemetry=_telemetry_view(host),
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),
         audit_events=tuple(build_audit_rows(audit_events, names)),

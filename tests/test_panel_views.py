@@ -186,3 +186,52 @@ def test_host_detail_contains_capabilities_jobs_and_audit():
     assert view.capabilities == ("exec", "files", "git")
     assert view.jobs[0].job_id == "j1"
     assert view.audit_events[0].job_id == "j1"
+
+
+def test_host_telemetry_is_compact_and_operator_safe() -> None:
+    telemetry = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 3 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 40 * 1024**3,
+        "uptime_seconds": 12345,
+    }
+    updated = datetime(2026, 9, 21, 0, 45, tzinfo=UTC)
+    h = host("h1", "os1.blackserv.eu", "online", label="os1")
+    h["telemetry"] = telemetry
+    h["telemetry_updated_at"] = updated
+
+    dashboard = build_dashboard_view([h], [])
+    row = dashboard.hosts[0]
+    assert row.os_summary == "Debian GNU/Linux 12 · x86_64"
+    assert row.resource_summary == "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk"
+
+    detail = build_host_view(h, [], [])
+    assert detail.telemetry.os_name == "Debian GNU/Linux 12"
+    assert detail.telemetry.kernel == "6.8.12-amd64"
+    assert detail.telemetry.architecture == "x86_64"
+    assert detail.telemetry.cpu == "8 CPU"
+    assert detail.telemetry.memory == "3.0 GiB free / 8.0 GiB"
+    assert detail.telemetry.storage == "40.0 GiB free / 100.0 GiB"
+    assert detail.telemetry.uptime == "3h 25m"
+    assert detail.telemetry.updated_at == "2026-09-21 00:45:00Z"
+    assert "PATH" not in repr(detail.telemetry)
+
+
+def test_missing_host_telemetry_uses_single_placeholders() -> None:
+    h = host("legacy", "legacy.blackserv.eu", "online")
+    dashboard = build_dashboard_view([h], [])
+    assert dashboard.hosts[0].os_summary == "—"
+    assert dashboard.hosts[0].resource_summary == "—"
+    detail = build_host_view(h, [], [])
+    assert detail.telemetry.os_name == "—"
+    assert detail.telemetry.cpu == "—"
+    assert detail.telemetry.memory == "—"
+    assert detail.telemetry.storage == "—"
+    assert detail.telemetry.uptime == "—"
+    assert detail.telemetry.updated_at == "—"

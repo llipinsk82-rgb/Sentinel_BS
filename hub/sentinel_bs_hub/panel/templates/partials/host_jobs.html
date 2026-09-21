@@ -7,6 +7,19 @@
     <div><span class="muted">Config rev</span><strong>{{ view.host.config_revision }}</strong></div>
   </div>
   <section>
+    <h2>System</h2>
+    <div class="host-meta">
+      <div><span class="muted">OS</span><strong>{{ view.telemetry.os_name }}</strong></div>
+      <div><span class="muted">Kernel</span><strong>{{ view.telemetry.kernel }}</strong></div>
+      <div><span class="muted">Arch</span><strong>{{ view.telemetry.architecture }}</strong></div>
+      <div><span class="muted">CPU</span><strong>{{ view.telemetry.cpu }}</strong></div>
+      <div><span class="muted">RAM</span><strong>{{ view.telemetry.memory }}</strong></div>
+      <div><span class="muted">Storage</span><strong>{{ view.telemetry.storage }}</strong></div>
+      <div><span class="muted">Uptime</span><strong>{{ view.telemetry.uptime }}</strong></div>
+      <div><span class="muted">Telemetry</span><strong>{{ view.telemetry.updated_at }}</strong></div>
+    </div>
+  </section>
+  <section>
     <h2>Capabilities</h2>
     <div class="chips">{% for cap in view.capabilities %}<span>{{ cap }}</span>{% else %}<span class="muted">Brak</span>{% endfor %}</div>
   </section>

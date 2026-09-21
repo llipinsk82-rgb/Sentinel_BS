@@ -91,3 +91,70 @@ def test_new_registry_clears_transient_host_states(tmp_path) -> None:
 
     assert storage.get_host(first.host_id).status is HostStatus.OFFLINE
     assert storage.get_host(second.host_id).status is HostStatus.OFFLINE
+
+
+def test_hello_and_heartbeat_refresh_persisted_telemetry(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    app = create_app(storage=storage)
+    identity = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(), "old-name", "0.1.0"
+    )
+    headers = {"Authorization": f"Bearer {identity.credential}"}
+    first = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 3 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 40 * 1024**3,
+        "uptime_seconds": 12345,
+    }
+    hello = HelloPayload(
+        hostname="os1.blackserv.eu",
+        agent_version="0.1.1",
+        capabilities=["ping", "heartbeat"],
+        capabilities_hash="caps",
+        config_revision=2,
+        telemetry=first,
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(
+                Envelope.new(
+                    MessageType.HELLO,
+                    host_id=identity.host_id,
+                    payload=hello.model_dump(mode="json"),
+                ).model_dump_json()
+            )
+            Envelope.model_validate_json(ws.receive_text())
+            connected = storage.get_host(identity.host_id)
+            assert connected is not None
+            assert hasattr(connected, "telemetry")
+            assert connected.telemetry["uptime_seconds"] == 12345
+            first_updated = connected.telemetry_updated_at
+            assert first_updated is not None
+
+            second = {**first, "memory_available_bytes": 2 * 1024**3, "uptime_seconds": 12375}
+            ws.send_text(
+                Envelope.new(
+                    MessageType.HEARTBEAT,
+                    host_id=identity.host_id,
+                    payload=HeartbeatPayload(status="ok", telemetry=second).model_dump(mode="json"),
+                ).model_dump_json()
+            )
+            response = client.get("/api/hosts")
+
+    refreshed = storage.get_host(identity.host_id)
+    assert refreshed is not None
+    assert refreshed.telemetry["memory_available_bytes"] == 2 * 1024**3
+    assert refreshed.telemetry["uptime_seconds"] == 12375
+    assert refreshed.telemetry_updated_at is not None
+    assert refreshed.telemetry_updated_at >= first_updated
+    public = response.json()[0]
+    assert public["telemetry"]["os_name"] == "Debian GNU/Linux"
+    assert "PATH" not in public["telemetry"]

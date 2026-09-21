@@ -32,6 +32,21 @@ class MessageType(StrEnum):
     POLICY_APPLY_RESULT = "policy_apply_result"
 
 
+class HostTelemetryPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    os_name: str = Field(min_length=1, max_length=128)
+    os_version: str = Field(default="", max_length=128)
+    kernel_release: str = Field(min_length=1, max_length=128)
+    architecture: str = Field(min_length=1, max_length=64)
+    cpu_count: Annotated[StrictInt, Field(ge=1, le=4096)] | None = None
+    memory_total_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    memory_available_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    storage_total_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    storage_free_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    uptime_seconds: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+
+
 class HelloPayload(BaseModel):
     hostname: str
     agent_version: str
@@ -39,6 +54,7 @@ class HelloPayload(BaseModel):
     capabilities_hash: str
     config_revision: int = Field(ge=1)
     control_features: list[str] = Field(default_factory=list)
+    telemetry: HostTelemetryPayload | None = None
 
 
 class _StrictPayload(BaseModel):
@@ -172,6 +188,7 @@ class PolicyApplyResultPayloadV1(_StrictPayload):
 
 class HeartbeatPayload(BaseModel):
     status: str
+    telemetry: HostTelemetryPayload | None = None
 
 
 class CapabilitiesUpdatePayload(BaseModel):

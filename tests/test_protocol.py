@@ -176,3 +176,60 @@ def test_policy_envelope_payloads_embed_strict_signature_envelope() -> None:
     assert state.attestation == envelope
     assert apply.request_id == "00000000-0000-0000-0000-000000000023"
     assert apply.authorization == envelope
+
+
+def test_host_telemetry_payload_is_strict_and_bounded() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    assert hasattr(protocol, "HostTelemetryPayload")
+    telemetry_type = protocol.HostTelemetryPayload
+    telemetry = telemetry_type(
+        os_name="Debian GNU/Linux",
+        os_version="12",
+        kernel_release="6.8.12-amd64",
+        architecture="x86_64",
+        cpu_count=8,
+        memory_total_bytes=8 * 1024**3,
+        memory_available_bytes=3 * 1024**3,
+        storage_total_bytes=100 * 1024**3,
+        storage_free_bytes=40 * 1024**3,
+        uptime_seconds=12345,
+    )
+    assert telemetry.cpu_count == 8
+    with pytest.raises(ValidationError):
+        telemetry_type.model_validate({**telemetry.model_dump(), "PATH": "/secret"})
+    with pytest.raises(ValidationError):
+        telemetry_type.model_validate({**telemetry.model_dump(), "os_name": "x" * 129})
+    with pytest.raises(ValidationError):
+        telemetry_type.model_validate(
+            {**telemetry.model_dump(), "memory_total_bytes": 2**63}
+        )
+
+
+def test_hello_and_heartbeat_accept_optional_bounded_telemetry() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    payload = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.8.12-amd64",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 3 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 40 * 1024**3,
+        "uptime_seconds": 12345,
+    }
+    hello = protocol.HelloPayload(
+        hostname="os1.blackserv.eu",
+        agent_version="0.1.0",
+        capabilities=["ping"],
+        capabilities_hash="abc",
+        config_revision=1,
+        telemetry=payload,
+    )
+    heartbeat = protocol.HeartbeatPayload(status="ok", telemetry=payload)
+    assert hello.telemetry is not None
+    assert heartbeat.telemetry is not None
+    assert heartbeat.telemetry.storage_free_bytes == 40 * 1024**3

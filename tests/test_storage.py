@@ -587,3 +587,45 @@ def test_restart_recovered_apply_with_authorization_expiry_stays_quarantined(tmp
         recovered.apply_id, "a" * 64, reconciled_at=now + timedelta(seconds=100)
     ) == "not_applied"
     assert storage.get_active_policy_apply_for_host("host-restart-quarantine") is None
+
+
+def test_storage_persists_bounded_host_telemetry(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    now = datetime(2026, 9, 21, 0, 45, tzinfo=UTC)
+    host = HostRecord(
+        host_id="host-telemetry",
+        hostname="os1.blackserv.eu",
+        label="os1",
+        agent_version="0.1.0",
+        credential_hash="hash-only",
+        telemetry={
+            "os_name": "Debian GNU/Linux",
+            "os_version": "12",
+            "kernel_release": "6.8.12-amd64",
+            "architecture": "x86_64",
+            "cpu_count": 8,
+            "memory_total_bytes": 8 * 1024**3,
+            "memory_available_bytes": 3 * 1024**3,
+            "storage_total_bytes": 100 * 1024**3,
+            "storage_free_bytes": 40 * 1024**3,
+            "uptime_seconds": 12345,
+        },
+        telemetry_updated_at=now,
+    )
+    storage.create_host(host)
+    loaded = storage.get_host("host-telemetry")
+    assert loaded is not None
+    assert loaded.telemetry == host.telemetry
+    assert loaded.telemetry_updated_at == now
+
+    later = now + timedelta(seconds=30)
+    storage.update_host_telemetry(
+        "host-telemetry",
+        telemetry={**host.telemetry, "uptime_seconds": 12375},
+        updated_at=later,
+    )
+    refreshed = storage.get_host("host-telemetry")
+    assert refreshed is not None
+    assert refreshed.telemetry["uptime_seconds"] == 12375
+    assert refreshed.telemetry_updated_at == later

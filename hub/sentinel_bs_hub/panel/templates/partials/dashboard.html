@@ -8,20 +8,21 @@
   </div>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Status</th><th>Host</th><th>Hostname</th><th>Agent</th><th>Last seen</th><th>Caps</th><th>Rev</th></tr></thead>
+      <thead><tr><th>Status</th><th>Host</th><th>System</th><th>Resources</th><th>Agent</th><th>Last seen</th><th>Caps</th><th>Rev</th></tr></thead>
       <tbody>
       {% for host in view.hosts %}
         <tr>
           <td><span class="status-pill {{ host.status_class }}">{{ host.status }}</span></td>
-          <td><a href="{{ panel_base }}/hosts/{{ host.host_id }}">{{ host.display_name }}</a></td>
-          <td>{{ host.hostname }}</td>
+          <td><a href="{{ panel_base }}/hosts/{{ host.host_id }}">{{ host.display_name }}</a><small>{{ host.hostname }}</small></td>
+          <td>{{ host.os_summary }}</td>
+          <td>{{ host.resource_summary }}</td>
           <td>{{ host.agent_version }}</td>
           <td>{{ host.last_seen }}</td>
           <td>{{ host.capability_count }}</td>
           <td>{{ host.config_revision }}</td>
         </tr>
       {% else %}
-        <tr><td colspan="7" class="empty">Brak hostów.</td></tr>
+        <tr><td colspan="8" class="empty">Brak hostów.</td></tr>
       {% endfor %}
       </tbody>
     </table>

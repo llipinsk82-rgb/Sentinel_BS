@@ -15,6 +15,7 @@ from sentinel_bs_shared.protocol import (
 
 from . import __version__
 from .config import AgentConfigSnapshot
+from .telemetry import collect_host_telemetry
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +55,7 @@ class AgentClient:
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
             control_features=["policy_manager_v1"],
+            telemetry=collect_host_telemetry(),
         )
         return Envelope.new(
             MessageType.HELLO,

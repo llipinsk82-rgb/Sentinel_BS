@@ -458,11 +458,11 @@ def create_app(
 
                 if message.message_type is MessageType.HEARTBEAT:
                     try:
-                        HeartbeatPayload.model_validate(message.payload)
+                        heartbeat = HeartbeatPayload.model_validate(message.payload)
                     except ValidationError:
                         await websocket.close(code=1008)
                         return
-                    app.state.registry.heartbeat(connected_host_id)
+                    app.state.registry.heartbeat(connected_host_id, heartbeat)
                     continue
 
                 if message.message_type is MessageType.JOB_ACK:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from sentinel_bs_shared.protocol import CapabilitiesUpdatePayload, HelloPayload
+from sentinel_bs_shared.protocol import CapabilitiesUpdatePayload, HeartbeatPayload, HelloPayload
 
 from .models import HostRecord, HostStatus
 from .storage import SQLiteStorage
@@ -42,14 +42,27 @@ class HostRegistry:
             capabilities_hash=hello.capabilities_hash,
             config_revision=hello.config_revision,
         )
+        if hello.telemetry is not None:
+            self.storage.update_host_telemetry(
+                host_id,
+                telemetry=hello.telemetry.model_dump(mode="json"),
+                updated_at=now,
+            )
         self.storage.set_host_status(host_id, HostStatus.ONLINE)
         self._reconnect_deadlines.pop(host_id, None)
 
-    def heartbeat(self, host_id: str) -> None:
+    def heartbeat(self, host_id: str, payload: HeartbeatPayload | None = None) -> None:
         host = self.storage.get_host(host_id)
         if host is None:
             raise KeyError(host_id)
-        self.storage.touch_host(host_id, self._now())
+        now = self._now()
+        self.storage.touch_host(host_id, now)
+        if payload is not None and payload.telemetry is not None:
+            self.storage.update_host_telemetry(
+                host_id,
+                telemetry=payload.telemetry.model_dump(mode="json"),
+                updated_at=now,
+            )
 
     def update_capabilities(
         self, host_id: str, update: CapabilitiesUpdatePayload
@@ -101,4 +114,6 @@ class HostRegistry:
             "capabilities": host.capabilities,
             "capabilities_hash": host.capabilities_hash,
             "config_revision": host.config_revision,
+            "telemetry": host.telemetry,
+            "telemetry_updated_at": host.telemetry_updated_at,
         }
