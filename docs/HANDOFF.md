@@ -1,5 +1,14 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 4 Policy Manager source audit
+
+- Task 4 source implementation is already present and current; do NOT rebuild it from scratch. Verified domains: Commands, Paths, Services, Capabilities, Limits, Playbooks, Security, and Advanced YAML full-document editing.
+- Structured drafts and Advanced YAML share the same strict `AgentConfigV1` validation/canonical digest path. Current tests cover authoritative full config rendering, structured/YAML digest equivalence, duplicate-key and runtime-invalid YAML rejection, stale review conflict, unknown/conflict/ACK flows, expansion risk, applied V2 rollback review/action, legacy rollback compatibility handling, and durable reconciliation/audit safety.
+- Fresh current-branch focused Policy Manager gate: `95/95 PASS` on Python 3.12 and `95/95 PASS` on Python 3.13. Current branch full gate remains `728/728 PASS` on Python 3.12 and `728/728 PASS` on Python 3.13 from the immediately preceding Task 3 closure checkpoint.
+- Therefore Task 4 is `SOURCE_COMPLETE / LIVE_ACCEPTANCE_OPEN`: current branch has not been rolled out. Production Policy Manager remains OFF. Required disabled-mode smoke + controlled reversible restrictive pilot (`120 -> 119`, root attestation/hot publication, fresh-review rollback) remains unexecuted on current source.
+- Independent exact-head Codex review remains externally BLOCKED by code-review quota. Do not treat local tests/self-review as release approval and do not start the production pilot until that gate is resolved.
+- NEXT source work: Task 5 Operations Console v2. The current console is still JSON-first and technical; it needs operation-aware typed forms, capability-derived choices, Advanced JSON secondary path, progress/result/copy/audit-correlation/operation-key UX while preserving existing auth/CSRF/owner boundaries and stable browser selectors.
+
 ## 2026-09-21 CTO continuation — Task 3 structured-admin source closure
 
 - Exact pushed closure-test HEAD: `e1454d3be3365ba467a679aee7c6833fa22242f0` (`test(admin): pin task3 parity closure`), immediately after Git implementation `8a5e85eed63bae3d26fe3c7557b29ebafd7eeed4` and docs checkpoint `2aa5d18bb0130e48ec997464a8d8740d0a5a0c8a`.

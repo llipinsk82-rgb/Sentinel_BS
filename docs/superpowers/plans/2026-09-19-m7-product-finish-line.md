@@ -94,13 +94,14 @@
 - Modify/create policy templates/static JS/CSS.
 - Modify policy control/storage where new domains need durable review metadata.
 
-- [ ] RED: managed valid config always renders authoritative revision instead of unavailable state.
-- [ ] Add Playbooks/Security domains and Advanced YAML full-document editor.
-- [ ] Ensure structured and YAML drafts validate through the same strict model and produce same digest.
-- [ ] Add review/diff/risk/apply/backup/rollback UX for new domains.
-- [ ] Exercise stale-revision, unknown/conflict/ACK, invalid YAML, invalid runtime semantics, expansion and rollback tests.
-- [ ] Live disabled-mode smoke first; then controlled reversible restrictive pilot before enabling production mutations.
-- [ ] Dual-runtime/full gates; commit/push; Codex review in parallel.
+- [x] RED: managed valid config always renders authoritative revision instead of unavailable state.
+- [x] Add Playbooks/Security domains and Advanced YAML full-document editor.
+- [x] Ensure structured and YAML drafts validate through the same strict model and produce same digest.
+- [x] Add review/diff/risk/apply/backup/rollback UX for new domains.
+- [x] Exercise stale-revision, unknown/conflict/ACK, invalid YAML, invalid runtime semantics, expansion and rollback tests.
+- [ ] Live disabled-mode smoke first; then controlled reversible restrictive pilot before enabling production mutations. Current branch has not been rolled out; Policy Manager remains OFF in production.
+- [x] Dual-runtime/full source gates; implementation committed/pushed. Fresh current-branch PM focused gate is 95/95 PASS on Python 3.12 and 95/95 PASS on Python 3.13; current full branch gate is 728/728 PASS x2.
+- [ ] Fresh independent Codex review for the current exact head. BLOCKED externally by Codex code-review quota; required before production pilot/release.
 
 ### Task 5: Operations Console v2
 
