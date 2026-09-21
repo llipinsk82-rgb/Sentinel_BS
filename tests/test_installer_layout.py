@@ -1902,3 +1902,69 @@ def test_upgrade_cli_parses_state_preserving_upgrade() -> None:
     assert args.role == "agent"
     assert args.source == Path("/var/tmp/release")
     assert args.no_systemctl is True
+
+
+def test_agent_breakglass_standalone_recovers_bad_intact_release_without_sentinelx(tmp_path) -> None:
+    import importlib.util
+
+    root = tmp_path / "root-agent-breakglass"
+    first_id = "e" * 40
+    second_id = "f" * 40
+    first = _release(tmp_path, first_id)
+    second = _release(tmp_path, second_id)
+    config = tmp_path / "agent-breakglass.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    installed_first = install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    installed_second = install_release(
+        second,
+        target_root=root,
+        role="agent",
+        config_source=None,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    assert current.resolve() == installed_second.resolve()
+    config_before = (root / "etc/sentinel-bs/config.yaml").read_bytes()
+
+    # Simulate a functionally bad/tampered current release while preserving its
+    # validator runtime. Break-glass itself lives outside current under /usr/local.
+    (installed_second / "wheelhouse/sentinel_bs.whl").write_bytes(b"bad-release")
+    standalone = root / "usr/local/lib/sentinel-bs-breakglass/sentinel_bs_breakglass.py"
+    assert standalone.is_file()
+    spec = importlib.util.spec_from_file_location(
+        "sentinel_bs_breakglass_agent_standalone", standalone
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        with pytest.raises(module.BreakGlassError, match="verification"):
+            module.execute(["check", "--role", "agent"], root=root, euid=0)
+        recovered = module.execute(
+            ["reinstall-release", "--role", "agent", "--release-id", first_id],
+            root=root,
+            euid=0,
+        )
+        assert recovered["ok"] is True
+        assert current.resolve() == installed_first.resolve()
+        checked = module.execute(["check", "--role", "agent"], root=root, euid=0)
+        assert checked["ok"] is True
+        assert checked["release_id"] == first_id
+        assert (root / "etc/sentinel-bs/config.yaml").read_bytes() == config_before
+        assert not any(name.startswith("sentinelx") for name in sys.modules)
+    finally:
+        sys.modules.pop(spec.name, None)

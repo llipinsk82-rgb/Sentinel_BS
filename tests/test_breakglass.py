@@ -120,3 +120,65 @@ def test_breakglass_entrypoint_has_executable_python_shebang() -> None:
     script = Path(__file__).resolve().parents[1] / "tools/sentinel_bs_breakglass.py"
     assert script.read_bytes().startswith(b"#!/usr/bin/env python3\n")
     assert script.stat().st_mode & 0o777 == 0o750
+
+
+def test_installed_breakglass_recovers_corrupt_current_hub_without_runtime_or_sentinelx(tmp_path) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    source = tmp_path / "standalone-source"
+    source.mkdir()
+    repo_tools = Path(__file__).resolve().parents[1] / "tools"
+    for name in ("install.py", "sentinel_bs_release.py", "sentinel_bs_breakglass.py"):
+        shutil.copy2(repo_tools / name, source / name)
+    _install_breakglass_tools(source, tmp_path)
+
+    good_id = "c" * 40
+    bad_id = "d" * 40
+    good = _release(tmp_path, good_id)
+    bad = _release(tmp_path, bad_id)
+    current = tmp_path / "opt/sentinel-bs/current"
+    current.symlink_to(bad)
+    # Simulate a bad running release after its manifest was created.
+    (bad / "README.txt").write_text("corrupted running release\n", encoding="utf-8")
+
+    installed = tmp_path / "usr/local/lib/sentinel-bs-breakglass/sentinel_bs_breakglass.py"
+    assert installed.is_file()
+    program = f"""
+import importlib.util, json, sys
+from pathlib import Path
+script = Path({str(installed)!r})
+spec = importlib.util.spec_from_file_location('sentinel_bs_breakglass_standalone', script)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+root = Path({str(tmp_path)!r})
+try:
+    module.execute(['check', '--role', 'hub'], root=root, euid=0)
+except module.BreakGlassError:
+    print('BAD_CURRENT_REJECTED')
+else:
+    raise SystemExit('corrupt current release was accepted')
+print(json.dumps(module.execute(['reinstall-release', '--role', 'hub', '--release-id', {good_id!r}], root=root, euid=0), sort_keys=True))
+print(json.dumps(module.execute(['check', '--role', 'hub'], root=root, euid=0), sort_keys=True))
+assert not any(name.startswith('sentinelx') for name in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "BAD_CURRENT_REJECTED" in result.stdout
+    assert f'"release_id": "{good_id}"' in result.stdout
+    assert current.resolve() == good.resolve()
+
+    audit = tmp_path / "var/log/sentinel-bs/breakglass.jsonl"
+    rows = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+    assert [(row["action"], row["result"]) for row in rows] == [
+        ("check", "failed"),
+        ("reinstall-release", "success"),
+        ("check", "success"),
+    ]
