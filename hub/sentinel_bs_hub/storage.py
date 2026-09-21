@@ -86,6 +86,20 @@ class AttestationRotationRecord:
     invalidated_at: datetime | None
 
 
+TrustRotationRecord = AttestationRotationRecord
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityCampaignState:
+    canonical_key_id: str
+    canonical_generation: int
+    campaign_id: str | None
+    target_key_id: str | None
+    target_public_key: bytes | None
+    target_generation: int | None
+    staged_at: datetime | None
+
+
 class ActivePolicyApplyConflict(RuntimeError):
     pass
 
@@ -308,6 +322,25 @@ class SQLiteStorage:
                 CREATE UNIQUE INDEX IF NOT EXISTS trust_rotation_one_active_host_kind
                 ON trust_rotation_tokens(host_id, kind)
                 WHERE state IN ('issued','staged') AND invalidated_at IS NULL;
+                CREATE TABLE IF NOT EXISTS authority_campaign_state (
+                    singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1),
+                    canonical_key_id TEXT NOT NULL,
+                    canonical_generation INTEGER NOT NULL CHECK(canonical_generation >= 1),
+                    campaign_id TEXT,
+                    target_key_id TEXT,
+                    target_public_key BLOB,
+                    target_generation INTEGER,
+                    staged_at TEXT,
+                    CHECK (
+                        (campaign_id IS NULL AND target_key_id IS NULL
+                         AND target_public_key IS NULL AND target_generation IS NULL
+                         AND staged_at IS NULL)
+                        OR
+                        (campaign_id IS NOT NULL AND target_key_id IS NOT NULL
+                         AND target_public_key IS NOT NULL AND target_generation IS NOT NULL
+                         AND staged_at IS NOT NULL)
+                    )
+                );
                 """
             )
 
@@ -445,17 +478,58 @@ class SQLiteStorage:
         review=self.get_policy_review(review_id)
         return review is not None and review.base_config_digest == verified_digest
 
-    def create_policy_apply(self, *, apply_id: str, review_id: str, host_id: str, expected_config_digest: str,
-                            desired_config_digest: str, actor_subject: str, status: str, created_at: datetime,
-                            uncertainty_reason: str | None = None,
-                            authorization_expires_at: datetime | None = None) -> PolicyApplyRecord:
-        record=PolicyApplyRecord(
-            apply_id, review_id, host_id, expected_config_digest, desired_config_digest,
-            actor_subject, status, created_at, uncertainty_reason, authorization_expires_at,
+    def create_policy_apply(
+        self,
+        *,
+        apply_id: str,
+        review_id: str,
+        host_id: str,
+        expected_config_digest: str,
+        desired_config_digest: str,
+        actor_subject: str,
+        status: str,
+        created_at: datetime,
+        uncertainty_reason: str | None = None,
+        authorization_expires_at: datetime | None = None,
+        expected_authority_key_id: str | None = None,
+    ) -> PolicyApplyRecord:
+        record = PolicyApplyRecord(
+            apply_id,
+            review_id,
+            host_id,
+            expected_config_digest,
+            desired_config_digest,
+            actor_subject,
+            status,
+            created_at,
+            uncertainty_reason,
+            authorization_expires_at,
         )
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            if expected_authority_key_id is not None:
+                host = connection.execute(
+                    "SELECT authority_key_id FROM hosts WHERE host_id = ?",
+                    (host_id,),
+                ).fetchone()
+                outstanding = connection.execute(
+                    """
+                    SELECT 1 FROM trust_rotation_tokens
+                    WHERE host_id = ? AND kind = 'authority'
+                      AND state IN ('issued','staged')
+                      AND invalidated_at IS NULL
+                      AND expires_at > ?
+                    LIMIT 1
+                    """,
+                    (host_id, created_at.isoformat()),
+                ).fetchone()
+                if (
+                    host is None
+                    or host["authority_key_id"] != expected_authority_key_id
+                    or outstanding is not None
+                ):
+                    raise ActivePolicyApplyConflict(host_id)
             connection.execute(
                 """
                 INSERT INTO policy_applies
@@ -464,13 +538,24 @@ class SQLiteStorage:
                 VALUES (?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
-                    apply_id, review_id, host_id, expected_config_digest,
-                    desired_config_digest, actor_subject, status, created_at.isoformat(),
+                    apply_id,
+                    review_id,
+                    host_id,
+                    expected_config_digest,
+                    desired_config_digest,
+                    actor_subject,
+                    status,
+                    created_at.isoformat(),
                     uncertainty_reason,
-                    authorization_expires_at.isoformat() if authorization_expires_at is not None else None,
+                    authorization_expires_at.isoformat()
+                    if authorization_expires_at is not None
+                    else None,
                 ),
             )
             connection.commit()
+        except ActivePolicyApplyConflict:
+            connection.rollback()
+            raise
         except sqlite3.IntegrityError as exc:
             connection.rollback()
             if "UNIQUE constraint failed: policy_applies.host_id" in str(exc):
@@ -1253,10 +1338,14 @@ class SQLiteStorage:
         token_hash: str,
         host_id: str,
         expires_at: datetime,
+        *,
+        now: datetime | None = None,
     ) -> HostTrustBinding:
+        current_time = now or datetime.now(UTC)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            self._expire_trust_rotations_in_transaction(connection, current_time)
             host = connection.execute(
                 """
                 SELECT status, attestation_public_key, attestation_key_id, authority_key_id,
@@ -1814,3 +1903,646 @@ class SQLiteStorage:
                 else None
             ),
         )
+
+
+    @staticmethod
+    def _authority_campaign_from_row(row: sqlite3.Row) -> AuthorityCampaignState:
+        return AuthorityCampaignState(
+            canonical_key_id=str(row["canonical_key_id"]),
+            canonical_generation=int(row["canonical_generation"]),
+            campaign_id=str(row["campaign_id"]) if row["campaign_id"] is not None else None,
+            target_key_id=str(row["target_key_id"]) if row["target_key_id"] is not None else None,
+            target_public_key=(
+                bytes(row["target_public_key"])
+                if row["target_public_key"] is not None
+                else None
+            ),
+            target_generation=(
+                int(row["target_generation"])
+                if row["target_generation"] is not None
+                else None
+            ),
+            staged_at=(
+                datetime.fromisoformat(str(row["staged_at"]))
+                if row["staged_at"] is not None
+                else None
+            ),
+        )
+
+    @staticmethod
+    def _expire_trust_rotations_in_transaction(
+        connection: sqlite3.Connection, now: datetime
+    ) -> None:
+        connection.execute(
+            """
+            UPDATE trust_rotation_tokens
+            SET state = 'aborted', invalidated_at = ?
+            WHERE state IN ('issued','staged')
+              AND invalidated_at IS NULL
+              AND expires_at <= ?
+            """,
+            (now.isoformat(), now.isoformat()),
+        )
+
+    @staticmethod
+    def _active_policy_apply_exists_in_transaction(
+        connection: sqlite3.Connection, host_id: str | None = None
+    ) -> bool:
+        active = (
+            "applying",
+            "unknown",
+            "applied_after_unknown_awaiting_owner_ack",
+            "conflict_after_unknown_awaiting_owner_resolution",
+        )
+        if host_id is None:
+            row = connection.execute(
+                """
+                SELECT 1 FROM policy_applies
+                WHERE status IN (?,?,?,?)
+                LIMIT 1
+                """,
+                active,
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT 1 FROM policy_applies
+                WHERE host_id = ? AND status IN (?,?,?,?)
+                LIMIT 1
+                """,
+                (host_id, *active),
+            ).fetchone()
+        return row is not None
+
+    def ensure_authority_state(self, canonical_key_id: str) -> AuthorityCampaignState:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            if current is not None:
+                state = self._authority_campaign_from_row(current)
+                if state.canonical_key_id != canonical_key_id:
+                    raise ValueError("authority state mismatch")
+                connection.rollback()
+                return state
+
+            rows = connection.execute(
+                """
+                SELECT attestation_public_key, attestation_key_id, authority_key_id,
+                       authority_generation
+                FROM hosts
+                WHERE status NOT IN (?, ?)
+                  AND (
+                    attestation_public_key IS NOT NULL
+                    OR attestation_key_id IS NOT NULL
+                    OR authority_key_id IS NOT NULL
+                  )
+                """,
+                (HostStatus.DISABLED.value, HostStatus.REVOKED.value),
+            ).fetchall()
+            generations: set[int] = set()
+            for row in rows:
+                trust_values = (
+                    row["attestation_public_key"],
+                    row["attestation_key_id"],
+                    row["authority_key_id"],
+                )
+                generation = int(row["authority_generation"])
+                if (
+                    any(value is None for value in trust_values)
+                    or row["authority_key_id"] != canonical_key_id
+                    or generation < 1
+                ):
+                    raise ValueError("authority state mismatch")
+                generations.add(generation)
+            if len(generations) > 1:
+                raise ValueError("authority state mismatch")
+            canonical_generation = next(iter(generations), 1)
+            connection.execute(
+                """
+                INSERT INTO authority_campaign_state (
+                    singleton_id, canonical_key_id, canonical_generation,
+                    campaign_id, target_key_id, target_public_key,
+                    target_generation, staged_at
+                ) VALUES (1, ?, ?, NULL, NULL, NULL, NULL, NULL)
+                """,
+                (canonical_key_id, canonical_generation),
+            )
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            assert row is not None
+            state = self._authority_campaign_from_row(row)
+            connection.commit()
+            return state
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def get_authority_campaign_state(self) -> AuthorityCampaignState | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+        return self._authority_campaign_from_row(row) if row is not None else None
+
+    def stage_authority_campaign(
+        self,
+        campaign_id: str,
+        target_key_id: str,
+        target_public_key: bytes,
+        target_generation: int,
+        staged_at: datetime,
+    ) -> AuthorityCampaignState:
+        if len(target_public_key) != 32:
+            raise ValueError("authority campaign target invalid")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            if row is None:
+                raise ValueError("authority state unavailable")
+            current = self._authority_campaign_from_row(row)
+            if current.campaign_id is not None:
+                if (
+                    current.campaign_id == campaign_id
+                    and current.target_key_id == target_key_id
+                    and current.target_public_key == target_public_key
+                    and current.target_generation == target_generation
+                ):
+                    connection.rollback()
+                    return current
+                raise ValueError("authority campaign already staged")
+            if (
+                target_key_id == current.canonical_key_id
+                or target_generation != current.canonical_generation + 1
+            ):
+                raise ValueError("authority campaign target invalid")
+            connection.execute(
+                """
+                UPDATE authority_campaign_state
+                SET campaign_id = ?, target_key_id = ?, target_public_key = ?,
+                    target_generation = ?, staged_at = ?
+                WHERE singleton_id = 1
+                """,
+                (
+                    campaign_id,
+                    target_key_id,
+                    target_public_key,
+                    target_generation,
+                    staged_at.isoformat(),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            assert row is not None
+            state = self._authority_campaign_from_row(row)
+            connection.commit()
+            return state
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def create_authority_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        expires_at: datetime,
+        *,
+        now: datetime | None = None,
+    ) -> TrustRotationRecord:
+        current_time = now or datetime.now(UTC)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._expire_trust_rotations_in_transaction(connection, current_time)
+            campaign_row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            host = connection.execute(
+                "SELECT * FROM hosts WHERE host_id = ?", (host_id,)
+            ).fetchone()
+            if campaign_row is None or host is None:
+                raise ValueError("authority rotation unavailable")
+            campaign = self._authority_campaign_from_row(campaign_row)
+            if (
+                campaign.campaign_id is None
+                or campaign.target_key_id is None
+                or campaign.target_public_key is None
+                or campaign.target_generation is None
+            ):
+                raise ValueError("authority campaign unavailable")
+            trust_values = (
+                host["attestation_public_key"],
+                host["attestation_key_id"],
+                host["authority_key_id"],
+            )
+            if (
+                any(value is None for value in trust_values)
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or host["authority_key_id"] != campaign.canonical_key_id
+                or int(host["authority_generation"]) != campaign.canonical_generation
+                or self._active_policy_apply_exists_in_transaction(connection, host_id)
+            ):
+                raise ValueError("authority rotation unavailable")
+            connection.execute(
+                """
+                INSERT INTO trust_rotation_tokens (
+                    rotation_id, token_hash, host_id, kind,
+                    expected_generation, target_generation, expected_key_id,
+                    target_key_id, target_public_key, activation_nonce,
+                    expires_at, state, staged_at, activated_at, invalidated_at
+                ) VALUES (?, ?, ?, 'authority', ?, ?, ?, ?, ?, NULL, ?, 'issued', NULL, NULL, NULL)
+                """,
+                (
+                    rotation_id,
+                    token_hash,
+                    host_id,
+                    campaign.canonical_generation,
+                    campaign.target_generation,
+                    campaign.canonical_key_id,
+                    campaign.target_key_id,
+                    campaign.target_public_key,
+                    expires_at.isoformat(),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?",
+                (rotation_id,),
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def get_authority_rotation(self, rotation_id: str) -> TrustRotationRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'authority'",
+                (rotation_id,),
+            ).fetchone()
+        return self._attestation_rotation_from_row(row) if row is not None else None
+
+    def stage_authority_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        expected_generation: int,
+        target_generation: int,
+        expected_key_id: str,
+        target_key_id: str,
+        activation_nonce: bytes,
+    ) -> TrustRotationRecord | None:
+        if len(activation_nonce) != 32:
+            return None
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'authority'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute(
+                "SELECT * FROM hosts WHERE host_id = ?", (host_id,)
+            ).fetchone()
+            campaign_row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            if row is None or host is None or campaign_row is None:
+                connection.rollback()
+                return None
+            campaign = self._authority_campaign_from_row(campaign_row)
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or row["invalidated_at"] is not None
+                or row["state"] == "aborted"
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["expected_generation"]) != expected_generation
+                or int(row["target_generation"]) != target_generation
+                or row["expected_key_id"] != expected_key_id
+                or row["target_key_id"] != target_key_id
+                or row["target_public_key"] is None
+                or campaign.campaign_id is None
+                or campaign.target_key_id != target_key_id
+                or campaign.target_public_key != bytes(row["target_public_key"])
+                or campaign.target_generation != target_generation
+            ):
+                connection.rollback()
+                return None
+            if row["state"] in {"staged", "activated"}:
+                if row["activation_nonce"] != activation_nonce:
+                    connection.rollback()
+                    return None
+                if row["state"] == "activated" and (
+                    host["authority_key_id"] != target_key_id
+                    or int(host["authority_generation"]) != target_generation
+                ):
+                    connection.rollback()
+                    return None
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if row["state"] != "issued" or (
+                host["authority_key_id"] != expected_key_id
+                or int(host["authority_generation"]) != expected_generation
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET activation_nonce = ?, state = 'staged', staged_at = ?
+                WHERE rotation_id = ?
+                """,
+                (activation_nonce, now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?",
+                (rotation_id,),
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def activate_authority_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        target_generation: int,
+        target_key_id: str,
+        activation_nonce: bytes,
+    ) -> TrustRotationRecord | None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'authority'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute(
+                "SELECT * FROM hosts WHERE host_id = ?", (host_id,)
+            ).fetchone()
+            if row is None or host is None:
+                connection.rollback()
+                return None
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or row["invalidated_at"] is not None
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["target_generation"]) != target_generation
+                or row["target_key_id"] != target_key_id
+                or row["activation_nonce"] != activation_nonce
+                or row["target_public_key"] is None
+            ):
+                connection.rollback()
+                return None
+            if row["state"] == "activated":
+                if (
+                    host["authority_key_id"] != target_key_id
+                    or int(host["authority_generation"]) != target_generation
+                ):
+                    connection.rollback()
+                    return None
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if (
+                row["state"] != "staged"
+                or host["authority_key_id"] != row["expected_key_id"]
+                or int(host["authority_generation"]) != int(row["expected_generation"])
+                or self._active_policy_apply_exists_in_transaction(connection, host_id)
+            ):
+                connection.rollback()
+                return None
+            campaign_row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            if campaign_row is None:
+                connection.rollback()
+                return None
+            campaign = self._authority_campaign_from_row(campaign_row)
+            if (
+                campaign.campaign_id is None
+                or campaign.target_key_id != target_key_id
+                or campaign.target_generation != target_generation
+                or campaign.target_public_key != bytes(row["target_public_key"])
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE hosts
+                SET authority_key_id = ?, authority_generation = ?
+                WHERE host_id = ?
+                """,
+                (target_key_id, target_generation, host_id),
+            )
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'activated', activated_at = ?
+                WHERE rotation_id = ?
+                """,
+                (now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?",
+                (rotation_id,),
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def abort_authority_rotation(
+        self,
+        rotation_id: str,
+        token_hash: str,
+        host_id: str,
+        now: datetime,
+        *,
+        expected_generation: int,
+        target_generation: int,
+        expected_key_id: str,
+    ) -> TrustRotationRecord | None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ? AND kind = 'authority'",
+                (rotation_id,),
+            ).fetchone()
+            host = connection.execute(
+                "SELECT * FROM hosts WHERE host_id = ?", (host_id,)
+            ).fetchone()
+            if row is None or host is None:
+                connection.rollback()
+                return None
+            if (
+                row["token_hash"] != token_hash
+                or row["host_id"] != host_id
+                or host["status"] in {HostStatus.DISABLED.value, HostStatus.REVOKED.value}
+                or datetime.fromisoformat(str(row["expires_at"])) <= now
+                or int(row["expected_generation"]) != expected_generation
+                or int(row["target_generation"]) != target_generation
+                or row["expected_key_id"] != expected_key_id
+                or row["state"] == "activated"
+            ):
+                connection.rollback()
+                return None
+            if row["state"] == "aborted":
+                record = self._attestation_rotation_from_row(row)
+                connection.rollback()
+                return record
+            if row["state"] not in {"issued", "staged"} or (
+                host["authority_key_id"] != expected_key_id
+                or int(host["authority_generation"]) != expected_generation
+            ):
+                connection.rollback()
+                return None
+            connection.execute(
+                """
+                UPDATE trust_rotation_tokens
+                SET state = 'aborted', invalidated_at = ?
+                WHERE rotation_id = ?
+                """,
+                (now.isoformat(), rotation_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM trust_rotation_tokens WHERE rotation_id = ?",
+                (rotation_id,),
+            ).fetchone()
+            assert row is not None
+            record = self._attestation_rotation_from_row(row)
+            connection.commit()
+            return record
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def has_any_active_policy_apply(self) -> bool:
+        with self._connect() as connection:
+            return self._active_policy_apply_exists_in_transaction(connection)
+
+    def promote_authority_campaign(
+        self, campaign_id: str, now: datetime
+    ) -> AuthorityCampaignState | None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._expire_trust_rotations_in_transaction(connection, now)
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            if row is None:
+                connection.rollback()
+                return None
+            campaign = self._authority_campaign_from_row(row)
+            if (
+                campaign.campaign_id != campaign_id
+                or campaign.target_key_id is None
+                or campaign.target_public_key is None
+                or campaign.target_generation is None
+            ):
+                connection.rollback()
+                return None
+            outstanding = connection.execute(
+                """
+                SELECT 1 FROM trust_rotation_tokens
+                WHERE kind = 'authority'
+                  AND state IN ('issued','staged')
+                  AND invalidated_at IS NULL
+                LIMIT 1
+                """
+            ).fetchone()
+            if outstanding is not None or self._active_policy_apply_exists_in_transaction(connection):
+                connection.rollback()
+                return None
+            hosts = connection.execute(
+                """
+                SELECT attestation_public_key, attestation_key_id, authority_key_id,
+                       authority_generation
+                FROM hosts
+                WHERE status NOT IN (?, ?)
+                  AND (
+                    attestation_public_key IS NOT NULL
+                    OR attestation_key_id IS NOT NULL
+                    OR authority_key_id IS NOT NULL
+                  )
+                """,
+                (HostStatus.DISABLED.value, HostStatus.REVOKED.value),
+            ).fetchall()
+            for host in hosts:
+                trust_values = (
+                    host["attestation_public_key"],
+                    host["attestation_key_id"],
+                    host["authority_key_id"],
+                )
+                if (
+                    any(value is None for value in trust_values)
+                    or host["authority_key_id"] != campaign.target_key_id
+                    or int(host["authority_generation"]) != campaign.target_generation
+                ):
+                    connection.rollback()
+                    return None
+            connection.execute(
+                """
+                UPDATE authority_campaign_state
+                SET canonical_key_id = ?, canonical_generation = ?,
+                    campaign_id = NULL, target_key_id = NULL,
+                    target_public_key = NULL, target_generation = NULL,
+                    staged_at = NULL
+                WHERE singleton_id = 1
+                """,
+                (campaign.target_key_id, campaign.target_generation),
+            )
+            row = connection.execute(
+                "SELECT * FROM authority_campaign_state WHERE singleton_id = 1"
+            ).fetchone()
+            assert row is not None
+            promoted = self._authority_campaign_from_row(row)
+            connection.commit()
+            return promoted
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()

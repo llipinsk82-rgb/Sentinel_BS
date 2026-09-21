@@ -994,3 +994,325 @@ def test_attestation_rotation_revoke_invalidates_pending_state(tmp_path) -> None
     assert record is not None
     assert record.state == "aborted"
     assert record.invalidated_at == now
+
+
+
+def test_authority_campaign_storage_stages_per_host_and_activates_generation(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = SQLiteStorage(tmp_path / "authority-campaign.db")
+    storage.initialize()
+    host_a = "00000000-0000-4000-8000-000000000301"
+    host_b = "00000000-0000-4000-8000-000000000302"
+    _, _, old_authority_id = _insert_bound_rotation_host(storage, host_a)
+    _insert_bound_rotation_host(storage, host_b)
+
+    state = storage.ensure_authority_state(old_authority_id)
+    assert state.canonical_key_id == old_authority_id
+    assert state.canonical_generation == 1
+    assert state.campaign_id is None
+
+    target = Ed25519PrivateKey.from_private_bytes(b"\x44" * 32)
+    target_public = target.public_key().public_bytes_raw()
+    target_id = key_id_for_public_key(target.public_key())
+    staged_at = datetime(2026, 9, 21, 20, 0, tzinfo=UTC)
+    campaign_id = "00000000-0000-4000-8000-000000000303"
+    state = storage.stage_authority_campaign(
+        campaign_id,
+        target_id,
+        target_public,
+        2,
+        staged_at,
+    )
+    assert state.campaign_id == campaign_id
+    assert state.target_key_id == target_id
+    assert state.target_public_key == target_public
+    assert state.target_generation == 2
+
+    rotation_id = "00000000-0000-4000-8000-000000000304"
+    now = staged_at + timedelta(seconds=1)
+    record = storage.create_authority_rotation(
+        rotation_id,
+        "91" * 32,
+        host_a,
+        now + timedelta(seconds=60),
+        now=now,
+    )
+    assert record.state == "issued"
+    assert record.expected_key_id == old_authority_id
+    assert record.expected_generation == 1
+    assert record.target_key_id == target_id
+    assert record.target_public_key == target_public
+    assert record.target_generation == 2
+
+    nonce = b"\x55" * 32
+    staged = storage.stage_authority_rotation(
+        rotation_id,
+        "91" * 32,
+        host_a,
+        now + timedelta(seconds=1),
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=old_authority_id,
+        target_key_id=target_id,
+        activation_nonce=nonce,
+    )
+    assert staged is not None
+    assert staged.state == "staged"
+    assert staged.activation_nonce == nonce
+    assert storage.stage_authority_rotation(
+        rotation_id,
+        "91" * 32,
+        host_a,
+        now + timedelta(seconds=2),
+        expected_generation=1,
+        target_generation=2,
+        expected_key_id=old_authority_id,
+        target_key_id=target_id,
+        activation_nonce=nonce,
+    ) == staged
+
+    activated = storage.activate_authority_rotation(
+        rotation_id,
+        "91" * 32,
+        host_a,
+        now + timedelta(seconds=3),
+        target_generation=2,
+        target_key_id=target_id,
+        activation_nonce=nonce,
+    )
+    assert activated is not None
+    assert activated.state == "activated"
+    trust_a = storage.get_host_trust(host_a)
+    trust_b = storage.get_host_trust(host_b)
+    assert trust_a is not None and trust_b is not None
+    assert trust_a.authority_key_id == target_id
+    assert trust_a.authority_generation == 2
+    assert trust_b.authority_key_id == old_authority_id
+    assert trust_b.authority_generation == 1
+    assert trust_a.attestation_key_id != ""
+
+
+def test_authority_rotation_expiry_cleanup_and_promotion_gates(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    storage = SQLiteStorage(tmp_path / "authority-promotion.db")
+    storage.initialize()
+    host_a = "00000000-0000-4000-8000-000000000311"
+    host_b = "00000000-0000-4000-8000-000000000312"
+    _, _, old_id = _insert_bound_rotation_host(storage, host_a)
+    _insert_bound_rotation_host(storage, host_b)
+    storage.ensure_authority_state(old_id)
+    target = Ed25519PrivateKey.from_private_bytes(b"\x45" * 32)
+    target_public = target.public_key().public_bytes_raw()
+    target_id = key_id_for_public_key(target.public_key())
+    now = datetime(2026, 9, 21, 20, 10, tzinfo=UTC)
+    campaign_id = "00000000-0000-4000-8000-000000000313"
+    storage.stage_authority_campaign(campaign_id, target_id, target_public, 2, now)
+
+    expired_id = "00000000-0000-4000-8000-000000000314"
+    storage.create_authority_rotation(
+        expired_id, "92" * 32, host_a, now + timedelta(seconds=1), now=now
+    )
+    fresh_id = "00000000-0000-4000-8000-000000000315"
+    fresh = storage.create_authority_rotation(
+        fresh_id,
+        "93" * 32,
+        host_a,
+        now + timedelta(seconds=120),
+        now=now + timedelta(seconds=2),
+    )
+    assert fresh.state == "issued"
+    expired = storage.get_authority_rotation(expired_id)
+    assert expired is not None
+    assert expired.state == "aborted"
+    assert expired.invalidated_at == now + timedelta(seconds=2)
+
+    assert storage.promote_authority_campaign(campaign_id, now + timedelta(seconds=3)) is None
+
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE trust_rotation_tokens SET state='aborted', invalidated_at=? WHERE rotation_id=?",
+            ((now + timedelta(seconds=4)).isoformat(), fresh_id),
+        )
+        connection.execute(
+            "UPDATE hosts SET authority_key_id=?, authority_generation=2 WHERE host_id IN (?,?)",
+            (target_id, host_a, host_b),
+        )
+
+    storage.create_policy_apply(
+        apply_id="00000000-0000-4000-8000-000000000316",
+        review_id="00000000-0000-4000-8000-000000000317",
+        host_id=host_a,
+        expected_config_digest="11" * 32,
+        desired_config_digest="22" * 32,
+        actor_subject="owner",
+        status="unknown",
+        created_at=now + timedelta(seconds=5),
+    )
+    assert storage.has_any_active_policy_apply() is True
+    assert storage.promote_authority_campaign(campaign_id, now + timedelta(seconds=6)) is None
+    storage.set_policy_apply_status(
+        "00000000-0000-4000-8000-000000000316", "failed", expected_status="unknown"
+    )
+    assert storage.has_any_active_policy_apply() is False
+
+    promoted = storage.promote_authority_campaign(campaign_id, now + timedelta(seconds=7))
+    assert promoted is not None
+    assert promoted.canonical_key_id == target_id
+    assert promoted.canonical_generation == 2
+    assert promoted.campaign_id is None
+
+
+def test_authority_rotation_and_policy_apply_are_transactionally_fenced(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def prepared_storage(name: str):
+        storage = SQLiteStorage(tmp_path / name)
+        storage.initialize()
+        host_id = "00000000-0000-4000-8000-000000000321"
+        _, _, old_id = _insert_bound_rotation_host(storage, host_id)
+        storage.ensure_authority_state(old_id)
+        target = Ed25519PrivateKey.from_private_bytes(b"\x46" * 32)
+        target_public = target.public_key().public_bytes_raw()
+        target_id = key_id_for_public_key(target.public_key())
+        now = datetime(2026, 9, 21, 20, 20, tzinfo=UTC)
+        storage.stage_authority_campaign(
+            "00000000-0000-4000-8000-000000000322",
+            target_id,
+            target_public,
+            2,
+            now,
+        )
+        rotation_id = "00000000-0000-4000-8000-000000000323"
+        storage.create_authority_rotation(
+            rotation_id, "94" * 32, host_id, now + timedelta(seconds=120), now=now
+        )
+        nonce = b"\x56" * 32
+        assert storage.stage_authority_rotation(
+            rotation_id,
+            "94" * 32,
+            host_id,
+            now + timedelta(seconds=1),
+            expected_generation=1,
+            target_generation=2,
+            expected_key_id=old_id,
+            target_key_id=target_id,
+            activation_nonce=nonce,
+        ) is not None
+        return storage, host_id, old_id, target_id, rotation_id, nonce, now
+
+    storage, host_id, old_id, target_id, rotation_id, nonce, now = prepared_storage(
+        "authority-race-apply-first.db"
+    )
+    # An outstanding authority rotation fences new ordinary apply before dispatch.
+    with pytest.raises(ActivePolicyApplyConflict):
+        storage.create_policy_apply(
+            apply_id="00000000-0000-4000-8000-000000000324",
+            review_id="00000000-0000-4000-8000-000000000325",
+            host_id=host_id,
+            expected_config_digest="11" * 32,
+            desired_config_digest="22" * 32,
+            actor_subject="owner",
+            status="applying",
+            created_at=now + timedelta(seconds=2),
+            expected_authority_key_id=old_id,
+        )
+
+    # Legacy/direct storage caller can still create an active apply; activation then refuses.
+    storage.create_policy_apply(
+        apply_id="00000000-0000-4000-8000-000000000326",
+        review_id="00000000-0000-4000-8000-000000000327",
+        host_id=host_id,
+        expected_config_digest="11" * 32,
+        desired_config_digest="22" * 32,
+        actor_subject="owner",
+        status="applying",
+        created_at=now + timedelta(seconds=3),
+    )
+    assert storage.activate_authority_rotation(
+        rotation_id,
+        "94" * 32,
+        host_id,
+        now + timedelta(seconds=4),
+        target_generation=2,
+        target_key_id=target_id,
+        activation_nonce=nonce,
+    ) is None
+
+    storage2, host_id2, old_id2, target_id2, rotation_id2, nonce2, now2 = prepared_storage(
+        "authority-race-rotation-first.db"
+    )
+    assert storage2.activate_authority_rotation(
+        rotation_id2,
+        "94" * 32,
+        host_id2,
+        now2 + timedelta(seconds=2),
+        target_generation=2,
+        target_key_id=target_id2,
+        activation_nonce=nonce2,
+    ) is not None
+    with pytest.raises(ActivePolicyApplyConflict):
+        storage2.create_policy_apply(
+            apply_id="00000000-0000-4000-8000-000000000328",
+            review_id="00000000-0000-4000-8000-000000000329",
+            host_id=host_id2,
+            expected_config_digest="11" * 32,
+            desired_config_digest="22" * 32,
+            actor_subject="owner",
+            status="applying",
+            created_at=now2 + timedelta(seconds=3),
+            expected_authority_key_id=old_id2,
+        )
+
+
+def test_authority_campaign_bootstrap_rejects_mixed_nonterminal_trust(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "authority-bootstrap-mixed.db")
+    storage.initialize()
+    host_a = "00000000-0000-4000-8000-000000000331"
+    host_b = "00000000-0000-4000-8000-000000000332"
+    _, _, old_id = _insert_bound_rotation_host(storage, host_a)
+    _insert_bound_rotation_host(storage, host_b)
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE hosts SET authority_key_id=?, authority_generation=2 WHERE host_id=?",
+            ("ed25519-sha256:" + "99" * 32, host_b),
+        )
+    with pytest.raises(ValueError, match="authority state"):
+        storage.ensure_authority_state(old_id)
+
+
+
+def test_attestation_rotation_create_aborts_expired_row_before_new_insert(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "attestation-expiry-cleanup.db")
+    storage.initialize()
+    host_id = "00000000-0000-4000-8000-000000000341"
+    _insert_bound_rotation_host(storage, host_id)
+    now = datetime(2026, 9, 21, 21, 10, tzinfo=UTC)
+    first_id = "00000000-0000-4000-8000-000000000342"
+    second_id = "00000000-0000-4000-8000-000000000343"
+
+    storage.create_attestation_rotation(
+        first_id,
+        "95" * 32,
+        host_id,
+        now + timedelta(seconds=1),
+        now=now,
+    )
+    storage.create_attestation_rotation(
+        second_id,
+        "96" * 32,
+        host_id,
+        now + timedelta(seconds=120),
+        now=now + timedelta(seconds=2),
+    )
+
+    expired = storage.get_attestation_rotation(first_id)
+    fresh = storage.get_attestation_rotation(second_id)
+    assert expired is not None and fresh is not None
+    assert expired.state == "aborted"
+    assert expired.invalidated_at == now + timedelta(seconds=2)
+    assert fresh.state == "issued"
