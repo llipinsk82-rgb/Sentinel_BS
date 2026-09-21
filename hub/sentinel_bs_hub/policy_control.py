@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -36,6 +37,7 @@ from sentinel_bs_shared.policy_control import (
     sha256_digest,
 )
 from .audit import AuditEvent, AuditLog
+from .authority_keys import AuthorityKeyUnavailable, PolicyAuthorityKeyring
 from .sessions import AgentSessionRegistry, SessionUnavailable
 from .storage import (
     ActivePolicyApplyConflict,
@@ -408,17 +410,40 @@ class PolicyControlService:
         self,
         storage: SQLiteStorage,
         sessions: AgentSessionRegistry,
-        authority_private_key: Ed25519PrivateKey,
+        authority_private_key: Ed25519PrivateKey | None,
         *,
+        authority_keyring_provider: Callable[[], PolicyAuthorityKeyring] | None = None,
         audit: AuditLog | None = None,
     ) -> None:
+        if (authority_private_key is None) == (authority_keyring_provider is None):
+            raise ValueError("exactly one policy authority source is required")
         self.storage = storage
         self.sessions = sessions
         self.authority_private_key = authority_private_key
-        self.authority_key_id = key_id_for_public_key(authority_private_key.public_key())
+        self.authority_key_id = (
+            key_id_for_public_key(authority_private_key.public_key())
+            if authority_private_key is not None
+            else None
+        )
+        self.authority_keyring_provider = authority_keyring_provider
         self.coordinator = PolicyApplyCoordinator(storage, sessions)
         self.audit = audit
         self._quarantine_reconciliation_handles: dict[str, asyncio.TimerHandle] = {}
+
+    def _authority_for_host(self, host_id: str) -> tuple[Ed25519PrivateKey, str]:
+        if self.authority_keyring_provider is None:
+            if self.authority_private_key is None or self.authority_key_id is None:
+                raise PolicyControlUnavailable("policy trust unavailable")
+            return self.authority_private_key, self.authority_key_id
+        trust = self.storage.get_host_trust(host_id)
+        if trust is None:
+            raise PolicyControlUnavailable("policy trust unavailable")
+        ring = self.authority_keyring_provider()
+        try:
+            signer = ring.signer_for(trust.authority_key_id)
+        except AuthorityKeyUnavailable as exc:
+            raise PolicyControlUnavailable("policy trust unavailable") from exc
+        return signer, trust.authority_key_id
 
     def _schedule_quarantined_unknown_reconciliation(
         self,
@@ -449,7 +474,10 @@ class PolicyControlService:
     async def attest(self, host_id: str, *, now: int | None = None) -> VerifiedPolicyState:
         current = int(time.time()) if now is None else int(now)
         trust = self.storage.get_host_trust(host_id)
-        if trust is None or trust.authority_key_id != self.authority_key_id:
+        if trust is None:
+            raise PolicyControlUnavailable("policy trust unavailable")
+        _, authority_key_id = self._authority_for_host(host_id)
+        if trust.authority_key_id != authority_key_id:
             raise PolicyControlUnavailable("policy trust unavailable")
         if not self.sessions.supports(host_id, "policy_manager_v1"):
             raise PolicyControlUnavailable("policy control unavailable")
@@ -686,10 +714,11 @@ class PolicyControlService:
                 risk_class=risk,
                 expires_at=current + 300,
             )
+            authority_private_key, authority_key_id = self._authority_for_host(host_id)
             envelope = sign_model(
-                self.authority_private_key,
+                authority_private_key,
                 binding,
-                key_id=self.authority_key_id,
+                key_id=authority_key_id,
             )
             confirmation_token = envelope.model_dump_json()
             confirmation_digest = hashlib.sha256(canonical_bytes(binding)).hexdigest()
@@ -749,10 +778,11 @@ class PolicyControlService:
                 risk_class=risk,
                 expires_at=current + 300,
             )
+            authority_private_key, authority_key_id = self._authority_for_host(host_id)
             envelope = sign_model(
-                self.authority_private_key,
+                authority_private_key,
                 binding,
-                key_id=self.authority_key_id,
+                key_id=authority_key_id,
             )
             confirmation_token = envelope.model_dump_json()
             confirmation_digest = hashlib.sha256(canonical_bytes(binding)).hexdigest()
@@ -840,13 +870,16 @@ class PolicyControlService:
         if not token or record.confirmation_digest is None or record.confirmation_expires_at is None:
             raise PolicyControlUnavailable("confirmation required")
         try:
+            authority_private_key, authority_key_id = self._authority_for_host(record.host_id)
             envelope = SignatureEnvelopeV1.model_validate_json(token)
+            if envelope.key_id != authority_key_id:
+                raise SignatureValidationError("confirmation authority key mismatch")
             binding = verify_signed_model(
-                self.authority_private_key.public_key(),
+                authority_private_key.public_key(),
                 envelope,
                 PolicyConfirmationBindingV1,
             )
-        except (ValueError, SignatureValidationError) as exc:
+        except (ValueError, SignatureValidationError, PolicyControlUnavailable) as exc:
             raise PolicyControlUnavailable("confirmation invalid") from exc
         expected = (
             binding.review_id == record.review_id
@@ -1015,12 +1048,13 @@ class PolicyControlService:
                 actor_subject=actor_subject,
                 now=authorization_now,
             )
+            authority_private_key, authority_key_id = self._authority_for_host(host_id)
             request_id = str(uuid4())
             authorization_common = {
                 "request_id": request_id,
                 "review_id": record.review_id,
                 "host_id": host_id,
-                "authority_key_id": self.authority_key_id,
+                "authority_key_id": authority_key_id,
                 "expected_config_digest": record.base_config_digest,
                 "desired_config_digest": record.desired_config_digest,
                 "base_attestation_digest": record.base_attestation_digest,
@@ -1041,9 +1075,9 @@ class PolicyControlService:
                     desired_policy_document=desired,
                 )
             envelope = sign_model(
-                self.authority_private_key,
+                authority_private_key,
                 signed,
-                key_id=self.authority_key_id,
+                key_id=authority_key_id,
             )
             try:
                 self.storage.create_policy_apply(
@@ -1056,6 +1090,9 @@ class PolicyControlService:
                     status="applying",
                     created_at=datetime.fromtimestamp(current, tz=UTC),
                     authorization_expires_at=datetime.fromtimestamp(signed.expires_at, tz=UTC),
+                    expected_authority_key_id=(
+                        authority_key_id if self.authority_keyring_provider is not None else None
+                    ),
                 )
             except ActivePolicyApplyConflict:
                 audit_result = "conflict"

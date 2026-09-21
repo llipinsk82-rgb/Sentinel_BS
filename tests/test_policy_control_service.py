@@ -1876,3 +1876,396 @@ async def test_base_digest_quarantine_survives_terminal_audit_recovery(monkeypat
     assert active is not None
     assert active.status == "unknown"
     assert active.uncertainty_reason == "policy_apply_authorization_quarantine"
+
+
+
+@pytest.mark.asyncio
+async def test_policy_control_provider_signs_each_host_with_persisted_authority(monkeypatch) -> None:
+    from types import MappingProxyType
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyring
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import HostTrustBinding
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyConfirmationBindingV1,
+        SignatureValidationError,
+        key_id_for_public_key,
+        verify_signed_model,
+    )
+
+    host_old = "00000000-0000-4000-8000-000000000501"
+    host_new = "00000000-0000-4000-8000-000000000502"
+    old = Ed25519PrivateKey.from_private_bytes(b"\x51" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x52" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    trust = {
+        host_old: HostTrustBinding(host_old, b"\x01" * 32, "ed25519-sha256:" + "01" * 32, old_id, 1, 1),
+        host_new: HostTrustBinding(host_new, b"\x02" * 32, "ed25519-sha256:" + "02" * 32, new_id, 1, 2),
+    }
+    captured: dict[str, dict[str, object]] = {}
+
+    class Storage:
+        def get_host_trust(self, host_id: str):
+            return trust.get(host_id)
+
+        def create_policy_review(self, **kwargs):
+            captured[kwargs["host_id"]] = kwargs
+
+    ring = PolicyAuthorityKeyring(
+        canonical_key_id=old_id,
+        canonical_generation=1,
+        staged_key_id=new_id,
+        staged_generation=2,
+        signers=MappingProxyType({old_id: old, new_id: new}),
+    )
+    service = PolicyControlService(
+        Storage(),
+        object(),
+        None,
+        authority_keyring_provider=lambda: ring,
+    )
+    current = AgentConfigV1()
+    desired = AgentConfigV1.model_validate(
+        {**current.model_dump(mode="json"), "allowed_commands": ["hostname"]}
+    )
+
+    async def fake_attest(host_id: str, *, now: int | None = None):
+        return VerifiedPolicyState(
+            host_id=host_id,
+            config_digest=sha256_digest(current),
+            policy_digest=sha256_digest(current.policy_document()),
+            config_document=current,
+            policy_document=current.policy_document(),
+            attestation_digest="a" * 64,
+            attested_at=2_000_000_000,
+        )
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    old_review = await service.review_config(host_old, desired, "owner", now=2_000_000_000)
+    new_review = await service.review_config(host_new, desired, "owner", now=2_000_000_000)
+    assert old_review.confirmation_token is not None
+    assert new_review.confirmation_token is not None
+
+    from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
+
+    old_envelope = SignatureEnvelopeV1.model_validate_json(old_review.confirmation_token)
+    new_envelope = SignatureEnvelopeV1.model_validate_json(new_review.confirmation_token)
+    assert old_envelope.key_id == old_id
+    assert new_envelope.key_id == new_id
+    verify_signed_model(old.public_key(), old_envelope, PolicyConfirmationBindingV1)
+    verify_signed_model(new.public_key(), new_envelope, PolicyConfirmationBindingV1)
+    with pytest.raises(SignatureValidationError):
+        verify_signed_model(new.public_key(), old_envelope, PolicyConfirmationBindingV1)
+
+
+@pytest.mark.asyncio
+async def test_old_confirmation_is_rejected_after_host_authority_cutover(tmp_path, monkeypatch) -> None:
+    from types import MappingProxyType
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyring
+    from sentinel_bs_hub.models import HostRecord, HostStatus
+    from sentinel_bs_hub.policy_control import PolicyControlService, PolicyControlUnavailable, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    host_id = "00000000-0000-4000-8000-000000000511"
+    old = Ed25519PrivateKey.from_private_bytes(b"\x53" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x54" * 32)
+    attestation = Ed25519PrivateKey.from_private_bytes(b"\x55" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    storage = SQLiteStorage(tmp_path / "stale-confirmation.db")
+    storage.initialize()
+    storage.create_host(
+        HostRecord(
+            host_id=host_id,
+            hostname="stale-confirmation.example",
+            label=None,
+            agent_version="0.1.0",
+            credential_hash="55" * 32,
+            status=HostStatus.OFFLINE,
+            capabilities=[],
+            capabilities_hash="caps",
+            config_revision=1,
+        )
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            """
+            UPDATE hosts SET attestation_public_key=?, attestation_key_id=?, authority_key_id=?,
+                attestation_generation=1, authority_generation=1 WHERE host_id=?
+            """,
+            (
+                attestation.public_key().public_bytes_raw(),
+                key_id_for_public_key(attestation.public_key()),
+                old_id,
+                host_id,
+            ),
+        )
+
+    ring = PolicyAuthorityKeyring(
+        canonical_key_id=old_id,
+        canonical_generation=1,
+        staged_key_id=new_id,
+        staged_generation=2,
+        signers=MappingProxyType({old_id: old, new_id: new}),
+    )
+    service = PolicyControlService(
+        storage,
+        object(),
+        None,
+        authority_keyring_provider=lambda: ring,
+    )
+    current = AgentConfigV1()
+    desired = AgentConfigV1.model_validate(
+        {**current.model_dump(mode="json"), "allowed_commands": ["hostname"]}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="b" * 64,
+        attested_at=2_000_000_000,
+    )
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, "owner", now=2_000_000_000)
+    assert review.confirmation_token is not None
+
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE hosts SET authority_key_id=?, authority_generation=2 WHERE host_id=?",
+            (new_id, host_id),
+        )
+
+    with pytest.raises(PolicyControlUnavailable, match="confirmation invalid"):
+        await service.apply(
+            host_id,
+            review.review_id,
+            "owner",
+            confirmation_token=review.confirmation_token,
+            now=2_000_000_000,
+        )
+
+
+@pytest.mark.asyncio
+async def test_provider_apply_signs_with_current_host_key_and_passes_storage_cas(tmp_path, monkeypatch) -> None:
+    from types import MappingProxyType
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyring
+    from sentinel_bs_hub.models import HostRecord, HostStatus
+    from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyApplyAuthorizationV2,
+        key_id_for_public_key,
+        verify_signed_model,
+    )
+
+    host_id = "00000000-0000-4000-8000-000000000521"
+    old = Ed25519PrivateKey.from_private_bytes(b"\x56" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x57" * 32)
+    attestation = Ed25519PrivateKey.from_private_bytes(b"\x58" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    storage = SQLiteStorage(tmp_path / "provider-apply.db")
+    storage.initialize()
+    storage.create_host(
+        HostRecord(
+            host_id=host_id,
+            hostname="provider-apply.example",
+            label=None,
+            agent_version="0.1.0",
+            credential_hash="55" * 32,
+            status=HostStatus.OFFLINE,
+            capabilities=[],
+            capabilities_hash="caps",
+            config_revision=1,
+        )
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            """
+            UPDATE hosts SET attestation_public_key=?, attestation_key_id=?, authority_key_id=?,
+                attestation_generation=1, authority_generation=2 WHERE host_id=?
+            """,
+            (
+                attestation.public_key().public_bytes_raw(),
+                key_id_for_public_key(attestation.public_key()),
+                new_id,
+                host_id,
+            ),
+        )
+
+    ring = PolicyAuthorityKeyring(
+        canonical_key_id=old_id,
+        canonical_generation=1,
+        staged_key_id=new_id,
+        staged_generation=2,
+        signers=MappingProxyType({old_id: old, new_id: new}),
+    )
+    service = PolicyControlService(
+        storage,
+        object(),
+        None,
+        authority_keyring_provider=lambda: ring,
+    )
+    current = AgentConfigV1()
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="c" * 64,
+        attested_at=2_000_000_000,
+    )
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, current, "owner", now=2_000_000_000)
+    captured: dict[str, object] = {}
+    real_create = storage.create_policy_apply
+
+    def capture_create(**kwargs):
+        captured["expected_authority_key_id"] = kwargs.get("expected_authority_key_id")
+        return real_create(**kwargs)
+
+    monkeypatch.setattr(storage, "create_policy_apply", capture_create)
+
+    async def fake_apply(candidate_host_id, envelope, signed, *, timeout=15.0, now=None):
+        captured["envelope"] = envelope
+        captured["signed"] = signed
+        return PolicyApplyOutcome("applied", sha256_digest(current))
+
+    monkeypatch.setattr(service.coordinator, "apply", fake_apply)
+    outcome = await service.apply(host_id, review.review_id, "owner", now=2_000_000_000)
+    assert outcome.status == "applied"
+    assert captured["expected_authority_key_id"] == new_id
+    signed = captured["signed"]
+    envelope = captured["envelope"]
+    assert isinstance(signed, PolicyApplyAuthorizationV2)
+    assert signed.authority_key_id == new_id
+    assert envelope.key_id == new_id
+    assert verify_signed_model(new.public_key(), envelope, PolicyApplyAuthorizationV2) == signed
+
+
+
+@pytest.mark.asyncio
+async def test_policy_control_provider_attest_accepts_mixed_fleet_and_unknown_key_fails_closed() -> None:
+    from types import MappingProxyType
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyring
+    from sentinel_bs_hub.policy_control import PolicyControlService, PolicyControlUnavailable
+    from sentinel_bs_hub.storage import HostTrustBinding
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+    from sentinel_bs_shared.policy_crypto import (
+        PolicyStateAttestationSignedV1,
+        key_id_for_public_key,
+        sign_model,
+    )
+    from sentinel_bs_shared.protocol import PolicyStateAttestationPayloadV1
+
+    now = 2_000_000_000
+    host_old = "00000000-0000-4000-8000-000000000531"
+    host_new = "00000000-0000-4000-8000-000000000532"
+    host_unknown = "00000000-0000-4000-8000-000000000533"
+    old = Ed25519PrivateKey.from_private_bytes(b"\x59" * 32)
+    new = Ed25519PrivateKey.from_private_bytes(b"\x5a" * 32)
+    old_id = key_id_for_public_key(old.public_key())
+    new_id = key_id_for_public_key(new.public_key())
+    attestations = {
+        host_id: Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
+        for host_id, seed in ((host_old, 60), (host_new, 61), (host_unknown, 62))
+    }
+    trust = {
+        host_old: HostTrustBinding(
+            host_old,
+            attestations[host_old].public_key().public_bytes_raw(),
+            key_id_for_public_key(attestations[host_old].public_key()),
+            old_id,
+            1,
+            1,
+        ),
+        host_new: HostTrustBinding(
+            host_new,
+            attestations[host_new].public_key().public_bytes_raw(),
+            key_id_for_public_key(attestations[host_new].public_key()),
+            new_id,
+            1,
+            2,
+        ),
+        host_unknown: HostTrustBinding(
+            host_unknown,
+            attestations[host_unknown].public_key().public_bytes_raw(),
+            key_id_for_public_key(attestations[host_unknown].public_key()),
+            "ed25519-sha256:" + "ff" * 32,
+            1,
+            3,
+        ),
+    }
+    current = AgentConfigV1()
+
+    class Storage:
+        def get_host_trust(self, host_id: str):
+            return trust.get(host_id)
+
+    class Sessions:
+        def supports(self, host_id: str, feature: str) -> bool:
+            return host_id in trust and feature == "policy_manager_v1"
+
+        async def request_policy_state(self, host_id, challenge, timeout=10.0):
+            key = attestations[host_id]
+            signed = PolicyStateAttestationSignedV1(
+                host_id=host_id,
+                challenge_id=challenge.challenge_id,
+                nonce_b64u=challenge.nonce_b64u,
+                attestation_key_id=key_id_for_public_key(key.public_key()),
+                config_digest=sha256_digest(current),
+                policy_digest=sha256_digest(current.policy_document()),
+                config_document=current,
+                issued_at=now,
+            )
+            return PolicyStateAttestationPayloadV1(
+                challenge_id=challenge.challenge_id,
+                attestation=sign_model(
+                    key,
+                    signed,
+                    key_id=key_id_for_public_key(key.public_key()),
+                ),
+            )
+
+    ring = PolicyAuthorityKeyring(
+        canonical_key_id=old_id,
+        canonical_generation=1,
+        staged_key_id=new_id,
+        staged_generation=2,
+        signers=MappingProxyType({old_id: old, new_id: new}),
+    )
+    service = PolicyControlService(
+        Storage(),
+        Sessions(),
+        None,
+        authority_keyring_provider=lambda: ring,
+    )
+    assert (await service.attest(host_old, now=now)).host_id == host_old
+    assert (await service.attest(host_new, now=now)).host_id == host_new
+    with pytest.raises(PolicyControlUnavailable, match="policy trust unavailable"):
+        await service.attest(host_unknown, now=now)
