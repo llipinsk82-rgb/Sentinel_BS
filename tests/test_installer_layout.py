@@ -7,7 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from tools.install import InstallError, build_parser, configure_hub, install_release, rollback_release
+from tools.install import (
+    InstallError,
+    build_parser,
+    configure_hub,
+    install_release,
+    rollback_release,
+    upgrade_release,
+)
 from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
 from tools.sentinel_bs_release import write_manifest
 
@@ -1732,3 +1739,128 @@ def test_hub_oauth_public_auth_requires_exact_mcp_resource_path(tmp_path) -> Non
             no_systemctl=True,
             venv_builder=_fake_venv_builder,
         )
+
+
+def test_upgrade_release_agent_preserves_runtime_state_byte_for_byte(tmp_path) -> None:
+    root = tmp_path / "root-upgrade-agent"
+    first = _release(tmp_path, "1" * 40)
+    second = _release(tmp_path, "2" * 40)
+    config = tmp_path / "agent-upgrade.yaml"
+    config.write_text(
+        "agent:\n  label: os1\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="wss://hub.blackserv.eu/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    identity = etc / "identity.json"
+    save_identity(identity, AgentIdentityFile("host-upgrade", "credential-upgrade"))
+    trust = etc / "policy-authority.pub"
+    trust.write_bytes(b"trust-material")
+    trust.chmod(0o640)
+    paths = [etc / "config.yaml", identity, trust, etc / "agent.env"]
+    before = {path.name: path.read_bytes() for path in paths}
+
+    installed = upgrade_release(
+        second,
+        target_root=root,
+        role="agent",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed.name == "2" * 40
+    assert (root / "opt/sentinel-bs/current").resolve() == installed.resolve()
+    assert {path.name: path.read_bytes() for path in paths} == before
+
+
+def test_upgrade_release_hub_preserves_environment_and_security_material(tmp_path) -> None:
+    root = tmp_path / "root-upgrade-hub"
+    first = _release(tmp_path, "3" * 40)
+    second = _release(tmp_path, "4" * 40)
+    owners = tmp_path / "owners-upgrade.json"
+    owners.write_text('{"version":1,"subjects":["owner-sub"]}\n', encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="hub",
+        hub_bind_host="0.0.0.0",
+        mcp_allowed_hosts="hub.blackserv.eu,127.0.0.1:*",
+        mcp_allowed_origins="https://hub.blackserv.eu",
+        mcp_public_auth="cloudflare-access",
+        mcp_trusted_internal_cidrs="127.0.0.0/8,::1/128",
+        mcp_trusted_proxy_cidrs="192.168.1.100/32",
+        cf_access_team_domain="https://long-star-c310.cloudflareaccess.com",
+        cf_access_aud="mcp-aud",
+        panel_auth_mode="cloudflare-access",
+        panel_trusted_proxy_cidrs="192.168.1.100/32",
+        panel_cf_team_domain="https://long-star-c310.cloudflareaccess.com",
+        panel_cf_access_aud="panel-aud",
+        policy_manager_mode="enabled",
+        panel_public_origin="https://hub.blackserv.eu",
+        panel_owner_subjects_source=owners,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    etc = root / "etc/sentinel-bs"
+    paths = [
+        etc / "hub.env",
+        etc / "panel-owner-subjects.json",
+        etc / "panel-csrf.secret",
+        etc / "policy-signing.seed",
+    ]
+    before = {path.name: path.read_bytes() for path in paths}
+
+    installed = upgrade_release(
+        second,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed.name == "4" * 40
+    assert (root / "opt/sentinel-bs/current").resolve() == installed.resolve()
+    assert {path.name: path.read_bytes() for path in paths} == before
+
+
+def test_upgrade_release_agent_rejects_malformed_existing_ws_url_before_switch(tmp_path) -> None:
+    root = tmp_path / "root-upgrade-agent-bad-env"
+    first = _release(tmp_path, "5" * 40)
+    second = _release(tmp_path, "6" * 40)
+    config = tmp_path / "agent-upgrade-bad-env.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="wss://hub.blackserv.eu/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    current = root / "opt/sentinel-bs/current"
+    before_current = current.resolve()
+    env = root / "etc/sentinel-bs/agent.env"
+    env.write_text("SENTINEL_BS_HUB_WS_URL=wss://\n", encoding="utf-8")
+
+    with pytest.raises(InstallError, match="current agent environment"):
+        upgrade_release(
+            second,
+            target_root=root,
+            role="agent",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert current.resolve() == before_current
+    assert not (root / "opt/sentinel-bs/releases" / ("6" * 40)).exists()

@@ -873,6 +873,9 @@ def install_release(
     panel_cf_access_aud: str = "",
     policy_manager_mode: str = "off",
     panel_public_origin: str = "",
+    panel_owner_subjects_file: str = "/etc/sentinel-bs/panel-owner-subjects.json",
+    panel_csrf_secret_file: str = "/etc/sentinel-bs/panel-csrf.secret",
+    policy_signing_key_file: str = "/etc/sentinel-bs/policy-signing.seed",
     panel_owner_subjects_source: str | Path | None = None,
     panel_owner_subjects: Sequence[str] | None = None,
     enrollment_value: str | None = None,
@@ -947,9 +950,9 @@ def install_release(
             panel_cf_access_aud=panel_cf_access_aud,
             policy_manager_mode=policy_manager_mode,
             panel_public_origin=panel_public_origin,
-            panel_owner_subjects_file="/etc/sentinel-bs/panel-owner-subjects.json",
-            panel_csrf_secret_file="/etc/sentinel-bs/panel-csrf.secret",
-            policy_signing_key_file="/etc/sentinel-bs/policy-signing.seed",
+            panel_owner_subjects_file=panel_owner_subjects_file,
+            panel_csrf_secret_file=panel_csrf_secret_file,
+            policy_signing_key_file=policy_signing_key_file,
             panel_owner_subjects_source=Path(panel_owner_subjects_source) if panel_owner_subjects_source is not None else None,
             panel_owner_subjects=panel_owner_subjects,
             enrollment_value=enrollment_value,
@@ -982,6 +985,157 @@ def _read_generated_hub_env(path: Path) -> dict[str, str]:
             raise InstallError("invalid current hub environment")
         values[key] = value
     return values
+
+
+def _verified_current_release(root: Path) -> Path:
+    current = _under(root, "/opt/sentinel-bs/current")
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    try:
+        release_dir = current.resolve(strict=True)
+        releases_root = releases.resolve(strict=True)
+    except OSError as exc:
+        raise InstallError("current release unavailable") from exc
+    if not release_dir.is_dir() or release_dir.parent != releases_root:
+        raise InstallError("current release unavailable")
+    try:
+        verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
+    except ReleaseVerificationError as exc:
+        raise InstallError("current release verification failed") from exc
+    return release_dir
+
+
+def _read_generated_agent_env(path: Path) -> dict[str, str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("current agent environment unavailable") from exc
+    values: dict[str, str] = {}
+    for line in lines:
+        if not line or "=" not in line:
+            raise InstallError("invalid current agent environment")
+        key, value = line.split("=", 1)
+        if not key or key in values:
+            raise InstallError("invalid current agent environment")
+        values[key] = value
+    if set(values) != {"SENTINEL_BS_HUB_WS_URL"}:
+        raise InstallError("invalid current agent environment")
+    hub_ws_url = values["SENTINEL_BS_HUB_WS_URL"]
+    try:
+        parsed = urlsplit(hub_ws_url)
+        _port = parsed.port
+    except ValueError as exc:
+        raise InstallError("invalid current agent environment") from exc
+    if (
+        parsed.scheme not in {"ws", "wss"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or "\\" in hub_ws_url
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in hub_ws_url)
+        or any(char.isspace() for char in parsed.netloc)
+    ):
+        raise InstallError("invalid current agent environment")
+    return values
+
+
+def upgrade_release(
+    source_release: str | Path,
+    *,
+    target_root: str | Path = "/",
+    role: str,
+    no_systemctl: bool = False,
+    venv_builder: VenvBuilder = _default_venv_builder,
+) -> Path:
+    if role not in {"hub", "agent"}:
+        raise InstallError("role must be hub or agent")
+    root = Path(target_root).resolve()
+    _verified_current_release(root)
+
+    if role == "agent":
+        env = _read_generated_agent_env(_under(root, "/etc/sentinel-bs/agent.env"))
+        return install_release(
+            source_release,
+            target_root=root,
+            role="agent",
+            config_source=None,
+            hub_ws_url=env["SENTINEL_BS_HUB_WS_URL"],
+            defer_enrollment=True,
+            policy_trust_bootstrap=False,
+            no_systemctl=no_systemctl,
+            venv_builder=venv_builder,
+        )
+
+    env = _read_generated_hub_env(_under(root, "/etc/sentinel-bs/hub.env"))
+    required = {
+        "SENTINEL_BS_HUB_HOST",
+        "SENTINEL_BS_HUB_PORT",
+        "SENTINEL_BS_MCP_ALLOWED_HOSTS",
+        "SENTINEL_BS_MCP_ALLOWED_ORIGINS",
+        "SENTINEL_BS_MCP_PUBLIC_AUTH",
+        "SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS",
+        "SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS",
+        "SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN",
+        "SENTINEL_BS_CF_ACCESS_AUD",
+        "SENTINEL_BS_PANEL_AUTH_MODE",
+        "SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS",
+        "SENTINEL_BS_PANEL_CF_TEAM_DOMAIN",
+        "SENTINEL_BS_PANEL_CF_ACCESS_AUD",
+        "SENTINEL_BS_POLICY_MANAGER_MODE",
+        "SENTINEL_BS_PANEL_PUBLIC_ORIGIN",
+        "SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE",
+        "SENTINEL_BS_PANEL_CSRF_SECRET_FILE",
+        "SENTINEL_BS_POLICY_SIGNING_KEY_FILE",
+    }
+    if not required.issubset(env):
+        raise InstallError("invalid current hub environment")
+    auth_mode = env["SENTINEL_BS_MCP_PUBLIC_AUTH"]
+    oauth_keys = {
+        "SENTINEL_BS_MCP_OAUTH_ISSUER",
+        "SENTINEL_BS_MCP_OAUTH_RESOURCE_URL",
+        "SENTINEL_BS_MCP_OAUTH_JWKS_URI",
+        "SENTINEL_BS_MCP_OAUTH_SCOPES",
+    }
+    if auth_mode == "oauth" and not oauth_keys.issubset(env):
+        raise InstallError("invalid current hub environment")
+    allowed = required | (oauth_keys if auth_mode == "oauth" else set())
+    if set(env) != allowed:
+        raise InstallError("invalid current hub environment")
+    try:
+        hub_bind_port = int(env["SENTINEL_BS_HUB_PORT"])
+    except ValueError as exc:
+        raise InstallError("invalid current hub environment") from exc
+
+    return install_release(
+        source_release,
+        target_root=root,
+        role="hub",
+        hub_bind_host=env["SENTINEL_BS_HUB_HOST"],
+        hub_bind_port=hub_bind_port,
+        mcp_allowed_hosts=env["SENTINEL_BS_MCP_ALLOWED_HOSTS"],
+        mcp_allowed_origins=env["SENTINEL_BS_MCP_ALLOWED_ORIGINS"],
+        mcp_public_auth=auth_mode,
+        mcp_trusted_internal_cidrs=env["SENTINEL_BS_MCP_TRUSTED_INTERNAL_CIDRS"],
+        mcp_trusted_proxy_cidrs=env["SENTINEL_BS_MCP_TRUSTED_PROXY_CIDRS"],
+        cf_access_team_domain=env["SENTINEL_BS_CF_ACCESS_TEAM_DOMAIN"],
+        cf_access_aud=env["SENTINEL_BS_CF_ACCESS_AUD"],
+        oauth_issuer_url=env.get("SENTINEL_BS_MCP_OAUTH_ISSUER", ""),
+        oauth_resource_url=env.get("SENTINEL_BS_MCP_OAUTH_RESOURCE_URL", ""),
+        oauth_jwks_uri=env.get("SENTINEL_BS_MCP_OAUTH_JWKS_URI", ""),
+        oauth_scopes=env.get("SENTINEL_BS_MCP_OAUTH_SCOPES", ""),
+        panel_auth_mode=env["SENTINEL_BS_PANEL_AUTH_MODE"],
+        panel_trusted_proxy_cidrs=env["SENTINEL_BS_PANEL_TRUSTED_PROXY_CIDRS"],
+        panel_cf_team_domain=env["SENTINEL_BS_PANEL_CF_TEAM_DOMAIN"],
+        panel_cf_access_aud=env["SENTINEL_BS_PANEL_CF_ACCESS_AUD"],
+        policy_manager_mode=env["SENTINEL_BS_POLICY_MANAGER_MODE"],
+        panel_public_origin=env["SENTINEL_BS_PANEL_PUBLIC_ORIGIN"],
+        panel_owner_subjects_file=env["SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE"],
+        panel_csrf_secret_file=env["SENTINEL_BS_PANEL_CSRF_SECRET_FILE"],
+        policy_signing_key_file=env["SENTINEL_BS_POLICY_SIGNING_KEY_FILE"],
+        no_systemctl=no_systemctl,
+        venv_builder=venv_builder,
+    )
 
 
 def configure_hub(
