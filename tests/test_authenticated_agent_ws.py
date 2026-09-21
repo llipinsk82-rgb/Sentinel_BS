@@ -7,7 +7,7 @@ from starlette.websockets import WebSocketDisconnect
 from sentinel_bs_hub.app import create_app
 from sentinel_bs_hub.models import HostStatus
 from sentinel_bs_hub.storage import SQLiteStorage
-from sentinel_bs_shared.protocol import Envelope, HelloPayload, MessageType
+from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, HelloPayload, MessageType
 
 
 def _hello(host_id: str, hostname: str = "os1-live.blackserv.eu") -> Envelope:
@@ -186,3 +186,46 @@ def test_policy_recovery_retries_transient_failure_on_same_session(tmp_path, mon
             assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
 
     assert calls == [host_a.host_id, host_a.host_id]
+
+
+@pytest.mark.parametrize("terminal_status", [HostStatus.DISABLED, HostStatus.REVOKED])
+def test_terminal_host_old_credential_is_rejected_and_status_is_preserved(tmp_path, terminal_status) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    storage.set_host_status(host_a.host_id, terminal_status)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        assert _expect_policy_close(
+            client,
+            headers=headers,
+            message=_hello(host_a.host_id),
+        ) == 1008
+
+    host = storage.get_host(host_a.host_id)
+    assert host is not None
+    assert host.status is terminal_status
+
+
+def test_terminal_state_race_closes_existing_websocket_without_reviving_host(tmp_path) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(_hello(host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+            storage.set_host_status(host_a.host_id, HostStatus.REVOKED)
+            ws.send_text(
+                Envelope.new(
+                    MessageType.HEARTBEAT,
+                    host_id=host_a.host_id,
+                    payload=HeartbeatPayload(status="ok").model_dump(),
+                ).model_dump_json()
+            )
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws.receive_text()
+            assert exc_info.value.code == 1008
+
+    host = storage.get_host(host_a.host_id)
+    assert host is not None
+    assert host.status is HostStatus.REVOKED

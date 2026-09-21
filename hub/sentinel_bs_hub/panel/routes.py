@@ -61,7 +61,7 @@ _TEMPLATES = Jinja2Templates(
     directory=_PANEL_DIR / "templates",
     context_processors=[_template_context],
 )
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -144,6 +144,10 @@ class AuditReader(Protocol):
         operation: str | None = None,
         limit: int = 100,
     ) -> list[AuditEvent]: ...
+
+
+class HostLifecycle(Protocol):
+    async def revoke_host(self, host_id: str, *, actor: str) -> bool: ...
 
 
 class PolicyPanelBackend(Protocol):
@@ -293,6 +297,7 @@ def build_panel_app(
     policy_security: PolicyManagerSecuritySettings | None = None,
     policy_backend: PolicyPanelBackend | None = None,
     operations_service=None,
+    lifecycle_service: HostLifecycle | None = None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -302,7 +307,9 @@ def build_panel_app(
     app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
+    app.state.lifecycle_service = lifecycle_service
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
+    app.state.lifecycle_csrf_secret = secrets.token_bytes(32) if lifecycle_service is not None else b""
     app.mount("/static", StaticFiles(directory=_PANEL_DIR / "static"), name="static")
 
     @app.middleware("http")
@@ -361,7 +368,62 @@ def build_panel_app(
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
         )
-        return _TEMPLATES.TemplateResponse(request, "host_detail.html", {"view": view})
+        lifecycle_csrf_token = ""
+        lifecycle_can_revoke = False
+        subject = _request_subject(request)
+        if (
+            app.state.lifecycle_service is not None
+            and str(host.get("status") or "") not in {"disabled", "revoked"}
+            and subject
+        ):
+            try:
+                app.state.policy_security.require_owner(subject)
+            except PolicySecurityError:
+                pass
+            else:
+                lifecycle_can_revoke = True
+                lifecycle_csrf_token = issue_operations_csrf(
+                    app.state.lifecycle_csrf_secret, subject
+                )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "host_detail.html",
+            {
+                "view": view,
+                "lifecycle_can_revoke": lifecycle_can_revoke,
+                "lifecycle_csrf_token": lifecycle_csrf_token,
+            },
+        )
+
+    @app.post("/hosts/{host_id}/revoke")
+    async def host_revoke(request: Request, host_id: str):
+        service = app.state.lifecycle_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="lifecycle unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        try:
+            actor = app.state.policy_security.require_owner(subject)
+        except PolicySecurityError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        fields = await _urlencoded_fields(request)
+        token = _one_field(fields, "lifecycle_csrf_token")
+        try:
+            verify_operations_csrf(app.state.lifecycle_csrf_secret, subject, token)
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        confirmation = _one_field(fields, "confirmation")
+        if confirmation != f"REVOKE {host_id}":
+            raise HTTPException(status_code=400, detail="confirmation required")
+        try:
+            await service.revoke_host(host_id, actor=actor)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown host") from exc
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
+            status_code=303,
+        )
 
     @app.get("/jobs", response_class=HTMLResponse)
     async def jobs_page(request: Request):

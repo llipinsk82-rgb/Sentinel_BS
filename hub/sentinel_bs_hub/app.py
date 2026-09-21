@@ -28,8 +28,10 @@ from sentinel_bs_shared.protocol import (
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
+from .lifecycle import HostLifecycleService
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
+from .models import HostStatus
 from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
 from .panel.policy_backend import HubPolicyPanelBackend
 from .panel.policy_security import PolicyManagerSecuritySettings
@@ -203,6 +205,7 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+    lifecycle = HostLifecycleService(storage, sessions, jobs.audit)
     policy_recovery_tasks: set[asyncio.Task[object]] = set()
 
     def _consume_policy_recovery(task: asyncio.Task[object]) -> None:
@@ -230,6 +233,9 @@ def create_app(
         policy_backend=policy_backend,
         operations_service=(
             mcp_tools if resolved_panel_auth_settings.mode == "cloudflare-access" else None
+        ),
+        lifecycle_service=(
+            lifecycle if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
@@ -271,6 +277,7 @@ def create_app(
     app.state.registry = registry
     app.state.sessions = sessions
     app.state.jobs = jobs
+    app.state.lifecycle = lifecycle
     app.state.mcp_tools = mcp_tools
     app.state.mcp_server = mcp_server
     app.state.public_auth_settings = public_auth_settings
@@ -392,6 +399,7 @@ def create_app(
                     if (
                         credential is None
                         or host is None
+                        or host.status in {HostStatus.DISABLED, HostStatus.REVOKED}
                         or not hmac.compare_digest(
                             secret_hash(credential), host.credential_hash
                         )
@@ -442,6 +450,14 @@ def create_app(
                         policy_recovery_tasks.add(recovery)
                         recovery.add_done_callback(_consume_policy_recovery)
                     continue
+
+                current_host = app.state.storage.get_host(connected_host_id)
+                if (
+                    current_host is None
+                    or current_host.status in {HostStatus.DISABLED, HostStatus.REVOKED}
+                ):
+                    await websocket.close(code=1008)
+                    return
 
                 if message.host_id != connected_host_id:
                     await websocket.close(code=1008)

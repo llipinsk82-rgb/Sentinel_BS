@@ -67,3 +67,24 @@ async def test_waiting_send_is_fenced_after_session_reconnect() -> None:
         await stale_send
     assert exc_info.value.invalidated_current is False
     assert second_ws.sent == []
+
+
+class _ClosableWebSocket(_RecordingWebSocket):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed: list[int] = []
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed.append(code)
+
+
+@pytest.mark.asyncio
+async def test_force_close_invalidates_current_session_before_socket_close() -> None:
+    sessions = AgentSessionRegistry()
+    websocket = _ClosableWebSocket()
+    sessions.connect("host-1", websocket)
+
+    assert await sessions.close("host-1", code=1008) is True
+    assert sessions.is_connected("host-1") is False
+    assert websocket.closed == [1008]
+    assert await sessions.close("host-1", code=1008) is False

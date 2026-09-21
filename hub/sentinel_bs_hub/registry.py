@@ -9,6 +9,9 @@ from .models import HostRecord, HostStatus
 from .storage import SQLiteStorage
 
 
+_TERMINAL_HOST_STATUSES = frozenset({HostStatus.DISABLED, HostStatus.REVOKED})
+
+
 class HostRegistry:
     def __init__(
         self,
@@ -31,6 +34,8 @@ class HostRegistry:
         host = self.storage.get_host(host_id)
         if host is None:
             raise KeyError(host_id)
+        if host.status in _TERMINAL_HOST_STATUSES:
+            raise PermissionError("host lifecycle state denies connection")
         now = self._now()
         self.storage.update_host_runtime(
             host_id,
@@ -55,6 +60,8 @@ class HostRegistry:
         host = self.storage.get_host(host_id)
         if host is None:
             raise KeyError(host_id)
+        if host.status in _TERMINAL_HOST_STATUSES:
+            raise PermissionError("host lifecycle state denies heartbeat")
         now = self._now()
         self.storage.touch_host(host_id, now)
         if payload is not None and payload.telemetry is not None:
@@ -70,6 +77,8 @@ class HostRegistry:
         host = self.storage.get_host(host_id)
         if host is None:
             raise KeyError(host_id)
+        if host.status in _TERMINAL_HOST_STATUSES:
+            raise PermissionError("host lifecycle state denies capabilities update")
         self.storage.update_host_capabilities(
             host_id,
             label=update.label,
@@ -82,6 +91,9 @@ class HostRegistry:
     def mark_reconnecting(self, host_id: str) -> None:
         host = self.storage.get_host(host_id)
         if host is None:
+            return
+        if host.status in _TERMINAL_HOST_STATUSES:
+            self._reconnect_deadlines.pop(host_id, None)
             return
         self.storage.set_host_status(host_id, HostStatus.RECONNECTING)
         self._reconnect_deadlines[host_id] = self._now() + timedelta(

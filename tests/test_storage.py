@@ -629,3 +629,49 @@ def test_storage_persists_bounded_host_telemetry(tmp_path) -> None:
     assert refreshed is not None
     assert refreshed.telemetry["uptime_seconds"] == 12375
     assert refreshed.telemetry_updated_at == later
+
+
+def test_revoke_host_is_atomic_idempotent_and_consumes_trust_migration_tokens(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sentinel_bs_hub.enrollment import EnrollmentService, secret_hash
+    from sentinel_bs_hub.models import HostStatus
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    enrollment = EnrollmentService(storage, authority_public_key=b"\x11" * 32)
+    identity = enrollment.enroll(enrollment.create_token(), "os1", "0.1.0")
+    migration = enrollment.create_trust_migration_token(identity.host_id)
+    revoked_at = datetime(2026, 9, 21, 2, 0, tzinfo=UTC)
+    tombstone_hash = secret_hash("revoked-host-credential-tombstone")
+
+    assert storage.revoke_host(
+        identity.host_id,
+        revoked_credential_hash=tombstone_hash,
+        revoked_at=revoked_at,
+    ) is True
+    host = storage.get_host(identity.host_id)
+    assert host is not None
+    assert host.status is HostStatus.REVOKED
+    assert host.credential_hash == tombstone_hash
+
+    with storage.connect() as connection:
+        row = connection.execute(
+            "SELECT consumed_at FROM trust_migration_tokens WHERE token_hash = ?",
+            (secret_hash(migration),),
+        ).fetchone()
+    assert row is not None
+    assert row["consumed_at"] == revoked_at.isoformat()
+
+    assert storage.revoke_host(
+        identity.host_id,
+        revoked_credential_hash=secret_hash("must-not-replace-tombstone"),
+        revoked_at=revoked_at + timedelta(seconds=1),
+    ) is False
+    assert storage.get_host(identity.host_id).credential_hash == tombstone_hash
+
+    assert storage.revoke_host(
+        "missing-host",
+        revoked_credential_hash=tombstone_hash,
+        revoked_at=revoked_at,
+    ) is False

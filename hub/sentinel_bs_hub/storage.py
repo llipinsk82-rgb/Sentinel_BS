@@ -1167,6 +1167,48 @@ class SQLiteStorage:
                 ),
             )
 
+    def revoke_host(
+        self,
+        host_id: str,
+        *,
+        revoked_credential_hash: str,
+        revoked_at: datetime,
+    ) -> bool:
+        if (
+            len(revoked_credential_hash) != 64
+            or any(char not in "0123456789abcdef" for char in revoked_credential_hash)
+        ):
+            raise ValueError("invalid revoked credential hash")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status FROM hosts WHERE host_id = ?",
+                (host_id,),
+            ).fetchone()
+            if row is None or row["status"] == HostStatus.REVOKED.value:
+                connection.commit()
+                return False
+            connection.execute(
+                "UPDATE hosts SET status = ?, credential_hash = ? WHERE host_id = ?",
+                (HostStatus.REVOKED.value, revoked_credential_hash, host_id),
+            )
+            connection.execute(
+                """
+                UPDATE trust_migration_tokens
+                SET consumed_at = ?
+                WHERE host_id = ? AND consumed_at IS NULL
+                """,
+                (revoked_at.isoformat(), host_id),
+            )
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def set_host_status(self, host_id: str, status: HostStatus) -> None:
         with self._connect() as connection:
             connection.execute(

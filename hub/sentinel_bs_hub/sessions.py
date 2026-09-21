@@ -165,6 +165,17 @@ class AgentSessionRegistry:
     def invalidate(self, host_id: str) -> bool:
         return self._sessions.pop(host_id, None) is not None
 
+    async def close(self, host_id: str, *, code: int = 1008) -> bool:
+        session = self._sessions.pop(host_id, None)
+        if session is None:
+            return False
+        async with session.send_lock:
+            try:
+                await session.websocket.close(code=code)
+            except Exception:
+                pass
+        return True
+
     def host_ids(self) -> list[str]:
         return sorted(self._sessions)
 

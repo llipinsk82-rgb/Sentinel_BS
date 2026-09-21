@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from sentinel_bs_hub.app import create_app
@@ -7,7 +8,13 @@ from sentinel_bs_hub.enrollment import EnrollmentService
 from sentinel_bs_hub.models import HostStatus
 from sentinel_bs_hub.registry import HostRegistry
 from sentinel_bs_hub.storage import SQLiteStorage
-from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, HelloPayload, MessageType
+from sentinel_bs_shared.protocol import (
+    CapabilitiesUpdatePayload,
+    Envelope,
+    HeartbeatPayload,
+    HelloPayload,
+    MessageType,
+)
 
 
 def _hello(host_id: str) -> Envelope:
@@ -158,3 +165,32 @@ def test_hello_and_heartbeat_refresh_persisted_telemetry(tmp_path) -> None:
     public = response.json()[0]
     assert public["telemetry"]["os_name"] == "Debian GNU/Linux"
     assert "PATH" not in public["telemetry"]
+
+
+@pytest.mark.parametrize("terminal_status", [HostStatus.DISABLED, HostStatus.REVOKED])
+def test_terminal_host_state_cannot_be_revived_or_marked_reconnecting(tmp_path, terminal_status) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    enrollment = EnrollmentService(storage)
+    identity = enrollment.enroll(enrollment.create_token(), "os1", "0.1.0")
+    registry = HostRegistry(storage)
+    storage.set_host_status(identity.host_id, terminal_status)
+    hello = HelloPayload.model_validate(_hello(identity.host_id).payload)
+
+    with pytest.raises(PermissionError):
+        registry.mark_online(identity.host_id, hello)
+    with pytest.raises(PermissionError):
+        registry.heartbeat(identity.host_id, HeartbeatPayload(status="ok"))
+    with pytest.raises(PermissionError):
+        registry.update_capabilities(
+            identity.host_id,
+            CapabilitiesUpdatePayload(
+                label="blocked",
+                capabilities=["ping"],
+                capabilities_hash="blocked",
+                config_revision=3,
+            ),
+        )
+
+    registry.mark_reconnecting(identity.host_id)
+    assert storage.get_host(identity.host_id).status is terminal_status

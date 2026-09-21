@@ -5,4 +5,19 @@
 <div id="host-live" hx-get="{{ panel_base }}/fragments/hosts/{{ view.host.host_id }}" hx-trigger="every 10s" hx-swap="innerHTML">
   {% include "partials/host_jobs.html" %}
 </div>
+{% if lifecycle_can_revoke %}
+<section class="stack">
+  <div class="notice warning">
+    <strong>Decommission host</strong>
+    <p>Revocation is permanent for the current Agent credential. Re-enrollment requires a new enrollment flow.</p>
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/revoke">
+      <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
+      <label>Type <code>REVOKE {{ view.host.host_id }}</code> to confirm
+        <input name="confirmation" placeholder="REVOKE {{ view.host.host_id }}" autocomplete="off" required>
+      </label>
+      <button type="submit">Revoke host</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 {% endblock %}
