@@ -194,6 +194,51 @@
       form.reportValidity();
     }
   }, true);
+  const syncOperationsForm = () => {
+    const form = document.querySelector('[data-operations-form]');
+    if (!form) return;
+    const operation = form.querySelector('#operations-operation');
+    const host = form.querySelector('#operations-host');
+    const typedMode = form.querySelector('#operations-payload-mode-typed');
+    const typedRoot = form.querySelector('[data-typed-fields]');
+    const advanced = form.querySelector('#operations-advanced-json');
+    const payload = form.querySelector('#operations-payload');
+    if (!operation || !host || !typedMode || !typedRoot || !advanced || !payload) return;
+
+    const typed = typedMode.checked;
+    typedRoot.hidden = !typed;
+    advanced.hidden = typed;
+    payload.disabled = typed;
+    form.querySelectorAll('[data-operation-fields]').forEach((group) => {
+      const active = typed && group.getAttribute('data-operation-fields') === operation.value;
+      group.hidden = !active;
+      group.querySelectorAll('input,select,textarea,button').forEach((control) => {
+        control.disabled = !active;
+      });
+    });
+    form.querySelectorAll('[data-operation-common] input, [data-operation-common] select, [data-operation-common] textarea').forEach((control) => {
+      control.disabled = !typed;
+    });
+
+    const selectedHost = host.options[host.selectedIndex];
+    const capabilities = new Set(
+      ((selectedHost && selectedHost.getAttribute('data-capabilities')) || '')
+        .split(',').filter(Boolean)
+    );
+    const hostChosen = Boolean(host.value);
+    operation.querySelectorAll('option[data-required-capability]').forEach((option) => {
+      const mismatch = hostChosen && !capabilities.has(option.getAttribute('data-required-capability'));
+      option.disabled = mismatch && !option.selected;
+    });
+    const selectedOperation = operation.options[operation.selectedIndex];
+    const required = selectedOperation && selectedOperation.getAttribute('data-required-capability');
+    operation.setCustomValidity(
+      hostChosen && required && !capabilities.has(required)
+        ? `Selected host does not advertise ${required}`
+        : ''
+    );
+  };
+
   document.body.addEventListener('click', (event) => {
     const link = event.target.closest && event.target.closest('a[href]');
     const dirty = document.querySelector('[data-policy-form][data-dirty-policy="true"]');
@@ -238,6 +283,12 @@
     if (dialog && typeof dialog.close === 'function') dialog.close();
     else if (dialog) dialog.removeAttribute('open');
   });
+  document.body.addEventListener('change', (event) => {
+    if (event.target.closest && event.target.closest('[data-operations-form]')) {
+      syncOperationsForm();
+    }
+  });
+  syncOperationsForm();
 })();
 
 window.addEventListener("beforeunload", (event) => {

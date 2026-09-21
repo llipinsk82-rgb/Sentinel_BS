@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from dataclasses import replace
@@ -27,9 +28,11 @@ from .policy_security import (
 )
 from .operations import (
     MUTATING_OPERATIONS,
+    OPERATION_CAPABILITIES,
     OPERATION_EXAMPLES,
     OPERATIONS,
     PanelOperationsError,
+    build_typed_payload,
     dispatch_operation,
     is_mutating_operation,
     issue_operations_csrf,
@@ -404,11 +407,14 @@ def build_panel_app(
                 "hosts": hosts,
                 "operations": OPERATIONS,
                 "mutating_operations": MUTATING_OPERATIONS,
+                "operation_capabilities": OPERATION_CAPABILITIES,
                 "operation_examples": OPERATION_EXAMPLES,
                 "csrf_token": token,
                 "result": None,
                 "selected_host": "",
                 "selected_operation": "hosts_list",
+                "payload_mode": "typed",
+                "form_values": {},
                 "payload_json": "{}",
             },
         )
@@ -429,9 +435,24 @@ def build_panel_app(
             raise HTTPException(status_code=403, detail="forbidden") from exc
         operation = _one_field(fields, "operation")
         host_id = _one_field(fields, "host_id", required=False) if "host_id" in fields else ""
-        raw_payload = _one_field(fields, "payload_json", required=False) if "payload_json" in fields else "{}"
+        mode_values = fields.get("payload_mode", [])
+        if not mode_values:
+            payload_mode = "advanced"
+        elif len(mode_values) == 1 and mode_values[0] in {"typed", "advanced"}:
+            payload_mode = mode_values[0]
+        else:
+            raise HTTPException(status_code=400, detail="invalid operation")
         try:
-            payload = parse_payload(raw_payload)
+            if payload_mode == "typed":
+                payload = build_typed_payload(operation, fields)
+                raw_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            else:
+                raw_payload = (
+                    _one_field(fields, "payload_json", required=False)
+                    if "payload_json" in fields
+                    else "{}"
+                )
+                payload = parse_payload(raw_payload)
         except PanelOperationsError as exc:
             raise HTTPException(status_code=400, detail="invalid operation") from exc
         if is_mutating_operation(operation, payload):
@@ -463,11 +484,16 @@ def build_panel_app(
                 "hosts": hosts,
                 "operations": OPERATIONS,
                 "mutating_operations": MUTATING_OPERATIONS,
+                "operation_capabilities": OPERATION_CAPABILITIES,
                 "operation_examples": OPERATION_EXAMPLES,
                 "csrf_token": next_token,
                 "result": result,
                 "selected_host": host_id,
                 "selected_operation": operation,
+                "payload_mode": payload_mode,
+                "form_values": {
+                    key: values[0] for key, values in fields.items() if len(values) == 1
+                },
                 "payload_json": raw_payload,
             },
         )

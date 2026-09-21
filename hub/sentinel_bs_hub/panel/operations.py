@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import time
 from typing import Any
@@ -24,6 +25,14 @@ OPERATIONS = (
 MUTATING_OPERATIONS = frozenset({"host_exec", "host_script_run", "host_edit", "host_service", "host_git"})
 READ_ONLY_SERVICE_ACTIONS = frozenset({"status", "is-active", "is-enabled"})
 READ_ONLY_GIT_ACTIONS = frozenset({"status", "diff", "log", "rev-parse"})
+OPERATION_CAPABILITIES: dict[str, str] = {
+    "host_read": "files",
+    "host_exec": "exec",
+    "host_script_run": "script_run",
+    "host_edit": "files",
+    "host_service": "services",
+    "host_git": "git",
+}
 
 
 def is_mutating_operation(operation: str, payload: dict[str, Any]) -> bool:
@@ -117,6 +126,191 @@ def parse_payload(raw: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise PanelOperationsError("invalid_payload")
     return value
+
+
+def build_typed_payload(operation: str, fields: dict[str, list[str]]) -> dict[str, Any]:
+    if operation not in OPERATIONS:
+        raise PanelOperationsError("unsupported_operation")
+
+    def one(name: str, *, required: bool = False, allow_blank: bool = False) -> str | None:
+        values = fields.get(name, [])
+        if len(values) > 1:
+            raise PanelOperationsError("invalid_payload")
+        if not values:
+            if required:
+                raise PanelOperationsError("invalid_payload")
+            return None
+        value = values[0]
+        if required and not allow_blank and not value:
+            raise PanelOperationsError("invalid_payload")
+        if not allow_blank and not value:
+            return None
+        return value
+
+    def integer(name: str, *, minimum: int = 1) -> int | None:
+        raw = one(name)
+        if raw is None:
+            return None
+        try:
+            value = int(raw, 10)
+        except ValueError as exc:
+            raise PanelOperationsError("invalid_payload") from exc
+        if str(value) != raw.strip() or value < minimum:
+            raise PanelOperationsError("invalid_payload")
+        return value
+
+    def number(name: str) -> int | float | None:
+        raw = one(name)
+        if raw is None:
+            return None
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise PanelOperationsError("invalid_payload") from exc
+        if value <= 0 or not math.isfinite(value):
+            raise PanelOperationsError("invalid_payload")
+        return int(value) if value.is_integer() else value
+
+    def lines(name: str, *, required: bool = False) -> list[str] | None:
+        raw = one(name, required=required, allow_blank=not required)
+        if raw is None:
+            return None
+        values = [item.strip() for item in raw.splitlines() if item.strip()]
+        if required and not values:
+            raise PanelOperationsError("invalid_payload")
+        return values or None
+
+    def checked(name: str) -> bool:
+        raw = one(name)
+        if raw is None:
+            return False
+        if raw not in {"1", "true", "on"}:
+            raise PanelOperationsError("invalid_payload")
+        return True
+
+    def add_common(payload: dict[str, Any], *, operation_key: bool = False) -> None:
+        timeout = number("typed_timeout_seconds")
+        if timeout is not None:
+            payload["timeout_seconds"] = timeout
+        if operation_key:
+            key = one("typed_operation_key")
+            if key is not None:
+                payload["operation_key"] = key
+
+    if operation in {"hosts_list", "host_capabilities"}:
+        return {}
+    if operation == "host_read":
+        payload: dict[str, Any] = {
+            "path": one("typed_read_path", required=True),
+            "operation": one("typed_read_operation") or "read",
+        }
+        pattern = one("typed_read_pattern")
+        if pattern is not None:
+            payload["pattern"] = pattern
+        for field_name, payload_name in (
+            ("typed_read_max_depth", "max_depth"),
+            ("typed_read_max_entries", "max_entries"),
+            ("typed_read_max_bytes", "max_bytes"),
+        ):
+            value = integer(field_name)
+            if value is not None:
+                payload[payload_name] = value
+        add_common(payload)
+        return payload
+    if operation == "host_exec":
+        payload = {"argv": lines("typed_exec_argv", required=True)}
+        add_common(payload, operation_key=True)
+        return payload
+    if operation == "host_script_run":
+        payload = {
+            "interpreter": one("typed_script_interpreter", required=True),
+            "content": one("typed_script_content", required=True, allow_blank=True),
+        }
+        add_common(payload, operation_key=True)
+        return payload
+    if operation == "host_edit":
+        edit_mode = one("typed_edit_operation", required=True)
+        payload = {
+            "path": one("typed_edit_path", required=True),
+            "operation": edit_mode,
+        }
+        if edit_mode in {"write", "append", "replace"}:
+            payload["content"] = one("typed_edit_content", required=True, allow_blank=True)
+            old = one("typed_edit_old")
+            if old is not None:
+                payload["old"] = old
+        elif edit_mode in {"copy", "move"}:
+            payload["destination"] = one("typed_edit_destination", required=True)
+            if checked("typed_edit_overwrite"):
+                payload["overwrite"] = True
+        elif edit_mode == "delete":
+            payload["backup_path"] = one("typed_edit_backup_path", required=True)
+        elif edit_mode == "chmod":
+            payload["file_mode"] = one("typed_edit_file_mode", required=True)
+        elif edit_mode == "chown":
+            uid = integer("typed_edit_uid", minimum=0)
+            gid = integer("typed_edit_gid", minimum=0)
+            if uid is not None:
+                payload["uid"] = uid
+            if gid is not None:
+                payload["gid"] = gid
+        elif edit_mode == "upload":
+            payload["content_base64"] = one(
+                "typed_edit_content_base64", required=True, allow_blank=True
+            )
+            digest = one("typed_edit_sha256")
+            if digest is not None:
+                payload["sha256"] = digest
+            if checked("typed_edit_overwrite"):
+                payload["overwrite"] = True
+        else:
+            raise PanelOperationsError("invalid_payload")
+        add_common(payload, operation_key=True)
+        return payload
+    if operation == "host_service":
+        payload = {
+            "service": one("typed_service_name", required=True),
+            "action": one("typed_service_action", required=True),
+        }
+        add_common(payload, operation_key=True)
+        return payload
+    if operation == "host_git":
+        git_operation = one("typed_git_operation", required=True)
+        payload = {
+            "operation": git_operation,
+            "path": one("typed_git_path", required=True),
+        }
+        path_values = lines("typed_git_paths")
+        if path_values is not None:
+            payload["paths"] = path_values
+        message = one("typed_git_message")
+        if message is not None:
+            payload["message"] = message
+        if checked("typed_git_staged"):
+            payload["staged"] = True
+        limit = integer("typed_git_limit")
+        if limit is not None:
+            payload["limit"] = limit
+        ref = one("typed_git_ref")
+        if ref is not None:
+            payload["ref"] = ref
+        patch = one("typed_git_patch")
+        if patch is not None:
+            payload["patch"] = patch
+        add_common(payload, operation_key=True)
+        return payload
+    if operation == "job_get":
+        return {"job_id": one("typed_job_id", required=True)}
+    if operation == "audit_recent":
+        payload = {}
+        audit_operation = one("typed_audit_operation")
+        if audit_operation is not None:
+            payload["operation"] = audit_operation
+        limit = integer("typed_audit_limit")
+        if limit is not None:
+            payload["limit"] = limit
+        return payload
+    raise PanelOperationsError("unsupported_operation")
 
 
 def _only(payload: dict[str, Any], allowed: set[str]) -> None:

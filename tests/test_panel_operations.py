@@ -4,6 +4,7 @@ import re
 
 from fastapi.testclient import TestClient
 
+from sentinel_bs_hub.panel.operations import build_typed_payload
 from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.routes import build_panel_app
 
@@ -15,7 +16,7 @@ class EmptyRegistry:
             "hostname": "alpha.blackserv.eu",
             "label": "Alpha",
             "status": "online",
-            "capabilities": ["exec", "read", "edit", "service", "git", "script_run"],
+            "capabilities": ["exec", "files", "git", "script_run", "services"],
             "config_revision": 1,
         }]
 
@@ -227,6 +228,42 @@ def test_operations_mutation_requires_owner_but_read_only_operations_do_not():
     )
     assert denied.status_code == 403
     assert [call[1] for call in operations.calls] == ["hosts_list", "host_service", "host_git"]
+
+
+def test_operations_typed_exec_builds_same_dispatch_payload_as_advanced_json():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_exec",
+            "payload_mode": "typed",
+            "typed_exec_argv": "hostname\n-f",
+            "typed_timeout_seconds": "12",
+            "typed_operation_key": "typed-exec-1",
+            "confirmation": "CONFIRM",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert operations.calls == [
+        (
+            "panel:owner-sub",
+            "host_exec",
+            {
+                "host_id": "host-alpha",
+                "argv": ["hostname", "-f"],
+                "timeout_seconds": 12,
+                "operation_key": "typed-exec-1",
+            },
+        )
+    ]
+    assert 'id="operations-payload-mode-typed"' in response.text
+    assert 'id="operations-advanced-json"' in response.text
 
 
 def test_operations_dispatches_with_panel_actor_and_renders_result():
@@ -494,6 +531,47 @@ def test_operations_dispatches_git_apply_patch_for_owner():
     assert operations.calls[-1][2]["patch"] == "diff --git a/a b/a"
 
 
+def test_typed_payload_builder_covers_complete_daily_matrix():
+    cases = [
+        ("hosts_list", {}, {}),
+        ("host_capabilities", {}, {}),
+        (
+            "host_read",
+            {"typed_read_path": ["/var/log"], "typed_read_operation": ["search"], "typed_read_pattern": ["*.log"], "typed_read_max_depth": ["2"]},
+            {"path": "/var/log", "operation": "search", "pattern": "*.log", "max_depth": 2},
+        ),
+        (
+            "host_exec",
+            {"typed_exec_argv": ["hostname\n-f"], "typed_timeout_seconds": ["12"], "typed_operation_key": ["exec-1"]},
+            {"argv": ["hostname", "-f"], "timeout_seconds": 12, "operation_key": "exec-1"},
+        ),
+        (
+            "host_script_run",
+            {"typed_script_interpreter": ["python3"], "typed_script_content": ["print('ok')"], "typed_operation_key": ["script-1"]},
+            {"interpreter": "python3", "content": "print('ok')", "operation_key": "script-1"},
+        ),
+        (
+            "host_edit",
+            {"typed_edit_path": ["/opt/test"], "typed_edit_operation": ["chmod"], "typed_edit_file_mode": ["0600"], "typed_operation_key": ["edit-1"]},
+            {"path": "/opt/test", "operation": "chmod", "file_mode": "0600", "operation_key": "edit-1"},
+        ),
+        (
+            "host_service",
+            {"typed_service_name": ["sentinel-agent"], "typed_service_action": ["is-active"]},
+            {"service": "sentinel-agent", "action": "is-active"},
+        ),
+        (
+            "host_git",
+            {"typed_git_path": ["/opt/repo"], "typed_git_operation": ["diff"], "typed_git_staged": ["on"], "typed_git_limit": ["20"]},
+            {"path": "/opt/repo", "operation": "diff", "staged": True, "limit": 20},
+        ),
+        ("job_get", {"typed_job_id": ["job-1"]}, {"job_id": "job-1"}),
+        ("audit_recent", {"typed_audit_operation": ["git"], "typed_audit_limit": ["5"]}, {"operation": "git", "limit": 5}),
+    ]
+    for operation, fields, expected in cases:
+        assert build_typed_payload(operation, fields) == expected
+
+
 def test_operations_dispatches_complete_daily_matrix():
     operations = RecordingOperations()
     client = _client(subject="owner-sub", operations=operations)
@@ -538,11 +616,32 @@ def test_operations_page_is_browser_automation_ready():
         'id="operations-form"',
         'id="operations-host"',
         'id="operations-operation"',
+        'id="operations-payload-mode-typed"',
+        'id="operations-typed-fields"',
+        'id="operations-advanced-json"',
         'id="operations-payload"',
         'id="operations-confirmation"',
         'id="operations-run"',
     ):
         assert marker in html
+    for operation in (
+        "hosts_list",
+        "host_capabilities",
+        "host_read",
+        "host_exec",
+        "host_script_run",
+        "host_edit",
+        "host_service",
+        "host_git",
+        "job_get",
+        "audit_recent",
+    ):
+        assert f'data-operation-fields="{operation}"' in html
+    assert 'data-capabilities="exec,files,git,script_run,services"' in html
+    assert 'value="host_exec" data-required-capability="exec"' in html
+    assert 'value="host_read" data-required-capability="files"' in html
+    assert 'value="host_service" data-required-capability="services"' in html
+    assert 'value="host_git" data-required-capability="git"' in html
     expected = {
         "hosts_list": "{}",
         "host_capabilities": "{}",

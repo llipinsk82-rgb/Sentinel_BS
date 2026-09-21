@@ -5,32 +5,100 @@
   <div><p class="eyebrow">Chat Control</p><h1>Operations</h1></div>
 </header>
 <section class="panel-card">
-  <p>Ta strona korzysta z tego samego brokera, polityk i audytu co MCP. Mutacje wymagają wpisania <code>CONFIRM</code>.</p>
-  <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="filters operations-form">
+  <p>Typed controls use the same broker, policy checks, validation and audit path as MCP. Mutations still require <code>CONFIRM</code>.</p>
+  <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="operations-form" data-operations-form>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label><span>Host</span>
-      <select id="operations-host" name="host_id">
-        <option value="">— none / all —</option>
-        {% for host in hosts %}
-          {% set hid = host.host_id %}
-          <option value="{{ hid }}"{% if selected_host == hid %} selected{% endif %}>{{ host.label or host.hostname or hid }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label><span>Operation</span>
-      <select id="operations-operation" name="operation">
-        {% for operation in operations %}
-          <option value="{{ operation }}"{% if selected_operation == operation %} selected{% endif %}>{{ operation }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label class="operations-payload"><span>Payload JSON</span>
-      <textarea id="operations-payload" name="payload_json" rows="12" spellcheck="false">{{ payload_json }}</textarea>
-    </label>
-    <label><span>Mutation confirmation</span>
-      <input id="operations-confirmation" type="text" name="confirmation" autocomplete="off" placeholder="CONFIRM">
-    </label>
-    <button id="operations-run" type="submit">Run operation</button>
+    <div class="operations-toolbar">
+      <label><span>Host</span>
+        <select id="operations-host" name="host_id">
+          <option value="" data-capabilities="">— none / all —</option>
+          {% for host in hosts %}
+            {% set hid = host.host_id %}
+            <option value="{{ hid }}" data-capabilities="{{ host.capabilities|sort|join(',') }}"{% if selected_host == hid %} selected{% endif %}>{{ host.label or host.hostname or hid }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label><span>Operation</span>
+        <select id="operations-operation" name="operation">
+          {% for operation in operations %}
+            <option value="{{ operation }}"{% if operation_capabilities.get(operation) %} data-required-capability="{{ operation_capabilities[operation] }}"{% endif %}{% if selected_operation == operation %} selected{% endif %}>{{ operation }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <fieldset class="operations-mode" aria-label="Payload mode">
+        <legend>Input</legend>
+        <label><input id="operations-payload-mode-typed" type="radio" name="payload_mode" value="typed"{% if payload_mode != 'advanced' %} checked{% endif %}> Typed</label>
+        <label><input id="operations-payload-mode-advanced" type="radio" name="payload_mode" value="advanced"{% if payload_mode == 'advanced' %} checked{% endif %}> Advanced JSON</label>
+      </fieldset>
+    </div>
+
+    <div id="operations-typed-fields" class="operations-typed" data-typed-fields>
+      <section class="operations-fields" data-operation-fields="hosts_list"><p class="muted">List registered hosts. No host selection required.</p></section>
+      <section class="operations-fields" data-operation-fields="host_capabilities" hidden><p class="muted">Read capabilities for the selected host.</p></section>
+      <section class="operations-fields" data-operation-fields="host_read" hidden>
+        <label><span>Path</span><input name="typed_read_path" value="{{ form_values.get('typed_read_path','') }}" placeholder="/etc/os-release"></label>
+        <label><span>Read operation</span><select name="typed_read_operation">{% for value in ('read','stat','list','search','project_snapshot','download') %}<option value="{{ value }}"{% if form_values.get('typed_read_operation','read') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label><span>Pattern</span><input name="typed_read_pattern" value="{{ form_values.get('typed_read_pattern','') }}" placeholder="*.log"></label>
+        <label><span>Max depth</span><input type="number" min="1" max="8" name="typed_read_max_depth" value="{{ form_values.get('typed_read_max_depth','') }}"></label>
+        <label><span>Max entries</span><input type="number" min="1" max="1000" name="typed_read_max_entries" value="{{ form_values.get('typed_read_max_entries','') }}"></label>
+        <label><span>Max bytes</span><input type="number" min="1" name="typed_read_max_bytes" value="{{ form_values.get('typed_read_max_bytes','') }}"></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="host_exec" hidden>
+        <label class="operations-wide"><span>Arguments · one per line</span><textarea name="typed_exec_argv" rows="5" placeholder="hostname&#10;-f">{{ form_values.get('typed_exec_argv','') }}</textarea></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="host_script_run" hidden>
+        <label><span>Interpreter</span><input name="typed_script_interpreter" value="{{ form_values.get('typed_script_interpreter','') }}" placeholder="python3"></label>
+        <label class="operations-wide"><span>Script</span><textarea name="typed_script_content" rows="8">{{ form_values.get('typed_script_content','') }}</textarea></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="host_edit" hidden>
+        <label><span>Path</span><input name="typed_edit_path" value="{{ form_values.get('typed_edit_path','') }}"></label>
+        <label><span>Edit operation</span><select name="typed_edit_operation">{% for value in ('write','append','replace','copy','move','delete','chmod','chown','upload') %}<option value="{{ value }}"{% if form_values.get('typed_edit_operation','write') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label class="operations-wide"><span>Content</span><textarea name="typed_edit_content" rows="5">{{ form_values.get('typed_edit_content','') }}</textarea></label>
+        <label><span>Replace old text</span><input name="typed_edit_old" value="{{ form_values.get('typed_edit_old','') }}"></label>
+        <label><span>Destination</span><input name="typed_edit_destination" value="{{ form_values.get('typed_edit_destination','') }}"></label>
+        <label><span>Recovery backup</span><input name="typed_edit_backup_path" value="{{ form_values.get('typed_edit_backup_path','') }}"></label>
+        <label><span>Mode</span><input name="typed_edit_file_mode" value="{{ form_values.get('typed_edit_file_mode','') }}" placeholder="0600"></label>
+        <label><span>UID</span><input type="number" min="0" name="typed_edit_uid" value="{{ form_values.get('typed_edit_uid','') }}"></label>
+        <label><span>GID</span><input type="number" min="0" name="typed_edit_gid" value="{{ form_values.get('typed_edit_gid','') }}"></label>
+        <label class="operations-wide"><span>Upload base64</span><textarea name="typed_edit_content_base64" rows="5">{{ form_values.get('typed_edit_content_base64','') }}</textarea></label>
+        <label><span>SHA-256</span><input name="typed_edit_sha256" value="{{ form_values.get('typed_edit_sha256','') }}"></label>
+        <label class="operations-check"><input type="checkbox" name="typed_edit_overwrite" value="on"{% if form_values.get('typed_edit_overwrite') %} checked{% endif %}><span>Overwrite destination</span></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="host_service" hidden>
+        <label><span>Service</span><input name="typed_service_name" value="{{ form_values.get('typed_service_name','') }}" placeholder="sentinel-agent"></label>
+        <label><span>Action</span><select name="typed_service_action">{% for value in ('status','is-active','is-enabled','start','stop','restart','reload') %}<option value="{{ value }}"{% if form_values.get('typed_service_action','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="host_git" hidden>
+        <label><span>Repository</span><input name="typed_git_path" value="{{ form_values.get('typed_git_path','') }}" placeholder="/opt/repo"></label>
+        <label><span>Git operation</span><select name="typed_git_operation">{% for value in ('status','diff','log','rev-parse','add','commit','apply-patch') %}<option value="{{ value }}"{% if form_values.get('typed_git_operation','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label class="operations-wide"><span>Paths · one per line</span><textarea name="typed_git_paths" rows="4">{{ form_values.get('typed_git_paths','') }}</textarea></label>
+        <label><span>Commit message</span><input name="typed_git_message" value="{{ form_values.get('typed_git_message','') }}"></label>
+        <label><span>Log limit</span><input type="number" min="1" max="100" name="typed_git_limit" value="{{ form_values.get('typed_git_limit','') }}"></label>
+        <label><span>Ref</span><input name="typed_git_ref" value="{{ form_values.get('typed_git_ref','') }}" placeholder="HEAD"></label>
+        <label class="operations-check"><input type="checkbox" name="typed_git_staged" value="on"{% if form_values.get('typed_git_staged') %} checked{% endif %}><span>Staged diff</span></label>
+        <label class="operations-wide"><span>Patch</span><textarea name="typed_git_patch" rows="10">{{ form_values.get('typed_git_patch','') }}</textarea></label>
+      </section>
+      <section class="operations-fields" data-operation-fields="job_get" hidden><label><span>Job ID</span><input name="typed_job_id" value="{{ form_values.get('typed_job_id','') }}"></label></section>
+      <section class="operations-fields" data-operation-fields="audit_recent" hidden>
+        <label><span>Operation filter</span><input name="typed_audit_operation" value="{{ form_values.get('typed_audit_operation','') }}"></label>
+        <label><span>Limit</span><input type="number" min="1" name="typed_audit_limit" value="{{ form_values.get('typed_audit_limit','10') }}"></label>
+      </section>
+      <div class="operations-common" data-operation-common>
+        <label><span>Timeout seconds</span><input type="number" min="0.001" step="any" name="typed_timeout_seconds" value="{{ form_values.get('typed_timeout_seconds','') }}"></label>
+        <label><span>Operation key</span><input name="typed_operation_key" value="{{ form_values.get('typed_operation_key','') }}" placeholder="retry-safe key"></label>
+      </div>
+    </div>
+
+    <details id="operations-advanced-json" class="operations-advanced"{% if payload_mode == 'advanced' %} open{% endif %}>
+      <summary>Advanced JSON · same server-side validation</summary>
+      <label class="operations-payload"><span>Payload JSON</span>
+        <textarea id="operations-payload" name="payload_json" rows="12" spellcheck="false">{{ payload_json }}</textarea>
+      </label>
+    </details>
+    <div class="operations-submit-row">
+      <label><span>Mutation confirmation</span><input id="operations-confirmation" type="text" name="confirmation" autocomplete="off" placeholder="CONFIRM"></label>
+      <button id="operations-run" type="submit">Run operation</button>
+    </div>
   </form>
 </section>
 <section id="operations-contract" class="panel-card" aria-label="Operation payload examples">
