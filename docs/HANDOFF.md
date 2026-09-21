@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-22 CTO continuation — independent break-glass recovery acceptance closure
+
+- Exact pushed acceptance commit: `b14f829001940847c9ecd9c0aa81552f18e41db4` (`test(release): pin independent break-glass recovery`) on `feature/m5b-policy-manager`. Production code was unchanged; this slice adds acceptance evidence for the already-installed standalone root-only break-glass toolset.
+- Hub recovery is proven without SentinelX, MCP, network, or a working Hub runtime: the installed `/usr/local/lib/sentinel-bs-breakglass` copy rejects a corrupted current release, verifies an exact installed 40-SHA previous release manifest, atomically reactivates it via `reinstall-release`, and then passes `check`. Audit JSONL records failed check → successful reinstall → successful check and contains only bounded action/result/role/release id fields.
+- Agent recovery is proven for a bad but structurally intact installed release without SentinelX: after A→B install, B is made manifest-invalid while its current validator runtime remains available; standalone break-glass rejects B, reactivates verified A under the policy transaction lock, preserves Agent config bytes, and passes post-recovery check. This preserves the existing rollback safety rule that the current hardened Agent runtime validates file-path authorization before switching to an older parser.
+- Explicit fail-closed boundary retained: if the current Agent release runtime itself is physically destroyed (for example `current/venv/bin/python` missing), rollback does not bypass the current-runtime file-path safety validation. That case is intentionally NOT treated as automatically recoverable because weakening it could permit rollback to widen file policy authorization.
+- Verification: Hub standalone recovery `1/1 PASS` x2; Agent standalone recovery `1/1 PASS` x2; complete break-glass tests `9/9 PASS` x2; affected release/break-glass bundle `116/116 PASS` x2; full source `900/900 PASS` on Python 3.12 and `900/900 PASS` on Python 3.13; `git diff --check` PASS. The immediately preceding unchanged production source hygiene (`pip check`, compileall, systemd verify) remains valid.
+- Production mutation: NONE. Current feature branch is not deployed, Policy Manager remains OFF, `RELEASE_READY=NOT_VERIFIED`.
+- **FIRST UNEXECUTED SOURCE STEP:** deterministic A/B + offline install/upgrade/rollback lifecycle acceptance. Audit existing installer/release tests first; add only missing acceptance coverage unless a real implementation gap is proven.
+
 ## 2026-09-22 CTO continuation — Task 7C2b Hub policy-authority rotation source closure
 
 - Repo/worktree/branch: `llipinsk82-rgb/Sentinel_BS`, `/opt/bs-sandbox/Sentinel_BS-local/.worktrees/m5b-policy-manager`, `feature/m5b-policy-manager`. Exact pushed branch HEAD independently verified through GitHub: `f9f46eb70c3686108edf29f012ccb7baea2cd546` (`feat(trust): complete authority rotation campaign`). Intentional `.sentinel-edit-backups/` and `.bak.*` remain untracked recovery material; never reset/clean/delete them.
