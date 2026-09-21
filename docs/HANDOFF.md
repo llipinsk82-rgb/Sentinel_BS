@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-21 CTO continuation — Task 6B1 reported control state + warnings
+
+- Exact pushed source commit: `e72dc9ad05647b880a9d5d1faca73a2d466cbc25` (`feat(telemetry): add control-state warnings`) on `feature/m5b-policy-manager`; local/origin matched immediately after push. Recovery `.bak.*` / `.sentinel-edit-backups/` remain intentionally untracked and MUST NOT be cleaned/reset/deleted.
+- Extended the existing bounded telemetry envelope with nested `HostConfigSummaryPayload` sourced from the already-loaded `AgentConfigSnapshot`: canonical config digest, allowed command/path/service counts and Policy Manager compatibility. This is explicitly **reported config state**, not root-attested Policy Manager state; the Host Detail label is `Reported config` to prevent trust-boundary confusion.
+- HELLO includes the config summary from the current snapshot and HEARTBEAT refreshes it from the runtime's latest loaded snapshot, so config reloads become visible without adding a new MCP/control path. The nested schema is strict/extra-forbid, digest-constrained and count-bounded.
+- Added compact Control visibility: reported config digest (12-char display), policy counts, Policy Manager compatibility and Agent-vs-Hub package version alignment. This is version visibility only; actual update availability/action/rollback remains Task 7.
+- Added deterministic operator warnings only: online telemetry unavailable/stale (>30s; normal heartbeat default 10s), available RAM <10%, free root storage <10%, and Agent package version != Hub package version. Dashboard shows warning count; Host Detail lists exact warnings. No arbitrary thresholds/config knobs or new mutation paths were introduced.
+- TDD evidence: 6B1 core RED `3/3`; render RED `2/2`; final affected protocol/config/runtime/storage/registry/panel/package gate `81/81 PASS` on Python 3.12 and `81/81 PASS` on Python 3.13 in the required root read-context (service-account package copy still hits the known root-only breakglass permission boundary). Final exact full source gate `743/743 PASS` on Python 3.12 and `743/743 PASS` on Python 3.13. `pip check` x2, forced root-context compileall x2, `systemd-analyze verify`, and `git diff --check` PASS. Known Starlette/httpx deprecation warnings only.
+- Task 6 remains OPEN. NEXT source slice: 6B2 policy-listed service-health summary, bounded and read-only, without arbitrary shell or bypassing service policy. Production mutation: NONE; CT103 remains on prior production release; Policy Manager remains OFF; independent exact-head Codex review/release gate remains blocked by review quota; `RELEASE_READY=NOT_VERIFIED`.
+
 ## 2026-09-21 CTO continuation — Task 6A bounded host telemetry
 
 - Exact pushed source commit: `fe29a76be52cf7cbb8b129ab5004d5aa1cf269e1` (`feat(telemetry): publish bounded host metrics`) on `feature/m5b-policy-manager`, pushed to origin. Intentional `.bak.*` / `.sentinel-edit-backups/` recovery files remain untracked and MUST NOT be cleaned/reset/deleted.

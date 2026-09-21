@@ -130,12 +130,15 @@
 - [x] RED compact operator telemetry contract.
 - [ ] Publish/store bounded OS/kernel/arch/CPU/RAM/storage/uptime/release/policy summary.
   - [x] Slice 6A: bounded strict OS/kernel/arch/CPU/RAM/root-storage/uptime telemetry is published in HELLO + HEARTBEAT, persisted in host storage, exposed through the safe public host view, and rendered compactly on Dashboard/Host Detail. Legacy/no-telemetry hosts render `—` and remain compatible.
-  - [ ] Release/update state and policy/config digest + policy counts remain open for the next Task 6 slice.
+  - [x] Slice 6B1: heartbeat telemetry adds a bounded reported-config summary from the existing `AgentConfigSnapshot`: canonical config digest plus allowed command/path/service counts and Policy Manager compatibility. Dashboard/Host Detail compare Agent package version with Hub package version and expose deterministic freshness/resource/version warnings. This is reported state only, not root-attested Policy Manager state and not an update action.
+  - [ ] Service-health summary remains open for Slice 6B2. Actual update availability/action/rollback remains Task 7.
 - [ ] Render recent jobs/audit/service summary/update state and warnings.
   - [x] Existing recent jobs/audit remain rendered; Slice 6A adds telemetry freshness timestamp and compact system/resources views.
-  - [ ] Service-health summary, update state and actionable stale/resource/version warnings remain open.
-- [x] Slice 6A telemetry transport is fixed-schema/extra-forbid with bounded strings/int64 metrics and does not publish process data, environment, interfaces or arbitrary host fields.
-- [x] Slice 6A dual-runtime/full source gate: `740/740 PASS` on Python 3.12 and `740/740 PASS` on Python 3.13; affected telemetry/runtime/storage/panel/package gate `69/69 PASS` x2; pip/compileall/systemd/diff hygiene PASS.
+  - [x] Slice 6B1 adds compact reported-config/release alignment plus stale telemetry (>30s online), low available RAM (<10%), low free root storage (<10%) and Agent/Hub version mismatch warnings.
+  - [ ] Policy-listed service-health summary remains open.
+- [x] Task 6 telemetry transport remains fixed-schema/extra-forbid and does not publish process data, environment, interfaces, mounts, credentials or arbitrary host fields.
+- [x] Slice 6A full source gate: `740/740 PASS` x2; affected `69/69 PASS` x2; hygiene PASS.
+- [x] Slice 6B1 full source gate: `743/743 PASS` on Python 3.12 and `743/743 PASS` on Python 3.13; affected protocol/config/runtime/storage/panel/package gate `81/81 PASS` x2 in the required root read-context; pip/compileall/systemd/diff hygiene PASS.
 - [ ] Live 4-host browser acceptance and Hub/Agent rollout remain blocked by the independent exact-head review/release gate.
 
 ### Task 7: Lifecycle/update/enrollment completion
