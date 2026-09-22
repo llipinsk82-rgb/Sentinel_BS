@@ -1,3 +1,12 @@
+## 2026-09-22 CTO continuation — final pre-review live guard for e4957e1
+
+- Exact release source remains `e4957e1b4be7b77be4f9339331ad5b1164b2f63b`; deterministic RC remains `/opt/bs-sandbox/sentinel-bs-e4957e1b4be7-linux-x86_64.tar.gz`, SHA-256 `fc23a5db8be0eee3264c966af0be7ff4679cd072faebb93434bb215a89a8df49`, size `49,502,781` bytes. No new RC was built after this source stabilized.
+- Fresh source verification before the independent-review gate: full `947/947 PASS` on Python 3.12 and `947/947 PASS` on Python 3.13; `pip check` x2, external-cache `compileall` x2, `systemd-analyze verify`, and `git diff --check` PASS. Known Starlette/httpx + AnyIO deprecations and unrelated Veeam `/var/run` warning only.
+- Fresh read-only production guard: CT103 is running; `sentinel-bs-hub` active; local `/healthz` HTTP 200; live Hub release remains `e1513975c3657707d6e998835d7eba01b90201a8`; Policy Manager remains `off`; Hub DB reports `4/4` hosts online with fresh heartbeats, `policy_applies_total=0`, and `active jobs=0`; CT103 `/` has about `2.0 GiB` free / `74%` used. Proxmox remains on `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c`, has 5 release directories, and about `1.1 GiB` free / `95%` used.
+- `docs/M7_DAILY_MATRIX.md` was refreshed only with those verified read-only facts and the current `e4957e1...` RC metadata. No production backup, cleanup, deploy, restart, Policy Manager enablement, or release deletion was performed.
+- Codex quota is no longer treated as a project-wide blocker. Work continues without Codex; however, production rollout still requires exactly one fresh independent whole-branch review against the final exact feature HEAD with no new current BLOCKER/IMPORTANT.
+- `RELEASE_READY=NOT_VERIFIED`; rollout remains frozen until that review clears. Policy Manager remains OFF and SentinelX remains ON.
+
 ## 2026-09-22 CTO continuation — deterministic RC for source e4957e1
 
 - Autonomous source audit reached a stable checkpoint after the reconnect-status lifecycle fix. No additional proven current BLOCKER/IMPORTANT was found in the remaining durable-state/audit boundary scan; speculative cancellation-only paths were not changed without concrete failing evidence.
