@@ -1162,6 +1162,7 @@ class SQLiteStorage:
         attestation_key_id: str,
         credential_hash: str,
         recovery_blob: bytes,
+        audit_callback=None,
     ) -> bytes | None:
         if len(credential_hash) != 64 or any(ch not in "0123456789abcdef" for ch in credential_hash):
             raise ValueError("invalid credential hash")
@@ -1221,6 +1222,8 @@ class SQLiteStorage:
                 """,
                 (now.isoformat(), recovery_blob, credential_hash, token_hash),
             )
+            if audit_callback is not None:
+                audit_callback(connection)
             connection.commit()
             return recovery_blob
         except Exception:

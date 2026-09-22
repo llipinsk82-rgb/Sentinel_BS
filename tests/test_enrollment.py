@@ -662,6 +662,60 @@ def test_credential_recovery_http_requires_attestation_proof_and_is_retry_safe(t
 
 
 
+def test_credential_recovery_audit_failure_rolls_back_rotation(tmp_path, monkeypatch) -> None:
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.enrollment import secret_hash
+    from sentinel_bs_shared.credential_recovery import credential_recovery_message
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(storage=storage, policy_authority_public_key=_raw_public_key(authority))
+    host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    host_key_id = key_id_for_public_key(host_key.public_key())
+    enrolled = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(),
+        "credential-audit-atomic.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(host_key),
+        attestation_key_id=host_key_id,
+    )
+    token = app.state.enrollment.create_credential_recovery_token(enrolled.host_id)
+    signature = b64u(host_key.sign(credential_recovery_message(enrolled.host_id, token)))
+
+    def fail_audit(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated audit persistence failure")
+
+    monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", fail_audit)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/api/credential/recover",
+            json={
+                "token": token,
+                "host_id": enrolled.host_id,
+                "attestation_key_id": host_key_id,
+                "signature_b64u": signature,
+            },
+        )
+
+    assert response.status_code == 500
+    host = storage.get_host(enrolled.host_id)
+    assert host is not None
+    assert host.credential_hash == secret_hash(enrolled.credential)
+    with sqlite3.connect(storage.path) as connection:
+        consumed_at = connection.execute(
+            "SELECT consumed_at FROM credential_recovery_tokens WHERE token_hash = ?",
+            (secret_hash(token),),
+        ).fetchone()[0]
+    assert consumed_at is None
+    assert app.state.jobs.audit.recent(host_id=enrolled.host_id, limit=20) == []
+
+
+
 def _attestation_rotation_fixture(tmp_path):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sentinel_bs_shared.policy_crypto import key_id_for_public_key

@@ -298,6 +298,7 @@ class EnrollmentService:
         *,
         attestation_key_id: str,
         signature: bytes,
+        audit_callback=None,
     ) -> CredentialRecoveryResult:
         if not token or not isinstance(signature, bytes) or len(signature) != 64:
             raise EnrollmentError("invalid credential recovery")
@@ -321,6 +322,7 @@ class EnrollmentService:
             attestation_key_id=trust.attestation_key_id,
             credential_hash=secret_hash(credential),
             recovery_blob=proposed_blob,
+            audit_callback=audit_callback,
         )
         if committed is None:
             raise EnrollmentError("invalid credential recovery")

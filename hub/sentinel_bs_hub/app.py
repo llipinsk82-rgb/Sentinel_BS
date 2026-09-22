@@ -519,12 +519,33 @@ def create_app(
         response: Response,
     ) -> CredentialRecoveryResponse:
         started = time.monotonic()
+        now = datetime.now(UTC)
+        job_id = f"lifecycle-{uuid4()}"
+        correlation_id = str(uuid4())
+
+        def audit_recovery(connection) -> None:
+            app.state.jobs.audit.append_in_transaction(
+                connection,
+                AuditEvent(
+                    timestamp=now.isoformat(),
+                    actor=f"host-root-proof:{request.attestation_key_id}",
+                    host_id=request.host_id,
+                    operation="credential_recover",
+                    args_summary={"attestation_key_id": request.attestation_key_id},
+                    job_id=job_id,
+                    result="success",
+                    duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    correlation_id=correlation_id,
+                ),
+            )
+
         try:
             result = app.state.enrollment.recover_credential(
                 request.token,
                 request.host_id,
                 attestation_key_id=request.attestation_key_id,
                 signature=_b64u_decode_64(request.signature_b64u),
+                audit_callback=audit_recovery,
             )
         except (EnrollmentError, ValueError) as exc:
             raise HTTPException(
@@ -534,20 +555,6 @@ def create_app(
         session_closed = await app.state.sessions.close(request.host_id, code=1008)
         if session_closed:
             app.state.registry.mark_reconnecting(request.host_id)
-        now = datetime.now(UTC)
-        app.state.jobs.audit.append(
-            AuditEvent(
-                timestamp=now.isoformat(),
-                actor=f"host-root-proof:{request.attestation_key_id}",
-                host_id=request.host_id,
-                operation="credential_recover",
-                args_summary={"attestation_key_id": request.attestation_key_id},
-                job_id=f"lifecycle-{uuid4()}",
-                result="success",
-                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                correlation_id=str(uuid4()),
-            )
-        )
         response.headers["Cache-Control"] = "no-store"
         return CredentialRecoveryResponse(
             host_id=result.host_id,
