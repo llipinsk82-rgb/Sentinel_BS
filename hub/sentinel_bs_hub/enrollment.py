@@ -612,6 +612,7 @@ class EnrollmentService:
         *,
         attestation_public_key: bytes,
         attestation_key_id: str,
+        audit_callback=None,
     ) -> None:
         authority_binding = self._authority_binding()
         binding = self._validate_attestation_binding(
@@ -628,6 +629,7 @@ class EnrollmentService:
             attestation_public_key=binding[0],
             attestation_key_id=binding[1],
             authority_key_id=binding[2],
+            audit_callback=audit_callback,
         )
         if not accepted:
             raise EnrollmentError("invalid trust migration token")

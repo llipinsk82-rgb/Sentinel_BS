@@ -490,6 +490,31 @@ def create_app(
 
     @app.post("/api/trust/migrate", response_model=TrustMigrationResponse)
     async def migrate_trust(request: TrustMigrationRequest) -> TrustMigrationResponse:
+        started = time.monotonic()
+        now = datetime.now(UTC)
+        job_id = f"trust-migrate-{uuid4()}"
+        correlation_id = str(uuid4())
+        authority_key_id = app.state.enrollment.authority_key_id
+
+        def audit_migration(connection) -> None:
+            app.state.jobs.audit.append_in_transaction(
+                connection,
+                AuditEvent(
+                    timestamp=now.isoformat(),
+                    actor="root:trust-migration",
+                    host_id=request.host_id,
+                    operation="trust_migrate",
+                    args_summary={
+                        "attestation_key_id": request.attestation_key_id,
+                        "authority_key_id": authority_key_id,
+                    },
+                    job_id=job_id,
+                    result="success",
+                    duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    correlation_id=correlation_id,
+                ),
+            )
+
         try:
             app.state.enrollment.bind_existing_host_trust(
                 request.token,
@@ -498,6 +523,7 @@ def create_app(
                     request.attestation_public_key_b64u
                 ),
                 attestation_key_id=request.attestation_key_id,
+                audit_callback=audit_migration,
             )
         except EnrollmentError as exc:
             raise HTTPException(

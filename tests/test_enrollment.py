@@ -279,6 +279,84 @@ def test_trust_migration_http_rejects_agent_credential_and_allows_exact_idempote
     assert binding.attestation_public_key == _raw_public_key(host_key)
 
 
+def test_trust_migration_audit_failure_rolls_back_binding_and_token(tmp_path, monkeypatch) -> None:
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    def b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(
+        storage=storage,
+        policy_authority_public_key=_raw_public_key(authority),
+    )
+    enrollment_token = app.state.enrollment.create_token()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        enrolled = client.post(
+            "/api/enroll",
+            json={
+                "token": enrollment_token,
+                "hostname": "legacy-audit.example",
+                "agent_version": "0.1.0",
+            },
+        ).json()
+        host_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+        request = {
+            "host_id": enrolled["host_id"],
+            "attestation_public_key_b64u": b64u(_raw_public_key(host_key)),
+            "attestation_key_id": key_id_for_public_key(host_key.public_key()),
+        }
+        migration_token = app.state.enrollment.create_trust_migration_token(enrolled["host_id"])
+        original_append = app.state.jobs.audit.append_in_transaction
+
+        def fail_audit(*_args, **_kwargs) -> None:
+            raise sqlite3.OperationalError("audit unavailable")
+
+        monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", fail_audit)
+        failed = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": migration_token},
+        )
+
+        assert failed.status_code == 500
+        assert storage.get_host_trust(enrolled["host_id"]) is None
+        with sqlite3.connect(storage.path) as connection:
+            row = connection.execute(
+                "SELECT consumed_at FROM trust_migration_tokens"
+            ).fetchone()
+        assert row == (None,)
+        assert app.state.jobs.audit.recent(
+            host_id=enrolled["host_id"], operation="trust_migrate", limit=20
+        ) == []
+
+        monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", original_append)
+        accepted = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": migration_token},
+        )
+        replay = client.post(
+            "/api/trust/migrate",
+            json={**request, "token": migration_token},
+        )
+
+    assert accepted.status_code == 200
+    assert replay.status_code == 200
+    binding = storage.get_host_trust(enrolled["host_id"])
+    assert binding is not None
+    assert binding.attestation_public_key == _raw_public_key(host_key)
+    events = app.state.jobs.audit.recent(
+        host_id=enrolled["host_id"], operation="trust_migrate", limit=20
+    )
+    assert len(events) == 1
+    assert events[0].result == "success"
+    assert events[0].args_summary["attestation_key_id"] == request["attestation_key_id"]
+    assert "token" not in str(events[0])
+
+
 def test_trust_migration_token_ttl_is_short_and_bounded(tmp_path) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 

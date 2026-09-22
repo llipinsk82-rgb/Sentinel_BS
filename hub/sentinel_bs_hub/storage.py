@@ -1257,6 +1257,7 @@ class SQLiteStorage:
         attestation_public_key: bytes,
         attestation_key_id: str,
         authority_key_id: str,
+        audit_callback=None,
     ) -> bool:
         connection = self._connect()
         try:
@@ -1325,6 +1326,8 @@ class SQLiteStorage:
                 "UPDATE trust_migration_tokens SET consumed_at = ? WHERE token_hash = ?",
                 (now.isoformat(), token_hash),
             )
+            if audit_callback is not None:
+                audit_callback(connection)
             connection.commit()
             return True
         except Exception:
