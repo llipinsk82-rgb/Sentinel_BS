@@ -287,6 +287,9 @@ class JobBroker:
                     if row is not None:
                         rows.append(row)
             for row in rows:
+                pending_retry = self._terminal_retry_tasks.get(str(row["job_id"]))
+                if pending_retry is not None and not pending_retry.done():
+                    continue
                 updated = connection.execute(
                     """
                     UPDATE jobs

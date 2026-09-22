@@ -924,3 +924,74 @@ async def test_pending_terminal_retry_preserves_first_result_against_conflicting
     events = broker.audit.recent(host_id=identity.host_id)
     assert len(events) == 1
     assert events[0].result == JobStatus.SUCCESS.value
+
+
+@pytest.mark.asyncio
+async def test_pending_lifecycle_result_wins_over_disconnect_finalization(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "e" * 40, "archive_sha256": "f" * 64},
+        actor="cf-access:owner-sub",
+        timeout_seconds=420,
+        correlation_id="lifecycle-result-before-disconnect",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    result = Envelope.new(
+        MessageType.JOB_RESULT,
+        host_id=identity.host_id,
+        job_id=job.job_id,
+        payload=JobResultPayload(
+            status="success",
+            exit_code=0,
+            stdout="updated",
+            stderr="",
+            truncated=False,
+            duration_ms=10,
+        ).model_dump(),
+    )
+    original_append = broker.audit.append_in_transaction
+    append_calls = 0
+
+    def flaky_audit(connection, event):
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 1:
+            raise sqlite3.OperationalError("simulated terminal audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+
+    pending = broker.handle_result(result)
+    assert pending.status is JobStatus.RUNNING
+    assert job.job_id in broker._terminal_retry_tasks
+
+    assert broker.fail_lifecycle_jobs_for_disconnect(identity.host_id) == 0
+
+    for _ in range(100):
+        current = broker.get(job.job_id)
+        if current is not None and current.status is JobStatus.SUCCESS:
+            break
+        await asyncio.sleep(0.01)
+
+    done = broker.get(job.job_id)
+    assert done is not None
+    assert done.status is JobStatus.SUCCESS
+    assert done.stdout == "updated"
+    assert done.error_code is None
+    events = [
+        event for event in broker.audit.recent(host_id=identity.host_id)
+        if event.job_id == job.job_id
+    ]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.SUCCESS.value
