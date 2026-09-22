@@ -440,6 +440,9 @@ class JobBroker:
             raise JobProtocolError("invalid job_result") from exc
         if job.status in FINAL_JOB_STATUSES:
             return job
+        pending_retry = self._terminal_retry_tasks.get(job.job_id)
+        if pending_retry is not None and not pending_retry.done():
+            return job
         if job.status not in {JobStatus.DISPATCHED, JobStatus.RUNNING}:
             raise JobProtocolError("job_result in invalid state")
 

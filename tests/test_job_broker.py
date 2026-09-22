@@ -843,3 +843,84 @@ async def test_terminal_retry_survives_transient_preflight_read_failure(tmp_path
     assert jobs[0].status is JobStatus.FAILED
     assert jobs[0].error_code == "dispatch_failed"
     assert append_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_pending_terminal_retry_preserves_first_result_against_conflicting_duplicate(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "ok"]},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="first-terminal-result-wins",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    success_result = Envelope.new(
+        MessageType.JOB_RESULT,
+        host_id=identity.host_id,
+        job_id=job.job_id,
+        payload=JobResultPayload(
+            status="success",
+            exit_code=0,
+            stdout="first",
+            stderr="",
+            truncated=False,
+            duration_ms=1,
+        ).model_dump(),
+    )
+    conflicting_result = Envelope.new(
+        MessageType.JOB_RESULT,
+        host_id=identity.host_id,
+        job_id=job.job_id,
+        payload=JobResultPayload(
+            status="failed",
+            exit_code=1,
+            stdout="second",
+            stderr="conflicting duplicate",
+            truncated=False,
+            duration_ms=2,
+            error_code="duplicate_conflict",
+        ).model_dump(),
+    )
+    original_append = broker.audit.append_in_transaction
+    append_calls = 0
+
+    def flaky_audit(connection, event):
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+
+    first = broker.handle_result(success_result)
+    assert first.status is JobStatus.RUNNING
+    second = broker.handle_result(conflicting_result)
+    assert second.status is JobStatus.RUNNING
+
+    for _ in range(100):
+        current = broker.get(job.job_id)
+        if current is not None and current.status is JobStatus.SUCCESS:
+            break
+        await asyncio.sleep(0.01)
+
+    done = broker.get(job.job_id)
+    assert done is not None
+    assert done.status is JobStatus.SUCCESS
+    assert done.stdout == "first"
+    assert done.error_code is None
+    events = broker.audit.recent(host_id=identity.host_id)
+    assert len(events) == 1
+    assert events[0].result == JobStatus.SUCCESS.value
