@@ -993,7 +993,10 @@ def create_app(
         finally:
             if connected_host_id is not None and session_handle is not None:
                 if app.state.sessions.disconnect(connected_host_id, session_handle):
-                    app.state.registry.mark_reconnecting(connected_host_id)
+                    try:
+                        app.state.jobs.fail_lifecycle_jobs_for_disconnect(connected_host_id)
+                    finally:
+                        app.state.registry.mark_reconnecting(connected_host_id)
 
     # Mount the read-only panel before the MCP catch-all so /panel remains
     # isolated from the MCP child application.

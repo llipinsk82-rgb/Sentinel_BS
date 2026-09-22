@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from sentinel_bs_hub.app import create_app
+from sentinel_bs_hub.jobs import JobStatus
 from sentinel_bs_hub.models import HostStatus
 from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, HelloPayload, MessageType
@@ -302,3 +303,31 @@ def test_credential_recovery_fences_old_session_and_only_new_credential_reconnec
             assert Envelope.model_validate_json(new_ws.receive_text()).message_type is MessageType.PONG
 
     assert storage.get_host_trust(enrolled.host_id) == original_trust
+
+
+def test_authenticated_disconnect_finalizes_active_lifecycle_job(tmp_path) -> None:
+    app, _storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(_hello(host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+            job = app.state.jobs.store.create(
+                host_id=host_a.host_id,
+                operation="lifecycle_update",
+                args_summary={"release_id": "e" * 40, "archive_sha256": "f" * 64},
+                actor="cf-access:owner-sub",
+                timeout_seconds=420,
+                correlation_id="disconnect-lifecycle",
+            )
+            app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+            app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+        failed = app.state.jobs.get(job.job_id)
+        assert failed is not None
+        assert failed.status is JobStatus.FAILED
+        assert failed.error_code == "agent_disconnected_outcome_unknown"
+        events = [event for event in app.state.jobs.audit.recent(host_id=host_a.host_id) if event.job_id == job.job_id]
+        assert len(events) == 1
+        assert events[0].result == JobStatus.FAILED.value

@@ -127,6 +127,58 @@ class JobBroker:
                 recovered += 1
         return recovered
 
+    def fail_lifecycle_jobs_for_disconnect(self, host_id: str) -> int:
+        now = datetime.now(UTC).isoformat()
+        active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
+        failed = 0
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT job_id, host_id, operation, args_summary_json, actor,
+                       correlation_id
+                FROM jobs
+                WHERE host_id = ? AND operation = 'lifecycle_update'
+                  AND status IN (?, ?)
+                ORDER BY created_at, job_id
+                """,
+                (host_id, *active),
+            ).fetchall()
+            for row in rows:
+                updated = connection.execute(
+                    """
+                    UPDATE jobs
+                    SET status = ?, updated_at = ?,
+                        duration_ms = COALESCE(duration_ms, 0), error_code = ?
+                    WHERE job_id = ? AND status IN (?, ?)
+                    """,
+                    (
+                        JobStatus.FAILED.value,
+                        now,
+                        "agent_disconnected_outcome_unknown",
+                        row["job_id"],
+                        *active,
+                    ),
+                )
+                if updated.rowcount != 1:
+                    continue
+                self.audit.append_in_transaction(
+                    connection,
+                    AuditEvent(
+                        timestamp=now,
+                        actor=row["actor"],
+                        host_id=row["host_id"],
+                        operation=row["operation"],
+                        args_summary=json.loads(row["args_summary_json"]),
+                        job_id=row["job_id"],
+                        result=JobStatus.FAILED.value,
+                        duration_ms=0,
+                        correlation_id=row["correlation_id"],
+                    ),
+                )
+                failed += 1
+        return failed
+
     async def submit(
         self,
         host_id: str,

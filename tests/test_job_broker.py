@@ -531,3 +531,42 @@ async def test_idempotency_ledger_survives_new_broker_instance(tmp_path) -> None
     assert resumed.job_id == first.job_id
     assert fresh.get(first.job_id) is not None
     assert len(sessions.sent) == sent_before
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_disconnect_finalizes_active_attempt_and_retry_redispatches(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    kwargs = {
+        "actor": "cf-access:owner-sub",
+        "timeout_seconds": 420,
+        "idempotency_key": "lifecycle-update-disconnect-release-archive",
+        "retry_terminal_failures": True,
+    }
+    first = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "c" * 40, "archive_sha256": "d" * 64},
+        **kwargs,
+    )
+    broker.store.transition(first.job_id, JobStatus.RUNNING)
+
+    assert broker.fail_lifecycle_jobs_for_disconnect(identity.host_id) == 1
+    failed = broker.get(first.job_id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_code == "agent_disconnected_outcome_unknown"
+    events = [event for event in broker.audit.recent(host_id=identity.host_id) if event.job_id == first.job_id]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.FAILED.value
+
+    retry = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "c" * 40, "archive_sha256": "d" * 64},
+        **kwargs,
+    )
+    assert retry.job_id != first.job_id
+    assert retry.status is JobStatus.DISPATCHED
+    assert len(sessions.sent) == 2

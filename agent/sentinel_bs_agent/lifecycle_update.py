@@ -208,6 +208,8 @@ def apply_staged_agent_update(
                 Path(temp_dir),
                 release_id=release,
             )
+            if installer_runner is None and current_release_id() == release:
+                return release
             installed = Path(runner(source))
     except LifecycleUpdateError:
         raise

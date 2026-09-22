@@ -113,3 +113,25 @@ def test_apply_staged_agent_update_rejects_symlink_members(tmp_path) -> None:
             expected_gid=os.getegid(),
             installer_runner=lambda _source: pytest.fail("installer must not run"),
         )
+
+
+def test_apply_staged_agent_update_retry_is_success_when_requested_release_is_already_current(
+    tmp_path, monkeypatch
+) -> None:
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+
+    release_id = "f" * 40
+    _archive, digest = _staged_archive(tmp_path, release_id)
+    monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: release_id)
+
+    def installer_must_not_run(_source: Path) -> Path:
+        pytest.fail("already-selected exact release must not be reinstalled")
+
+    monkeypatch.setattr(lifecycle_module, "_default_installer_runner", installer_must_not_run)
+    assert apply_staged_agent_update(
+        release_id,
+        digest,
+        staging_dir=tmp_path,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+    ) == release_id
