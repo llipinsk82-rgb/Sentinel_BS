@@ -28,24 +28,35 @@ class _ResizableAdmissionGate:
             raise ValueError("limit must be positive")
         self._limit = limit
         self._active = 0
-        self._waiters: deque[asyncio.Future[None]] = deque()
+        self._exclusive_active = False
+        self._waiters: deque[tuple[asyncio.Future[None], bool]] = deque()
 
     @property
     def limit(self) -> int:
         return self._limit
 
     async def acquire(self) -> None:
+        await self._acquire(exclusive=False)
+
+    async def acquire_exclusive(self) -> None:
+        await self._acquire(exclusive=True)
+
+    async def _acquire(self, *, exclusive: bool) -> None:
         future = asyncio.get_running_loop().create_future()
-        self._waiters.append(future)
+        waiter = (future, exclusive)
+        self._waiters.append(waiter)
         self._drain()
         try:
             await future
         except BaseException:
             if future.done() and not future.cancelled():
-                self.release()
+                if exclusive:
+                    self.release_exclusive()
+                else:
+                    self.release()
             else:
                 try:
-                    self._waiters.remove(future)
+                    self._waiters.remove(waiter)
                 except ValueError:
                     pass
                 self._drain()
@@ -57,6 +68,12 @@ class _ResizableAdmissionGate:
         self._active -= 1
         self._drain()
 
+    def release_exclusive(self) -> None:
+        if not self._exclusive_active:
+            raise RuntimeError("admission gate release without exclusive slot")
+        self._exclusive_active = False
+        self._drain()
+
     def resize(self, limit: int) -> None:
         if limit <= 0:
             raise ValueError("limit must be positive")
@@ -64,10 +81,23 @@ class _ResizableAdmissionGate:
         self._drain()
 
     def _drain(self) -> None:
-        while self._waiters and self._active < self._limit:
-            future = self._waiters.popleft()
+        if self._exclusive_active:
+            return
+        while self._waiters:
+            future, exclusive = self._waiters[0]
             if future.cancelled():
+                self._waiters.popleft()
                 continue
+            if exclusive:
+                if self._active != 0:
+                    return
+                self._waiters.popleft()
+                self._exclusive_active = True
+                future.set_result(None)
+                return
+            if self._active >= self._limit:
+                return
+            self._waiters.popleft()
             self._active += 1
             future.set_result(None)
 
@@ -123,7 +153,11 @@ class AgentJobRunner:
             await send(self._result_envelope(message, cached))
             return
 
-        await self._admission.acquire()
+        exclusive = dispatch.operation == "lifecycle_update"
+        if exclusive:
+            await self._admission.acquire_exclusive()
+        else:
+            await self._admission.acquire()
         try:
             cached = self._cache.get(message.job_id)
             if cached is not None:
@@ -165,7 +199,10 @@ class AgentJobRunner:
             ):
                 await self._after_lifecycle_update()
         finally:
-            self._admission.release()
+            if exclusive:
+                self._admission.release_exclusive()
+            else:
+                self._admission.release()
 
     def _remember(self, job_id: str, payload: JobResultPayload) -> None:
         self._cache[job_id] = payload

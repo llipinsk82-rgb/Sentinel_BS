@@ -401,3 +401,155 @@ async def test_failed_lifecycle_update_does_not_run_restart_callback() -> None:
 
     assert called is False
     assert JobResultPayload.model_validate(sent[-1].payload).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_update_waits_for_concurrent_job_before_restart() -> None:
+    regular_started = asyncio.Event()
+    release_regular = asyncio.Event()
+    restart_active_regular: list[int] = []
+
+    class ConcurrentLifecycleExecutor:
+        def __init__(self) -> None:
+            self.active_regular = 0
+
+        def with_policy(self, policy):
+            return self
+
+        async def execute(self, request):
+            if request.operation == "exec":
+                self.active_regular += 1
+                regular_started.set()
+                try:
+                    await release_regular.wait()
+                finally:
+                    self.active_regular -= 1
+                return ExecutionResult(
+                    status=ExecutionStatus.SUCCESS,
+                    exit_code=0,
+                    stdout="regular done\n",
+                    stderr="",
+                    truncated=False,
+                    duration_ms=1,
+                )
+            assert request.operation == "lifecycle_update"
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + ("b" * 40) + '","restart_required":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    executor = ConcurrentLifecycleExecutor()
+
+    async def after_update() -> None:
+        restart_active_regular.append(executor.active_regular)
+
+    runner = AgentJobRunner(
+        executor,
+        max_parallel=2,
+        cache_size=8,
+        after_lifecycle_update=after_update,
+    )
+    sent: list[Envelope] = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    regular = asyncio.create_task(runner.handle_dispatch(_dispatch("job-regular"), send))
+    await regular_started.wait()
+    lifecycle = asyncio.create_task(
+        runner.handle_dispatch(
+            _dispatch(
+                "job-update-exclusive",
+                operation="lifecycle_update",
+                args={"release_id": "b" * 40, "archive_sha256": "c" * 64},
+                timeout=120,
+            ),
+            send,
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release_regular.set()
+    await asyncio.gather(regular, lifecycle)
+
+    assert restart_active_regular == [0]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_update_blocks_later_jobs_until_restart_callback_finishes() -> None:
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    order: list[str] = []
+
+    class OrderedExecutor:
+        def with_policy(self, policy):
+            return self
+
+        async def execute(self, request):
+            if request.operation == "lifecycle_update":
+                order.append("lifecycle")
+                return ExecutionResult(
+                    status=ExecutionStatus.SUCCESS,
+                    exit_code=0,
+                    stdout='{"release_id":"' + ("b" * 40) + '","restart_required":true}',
+                    stderr="",
+                    truncated=False,
+                    duration_ms=1,
+                )
+            label = str(request.args.get("label"))
+            order.append(label)
+            if label == "first":
+                first_started.set()
+                await release_first.wait()
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="ok\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    async def after_update() -> None:
+        order.append("restart")
+
+    runner = AgentJobRunner(
+        OrderedExecutor(),
+        max_parallel=2,
+        cache_size=8,
+        after_lifecycle_update=after_update,
+    )
+
+    async def send(_message: Envelope) -> None:
+        return None
+
+    first = asyncio.create_task(
+        runner.handle_dispatch(_dispatch("job-first", args={"label": "first"}), send)
+    )
+    await first_started.wait()
+    lifecycle = asyncio.create_task(
+        runner.handle_dispatch(
+            _dispatch(
+                "job-update-order",
+                operation="lifecycle_update",
+                args={"release_id": "b" * 40, "archive_sha256": "c" * 64},
+                timeout=120,
+            ),
+            send,
+        )
+    )
+    await asyncio.sleep(0)
+    later = asyncio.create_task(
+        runner.handle_dispatch(_dispatch("job-later", args={"label": "later"}), send)
+    )
+    await asyncio.sleep(0)
+    assert order == ["first"]
+
+    release_first.set()
+    await asyncio.gather(first, lifecycle, later)
+
+    assert order == ["first", "lifecycle", "restart", "later"]
