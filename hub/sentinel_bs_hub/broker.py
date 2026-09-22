@@ -70,6 +70,23 @@ class JobBroker:
         self.audit.initialize()
         self._terminal_retry_tasks: dict[str, asyncio.Task[None]] = {}
 
+    def _reserve_lifecycle_reconnect(self, host_id: str) -> None:
+        self.storage.set_host_status(host_id, HostStatus.RECONNECTING)
+
+    def _restore_online_after_failed_lifecycle(self, job: JobRecord) -> None:
+        if (
+            job.operation != "lifecycle_update"
+            or job.status is not JobStatus.FAILED
+            or not self.sessions.is_connected(job.host_id)
+        ):
+            return
+        try:
+            host = self.storage.get_host(job.host_id)
+            if host is not None and host.status is HostStatus.RECONNECTING:
+                self.storage.set_host_status(job.host_id, HostStatus.ONLINE)
+        except (sqlite3.Error, OSError):
+            return
+
     def _consume_terminal_retry(self, job_id: str, task: asyncio.Task[None]) -> None:
         if self._terminal_retry_tasks.get(job_id) is task:
             self._terminal_retry_tasks.pop(job_id, None)
@@ -94,7 +111,7 @@ class JobBroker:
                 current = self.store.get(job_id)
                 if current is None or current.status in FINAL_JOB_STATUSES:
                     return
-                self._transition_with_audit(
+                updated = self._transition_with_audit(
                     job_id,
                     status,
                     exit_code=exit_code,
@@ -104,6 +121,7 @@ class JobBroker:
                     duration_ms=duration_ms,
                     error_code=error_code,
                 )
+                self._restore_online_after_failed_lifecycle(updated)
                 return
             except asyncio.CancelledError:
                 raise
@@ -384,6 +402,8 @@ class JobBroker:
                 raise JobDispatchError("idempotency_conflict") from exc
             if not created:
                 return job
+        if operation == "lifecycle_update":
+            self._reserve_lifecycle_reconnect(host_id)
         dispatch = Envelope.new(
             MessageType.JOB_DISPATCH,
             host_id=host_id,
@@ -406,12 +426,13 @@ class JobBroker:
                 except (sqlite3.Error, OSError):
                     pass
             try:
-                self._transition_with_audit(
+                failed = self._transition_with_audit(
                     job.job_id,
                     JobStatus.FAILED,
                     error_code="dispatch_failed",
                     duration_ms=0,
                 )
+                self._restore_online_after_failed_lifecycle(failed)
             except (sqlite3.Error, OSError):
                 if not self._schedule_terminal_retry(
                     job.job_id,
@@ -453,7 +474,7 @@ class JobBroker:
         stdout = redact_text(payload.stdout)
         stderr = redact_text(payload.stderr)
         try:
-            return self._transition_with_audit(
+            updated = self._transition_with_audit(
                 job.job_id,
                 target,
                 exit_code=payload.exit_code,
@@ -463,6 +484,8 @@ class JobBroker:
                 duration_ms=payload.duration_ms,
                 error_code=payload.error_code,
             )
+            self._restore_online_after_failed_lifecycle(updated)
+            return updated
         except (sqlite3.Error, OSError):
             if not self._schedule_terminal_retry(
                 job.job_id,

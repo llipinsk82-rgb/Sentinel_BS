@@ -452,6 +452,7 @@ async def test_retryable_idempotency_reissues_after_terminal_failure(tmp_path, t
         **kwargs,
     )
     broker.store.transition(first.job_id, terminal_status, error_code="transient_failure")
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
 
     retry = await broker.submit(
         identity.host_id,
@@ -560,6 +561,7 @@ async def test_lifecycle_disconnect_finalizes_active_attempt_and_retry_redispatc
     events = [event for event in broker.audit.recent(host_id=identity.host_id) if event.job_id == first.job_id]
     assert len(events) == 1
     assert events[0].result == JobStatus.FAILED.value
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
 
     retry = await broker.submit(
         identity.host_id,
@@ -995,3 +997,205 @@ async def test_pending_lifecycle_result_wins_over_disconnect_finalization(tmp_pa
     ]
     assert len(events) == 1
     assert events[0].result == JobStatus.SUCCESS.value
+
+
+@pytest.mark.asyncio
+async def test_new_jobs_are_rejected_once_lifecycle_dispatch_is_queued(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    lifecycle_send_started = asyncio.Event()
+    release_lifecycle_send = asyncio.Event()
+    original_send = sessions.send
+
+    async def controlled_send(host_id: str, message: Envelope) -> None:
+        operation = str(message.payload.get("operation"))
+        if operation == "lifecycle_update":
+            sessions.sent.append((host_id, message))
+            lifecycle_send_started.set()
+            await release_lifecycle_send.wait()
+            return
+        await original_send(host_id, message)
+
+    monkeypatch.setattr(sessions, "send", controlled_send)
+    lifecycle_task = asyncio.create_task(
+        broker.submit(
+            identity.host_id,
+            "lifecycle_update",
+            {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+            actor="operator:test",
+            timeout_seconds=420,
+        )
+    )
+    await lifecycle_send_started.wait()
+
+    try:
+        with pytest.raises(JobDispatchError) as exc_info:
+            await broker.submit(
+                identity.host_id,
+                "exec",
+                {"argv": ["echo", "later"]},
+                actor="operator:test",
+                timeout_seconds=10,
+            )
+        assert exc_info.value.code == "host_reconnecting"
+        assert exc_info.value.retryable is True
+        assert len(sessions.sent) == 1
+    finally:
+        release_lifecycle_send.set()
+        await lifecycle_task
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_reserves_host_until_result_and_failure_restores_online(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "c" * 40, "archive_sha256": "d" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    failed = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="failed",
+                exit_code=None,
+                stdout="",
+                stderr="update failed",
+                truncated=False,
+                duration_ms=10,
+                error_code="installer_failed",
+            ).model_dump(),
+        )
+    )
+
+    assert failed.status is JobStatus.FAILED
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+
+
+@pytest.mark.asyncio
+async def test_successful_lifecycle_keeps_host_reconnecting_until_new_session(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "e" * 40, "archive_sha256": "f" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    done = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="success",
+                exit_code=0,
+                stdout="updated",
+                stderr="",
+                truncated=False,
+                duration_ms=10,
+            ).model_dump(),
+        )
+    )
+
+    assert done.status is JobStatus.SUCCESS
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_dispatch_failure_restores_online_when_session_stays_connected(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    async def fail_send(_host_id: str, _message: Envelope) -> None:
+        raise RuntimeError("send failed")
+
+    sessions.send = fail_send
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "lifecycle_update",
+            {"release_id": "9" * 40, "archive_sha256": "8" * 64},
+            actor="operator:test",
+            timeout_seconds=420,
+        )
+
+    assert exc_info.value.code == "dispatch_failed"
+    assert sessions.is_connected(identity.host_id)
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_timed_out_lifecycle_keeps_host_reconnecting_until_new_session(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "7" * 40, "archive_sha256": "6" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    timed_out = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="timed_out",
+                exit_code=None,
+                stdout="",
+                stderr="timeout",
+                truncated=False,
+                duration_ms=420000,
+                error_code="timeout",
+            ).model_dump(),
+        )
+    )
+
+    assert timed_out.status is JobStatus.TIMED_OUT
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
