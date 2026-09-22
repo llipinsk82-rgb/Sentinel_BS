@@ -407,6 +407,87 @@ async def test_lifecycle_disconnect_snapshot_failure_retries_without_stranding_j
     assert len(events) == 1
 
 
+@pytest.mark.asyncio
+async def test_lifecycle_disconnect_reconnecting_failure_retries_without_stranding_job(tmp_path, monkeypatch) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    storage.set_host_status(host_a.host_id, HostStatus.ONLINE)
+    handle = app.state.sessions.connect(host_a.host_id, object())
+    job = app.state.jobs.store.create(
+        host_id=host_a.host_id,
+        operation="lifecycle_update",
+        args_summary={"release_id": "5" * 40, "archive_sha256": "6" * 64},
+        actor="cf-access:owner-sub",
+        timeout_seconds=420,
+        correlation_id="disconnect-reconnecting-retry",
+    )
+    app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+    app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+    original_mark = app.state.registry.mark_reconnecting
+    calls = 0
+
+    def flaky_mark(host_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("simulated reconnect status failure")
+        return original_mark(host_id)
+
+    monkeypatch.setattr(app.state.registry, "mark_reconnecting", flaky_mark)
+
+    assert app.state.sessions.disconnect(host_a.host_id, handle) is True
+    assert app.state.sessions.is_connected(host_a.host_id) is False
+
+    for _ in range(100):
+        current = app.state.jobs.get(job.job_id)
+        host = storage.get_host(host_a.host_id)
+        if (
+            current is not None
+            and current.status is JobStatus.FAILED
+            and host is not None
+            and host.status is HostStatus.RECONNECTING
+        ):
+            break
+        await asyncio.sleep(0.01)
+
+    failed = app.state.jobs.get(job.job_id)
+    host = storage.get_host(host_a.host_id)
+    assert failed is not None and failed.status is JobStatus.FAILED
+    assert failed.error_code == "agent_disconnected_outcome_unknown"
+    assert host is not None and host.status is HostStatus.RECONNECTING
+    assert calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_disconnect_status_retry_does_not_downgrade_replacement_session(tmp_path, monkeypatch) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    storage.set_host_status(host_a.host_id, HostStatus.ONLINE)
+    old_handle = app.state.sessions.connect(host_a.host_id, object())
+
+    original_mark = app.state.registry.mark_reconnecting
+    calls = 0
+
+    def flaky_mark(host_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("simulated reconnect status failure")
+        return original_mark(host_id)
+
+    monkeypatch.setattr(app.state.registry, "mark_reconnecting", flaky_mark)
+
+    assert app.state.sessions.disconnect(host_a.host_id, old_handle) is True
+    replacement = app.state.sessions.connect(host_a.host_id, object())
+    storage.set_host_status(host_a.host_id, HostStatus.ONLINE)
+
+    await asyncio.sleep(0.1)
+
+    assert app.state.sessions.is_current(host_a.host_id, replacement) is True
+    host = storage.get_host(host_a.host_id)
+    assert host is not None and host.status is HostStatus.ONLINE
+    assert calls == 1
+
+
 def test_authenticated_disconnect_finalizes_active_lifecycle_job(tmp_path) -> None:
     app, _storage, host_a, _ = _app_and_two_hosts(tmp_path)
     headers = {"Authorization": f"Bearer {host_a.credential}"}

@@ -336,6 +336,16 @@ def create_app(
     ) -> None:
         delay = 0.05
         while True:
+            reconnect_ok = True
+            if not sessions.is_connected(host_id):
+                try:
+                    registry.mark_reconnecting(host_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    reconnect_ok = False
+
+            finalization_ok = True
             try:
                 if job_ids is None:
                     jobs.fail_lifecycle_jobs_for_disconnect(
@@ -343,12 +353,15 @@ def create_app(
                     )
                 else:
                     jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
-                return
             except asyncio.CancelledError:
                 raise
             except Exception:
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 5.0)
+                finalization_ok = False
+
+            if reconnect_ok and finalization_ok:
+                return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5.0)
 
     def _consume_lifecycle_disconnect_retry(task: asyncio.Task[object]) -> None:
         lifecycle_disconnect_tasks.discard(task)
@@ -356,21 +369,27 @@ def create_app(
             task.exception()
 
     def _on_agent_session_removed(host_id: str, _handle: SessionHandle) -> None:
-        registry.mark_reconnecting(host_id)
         disconnect_cutoff = datetime.now(UTC)
+        retry_needed = False
+        try:
+            registry.mark_reconnecting(host_id)
+        except Exception:
+            retry_needed = True
+
         try:
             job_ids = jobs.active_lifecycle_job_ids(host_id)
         except Exception:
             job_ids = None
+            retry_needed = True
         else:
-            if not job_ids:
-                return
-            try:
-                jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
-            except Exception:
-                pass
-            else:
-                return
+            if job_ids:
+                try:
+                    jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
+                except Exception:
+                    retry_needed = True
+
+        if not retry_needed:
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
