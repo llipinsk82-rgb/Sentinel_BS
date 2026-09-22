@@ -143,7 +143,11 @@ class JobBroker:
         return tuple(str(row["job_id"]) for row in rows)
 
     def fail_lifecycle_jobs_for_disconnect(
-        self, host_id: str, *, job_ids: tuple[str, ...] | None = None
+        self,
+        host_id: str,
+        *,
+        job_ids: tuple[str, ...] | None = None,
+        created_before: datetime | None = None,
     ) -> int:
         now = datetime.now(UTC).isoformat()
         active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
@@ -151,17 +155,31 @@ class JobBroker:
         with self.storage.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if job_ids is None:
-                rows = connection.execute(
-                    """
-                    SELECT job_id, host_id, operation, args_summary_json, actor,
-                           correlation_id
-                    FROM jobs
-                    WHERE host_id = ? AND operation = 'lifecycle_update'
-                      AND status IN (?, ?)
-                    ORDER BY created_at, job_id
-                    """,
-                    (host_id, *active),
-                ).fetchall()
+                if created_before is None:
+                    rows = connection.execute(
+                        """
+                        SELECT job_id, host_id, operation, args_summary_json, actor,
+                               correlation_id
+                        FROM jobs
+                        WHERE host_id = ? AND operation = 'lifecycle_update'
+                          AND status IN (?, ?)
+                        ORDER BY created_at, job_id
+                        """,
+                        (host_id, *active),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        """
+                        SELECT job_id, host_id, operation, args_summary_json, actor,
+                               correlation_id
+                        FROM jobs
+                        WHERE host_id = ? AND operation = 'lifecycle_update'
+                          AND status IN (?, ?)
+                          AND created_at <= ?
+                        ORDER BY created_at, job_id
+                        """,
+                        (host_id, *active, created_before.isoformat()),
+                    ).fetchall()
             else:
                 rows = []
                 for job_id in job_ids:

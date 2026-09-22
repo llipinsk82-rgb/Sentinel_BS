@@ -1,6 +1,6 @@
 import asyncio
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -570,3 +570,42 @@ async def test_lifecycle_disconnect_finalizes_active_attempt_and_retry_redispatc
     assert retry.job_id != first.job_id
     assert retry.status is JobStatus.DISPATCHED
     assert len(sessions.sent) == 2
+
+
+def test_lifecycle_disconnect_cutoff_does_not_finalize_later_job(tmp_path) -> None:
+    storage, identity, _sessions, broker = _setup(tmp_path)
+    old = broker.store.create(
+        host_id=identity.host_id,
+        operation="lifecycle_update",
+        args_summary={"release_id": "1" * 40, "archive_sha256": "2" * 64},
+        actor="cf-access:owner-sub",
+        timeout_seconds=420,
+        correlation_id="disconnect-cutoff-old",
+    )
+    broker.store.transition(old.job_id, JobStatus.DISPATCHED)
+    broker.store.transition(old.job_id, JobStatus.RUNNING)
+
+    cutoff = datetime.now(UTC)
+    later = broker.store.create(
+        host_id=identity.host_id,
+        operation="lifecycle_update",
+        args_summary={"release_id": "3" * 40, "archive_sha256": "4" * 64},
+        actor="cf-access:owner-sub",
+        timeout_seconds=420,
+        correlation_id="disconnect-cutoff-later",
+    )
+    broker.store.transition(later.job_id, JobStatus.DISPATCHED)
+    broker.store.transition(later.job_id, JobStatus.RUNNING)
+    with storage.connect() as connection:
+        connection.execute(
+            "UPDATE jobs SET created_at = ? WHERE job_id = ?",
+            ((cutoff + timedelta(seconds=1)).isoformat(), later.job_id),
+        )
+
+    assert broker.fail_lifecycle_jobs_for_disconnect(
+        identity.host_id, created_before=cutoff
+    ) == 1
+    failed = broker.get(old.job_id)
+    untouched = broker.get(later.job_id)
+    assert failed is not None and failed.status is JobStatus.FAILED
+    assert untouched is not None and untouched.status is JobStatus.RUNNING
