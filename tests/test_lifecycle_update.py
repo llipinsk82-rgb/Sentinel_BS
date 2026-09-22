@@ -135,3 +135,68 @@ def test_apply_staged_agent_update_retry_is_success_when_requested_release_is_al
         expected_uid=os.geteuid(),
         expected_gid=os.getegid(),
     ) == release_id
+
+
+def test_installer_timeout_removes_only_unselected_partial_release(tmp_path, monkeypatch) -> None:
+    import subprocess
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+
+    running_release = "1" * 40
+    requested_release = "2" * 40
+    releases = tmp_path / "releases"
+    running_root = releases / running_release
+    partial_root = releases / requested_release
+    running_root.mkdir(parents=True)
+    (running_root / "install.py").write_text("# installer\n", encoding="utf-8")
+    partial_root.mkdir()
+    write_manifest(partial_root, release_id=requested_release)
+    source = tmp_path / f"sentinel-bs-{requested_release[:12]}-linux-x86_64"
+    source.mkdir()
+    write_manifest(source, release_id=requested_release)
+
+    monkeypatch.setattr(lifecycle_module, "_RELEASES_DIR", releases)
+    monkeypatch.setattr(lifecycle_module, "running_release_id", lambda: running_release)
+    monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: running_release)
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(lifecycle_module.subprocess, "run", timeout)
+
+    with pytest.raises(LifecycleUpdateError, match="installer_failed"):
+        lifecycle_module._default_installer_runner(source)
+
+    assert running_root.is_dir()
+    assert not partial_root.exists()
+
+
+def test_installer_timeout_keeps_release_if_cutover_already_selected(tmp_path, monkeypatch) -> None:
+    import subprocess
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+
+    running_release = "3" * 40
+    requested_release = "4" * 40
+    releases = tmp_path / "releases"
+    running_root = releases / running_release
+    selected_root = releases / requested_release
+    running_root.mkdir(parents=True)
+    (running_root / "install.py").write_text("# installer\n", encoding="utf-8")
+    selected_root.mkdir()
+    write_manifest(selected_root, release_id=requested_release)
+    source = tmp_path / f"sentinel-bs-{requested_release[:12]}-linux-x86_64"
+    source.mkdir()
+    write_manifest(source, release_id=requested_release)
+
+    monkeypatch.setattr(lifecycle_module, "_RELEASES_DIR", releases)
+    monkeypatch.setattr(lifecycle_module, "running_release_id", lambda: running_release)
+    monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: requested_release)
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(lifecycle_module.subprocess, "run", timeout)
+
+    with pytest.raises(LifecycleUpdateError, match="installer_failed"):
+        lifecycle_module._default_installer_runner(source)
+
+    assert selected_root.is_dir()

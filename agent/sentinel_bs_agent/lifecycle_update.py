@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,6 +20,7 @@ _MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
 _MAX_MEMBERS = 20_000
 _INSTALL_TIMEOUT_SECONDS = LIFECYCLE_INSTALL_TIMEOUT_SECONDS
+_RELEASES_DIR = Path("/opt/sentinel-bs/releases")
 
 
 class LifecycleUpdateError(RuntimeError):
@@ -129,11 +131,46 @@ def _extract_verified_layout(
     return source
 
 
+def _source_release_id(source: Path) -> str:
+    try:
+        document = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise LifecycleUpdateError("release_manifest_invalid") from exc
+    if not isinstance(document, dict):
+        raise LifecycleUpdateError("release_manifest_invalid")
+    return _lower_hex(document.get("release_id"), 40)
+
+
+def _cleanup_unselected_timed_out_release(release_id: str) -> None:
+    if current_release_id() == release_id:
+        return
+    candidate = _RELEASES_DIR / release_id
+    try:
+        info = candidate.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    if not stat.S_ISDIR(info.st_mode) or candidate.is_symlink():
+        return
+    try:
+        manifest_release = _source_release_id(candidate)
+    except LifecycleUpdateError:
+        return
+    if manifest_release != release_id:
+        return
+    try:
+        shutil.rmtree(candidate)
+    except OSError:
+        return
+
+
 def _default_installer_runner(source: Path) -> Path:
+    requested_release = _source_release_id(source)
     running = running_release_id()
     if running is None:
         raise LifecycleUpdateError("running_release_unknown")
-    running_root = Path("/opt/sentinel-bs/releases") / running
+    running_root = _RELEASES_DIR / running
     installer = running_root / "install.py"
     try:
         info = installer.lstat()
@@ -163,7 +200,10 @@ def _default_installer_runner(source: Path) -> Path:
             timeout=_INSTALL_TIMEOUT_SECONDS,
             env=env,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        _cleanup_unselected_timed_out_release(requested_release)
+        raise LifecycleUpdateError("installer_failed") from exc
+    except OSError as exc:
         raise LifecycleUpdateError("installer_failed") from exc
     if completed.returncode != 0:
         raise LifecycleUpdateError("installer_failed")
