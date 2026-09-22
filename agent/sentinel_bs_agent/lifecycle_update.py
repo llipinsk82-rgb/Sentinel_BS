@@ -11,13 +11,14 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
+from sentinel_bs_shared.lifecycle import LIFECYCLE_INSTALL_TIMEOUT_SECONDS
 from sentinel_bs_shared.release_runtime import current_release_id, running_release_id
 
 
 _MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
 _MAX_MEMBERS = 20_000
-_INSTALL_TIMEOUT_SECONDS = 300
+_INSTALL_TIMEOUT_SECONDS = LIFECYCLE_INSTALL_TIMEOUT_SECONDS
 
 
 class LifecycleUpdateError(RuntimeError):

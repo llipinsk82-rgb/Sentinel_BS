@@ -608,7 +608,7 @@ async def test_privileged_client_uses_operation_timeout_for_lifecycle_update(tmp
             OperationRequest(
                 "lifecycle_update",
                 {"release_id": "a" * 40, "archive_sha256": "b" * 64},
-                timeout_seconds=120,
+                timeout_seconds=360,
             )
         )
     finally:
@@ -616,7 +616,7 @@ async def test_privileged_client_uses_operation_timeout_for_lifecycle_update(tmp
         await server.wait_closed()
 
     assert result.status is ExecutionStatus.SUCCESS
-    assert 120.0 in observed
+    assert any(timeout > 300 for timeout in observed)
 
 
 @pytest.mark.asyncio

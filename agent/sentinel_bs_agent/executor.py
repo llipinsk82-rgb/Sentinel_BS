@@ -17,12 +17,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+
 from .policy import LocalPolicy, PolicyDenied
 
 
 _MAX_DISCOVERY_SCAN_ENTRIES = 5000
 _MAX_INLINE_TRANSFER_BYTES = 512 * 1024
 _MAX_INLINE_GIT_PATCH_BYTES = 512 * 1024
+_MAX_GIT_ADD_PATHS = 128
 
 
 class ExecutionStatus(StrEnum):
@@ -169,7 +172,7 @@ class OperationExecutor:
             OperationRequest(
                 operation="lifecycle_update",
                 args={"release_id": release_id, "archive_sha256": archive_sha256},
-                timeout_seconds=self._effective_timeout(request.timeout_seconds),
+                timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             )
         )
 
@@ -1253,11 +1256,33 @@ class OperationExecutor:
             paths = request.args.get("paths")
             if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
                 raise ValueError("git add paths required")
+            if len(paths) > _MAX_GIT_ADD_PATHS:
+                raise ValueError("git add path limit exceeded")
             safe_paths = [self._safe_repo_relative(repo, value) for value in paths]
             timeout = self._effective_timeout(request.timeout_seconds)
+            deadline = time.monotonic() + timeout
+
+            def remaining_timeout() -> float | None:
+                remaining = deadline - time.monotonic()
+                return remaining if remaining > 0 else None
+
+            def timed_out() -> ExecutionResult:
+                return ExecutionResult(
+                    status=ExecutionStatus.TIMED_OUT,
+                    exit_code=None,
+                    stdout="",
+                    stderr="",
+                    truncated=False,
+                    duration_ms=self._duration_ms(started),
+                    error_code="timeout",
+                )
+
+            remaining = remaining_timeout()
+            if remaining is None:
+                return timed_out()
             object_format = await self._run_process(
                 base + ["rev-parse", "--show-object-format"],
-                timeout_seconds=timeout,
+                timeout_seconds=remaining,
             )
             if object_format.status is not ExecutionStatus.SUCCESS:
                 return object_format
@@ -1270,6 +1295,7 @@ class OperationExecutor:
                 return self._failure_result("invalid_git_object_format", started)
             zero_object_id = "0" * object_id_length
             index_info: list[bytes] = []
+            aggregate_bytes = 0
             for value in safe_paths:
                 try:
                     data, file_mode = self._read_git_stage_file(
@@ -1277,9 +1303,12 @@ class OperationExecutor:
                         limit=self.policy.limits.max_read_bytes,
                     )
                 except FileNotFoundError:
+                    remaining = remaining_timeout()
+                    if remaining is None:
+                        return timed_out()
                     tracked = await self._run_process(
                         base + ["ls-files", "--error-unmatch", "--", value],
-                        timeout_seconds=timeout,
+                        timeout_seconds=remaining,
                     )
                     if tracked.status is not ExecutionStatus.SUCCESS:
                         return tracked
@@ -1289,9 +1318,15 @@ class OperationExecutor:
                     continue
                 if data is None:
                     return self._failure_result("input_too_large", started)
+                aggregate_bytes += len(data)
+                if aggregate_bytes > self.policy.limits.max_read_bytes:
+                    return self._failure_result("input_too_large", started)
+                remaining = remaining_timeout()
+                if remaining is None:
+                    return timed_out()
                 hashed = await self._run_process(
                     base + ["hash-object", "-w", "--stdin"],
-                    timeout_seconds=timeout,
+                    timeout_seconds=remaining,
                     stdin=data,
                 )
                 if hashed.status is not ExecutionStatus.SUCCESS:
@@ -1305,9 +1340,12 @@ class OperationExecutor:
                 index_info.append(
                     f"{file_mode} {object_id}\t{value}".encode("utf-8") + b"\x00"
                 )
+            remaining = remaining_timeout()
+            if remaining is None:
+                return timed_out()
             return await self._run_process(
                 base + ["update-index", "-z", "--index-info"],
-                timeout_seconds=timeout,
+                timeout_seconds=remaining,
                 stdin=b"".join(index_info),
             )
         elif action == "commit":

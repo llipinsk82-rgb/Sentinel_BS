@@ -9,6 +9,8 @@ from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
 from .sessions import AgentSessionRegistry
@@ -80,7 +82,7 @@ class HostLifecycleService:
             "lifecycle_update",
             {"release_id": release_id, "archive_sha256": archive_sha256},
             actor=actor,
-            timeout_seconds=120,
+            timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             idempotency_key=(
                 f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
             ),

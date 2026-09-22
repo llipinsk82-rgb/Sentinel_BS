@@ -142,6 +142,6 @@ async def test_update_host_submits_idempotent_lifecycle_job(tmp_path) -> None:
         "archive_sha256": archive_sha256,
     }
     assert call["actor"] == "cf-access:owner-sub"
-    assert call["timeout_seconds"] == 120
+    assert call["timeout_seconds"] > 300
     assert isinstance(call["idempotency_key"], str)
     assert str(call["idempotency_key"]).startswith("lifecycle-update-")

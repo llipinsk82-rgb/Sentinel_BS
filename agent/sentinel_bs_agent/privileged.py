@@ -10,6 +10,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
 from sentinel_bs_shared.policy_crypto import (
     PolicyApplyAuthorizationV1,
     PolicyApplyAuthorizationV2,
@@ -199,11 +200,14 @@ class UnixPrivilegedClient:
         try:
             writer.write(encoded)
             await writer.drain()
-            response_timeout = (
-                10.0
-                if request.timeout_seconds is None
-                else min(300.0, max(10.0, float(request.timeout_seconds)))
-            )
+            if request.operation == "lifecycle_update":
+                response_timeout = LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+            else:
+                response_timeout = (
+                    10.0
+                    if request.timeout_seconds is None
+                    else min(300.0, max(10.0, float(request.timeout_seconds)))
+                )
             response = await asyncio.wait_for(reader.readline(), timeout=response_timeout)
             if not response or len(response) > MAX_RESPONSE_BYTES:
                 return _failure("invalid_helper_response", started=started)

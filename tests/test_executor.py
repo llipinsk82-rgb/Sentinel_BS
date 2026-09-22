@@ -1415,6 +1415,172 @@ async def test_git_add_does_not_execute_repo_configured_clean_filter(tmp_path) -
 
 
 @pytest.mark.asyncio
+async def test_git_add_rejects_excessive_path_count_before_spawning_git(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path, timeout=10)
+    repo = root / "repo-add-count"
+    repo.mkdir()
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    executor = OperationExecutor(policy)
+    spawned: list[list[str]] = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        spawned.append(argv)
+        if "--show-object-format" in argv:
+            stdout = "sha1\n"
+        elif "hash-object" in argv:
+            stdout = "a" * 40 + "\n"
+        else:
+            stdout = ""
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            truncated=False,
+            duration_ms=0,
+        )
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "add", "paths": ["a.txt"] * 129},
+            timeout_seconds=10,
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "invalid_request"
+    assert spawned == []
+
+
+@pytest.mark.asyncio
+async def test_git_add_bounds_aggregate_input_bytes(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path, timeout=10)
+    repo = root / "repo-add-bytes"
+    repo.mkdir()
+    (repo / "a.txt").write_bytes(b"a" * 80)
+    (repo / "b.txt").write_bytes(b"b" * 80)
+    executor = OperationExecutor(policy)
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        if "--show-object-format" in argv:
+            stdout = "sha1\n"
+        elif "hash-object" in argv:
+            stdout = "a" * 40 + "\n"
+        else:
+            stdout = ""
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            truncated=False,
+            duration_ms=0,
+        )
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "add", "paths": ["a.txt", "b.txt"]},
+            timeout_seconds=10,
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "input_too_large"
+
+
+@pytest.mark.asyncio
+async def test_git_add_uses_one_operation_wide_deadline(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path, timeout=10)
+    repo = root / "repo-add-deadline"
+    repo.mkdir()
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    (repo / "b.txt").write_text("b", encoding="utf-8")
+    executor = OperationExecutor(policy)
+    clock = [100.0]
+    observed_timeouts: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        observed_timeouts.append(float(timeout_seconds))
+        clock[0] += 1.0
+        if "--show-object-format" in argv:
+            stdout = "sha1\n"
+        elif "hash-object" in argv:
+            stdout = "a" * 40 + "\n"
+        else:
+            stdout = ""
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=stdout,
+            stderr="",
+            truncated=False,
+            duration_ms=0,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.executor.time.monotonic", fake_monotonic)
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "add", "paths": ["a.txt", "b.txt"]},
+            timeout_seconds=10,
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert len(observed_timeouts) >= 4
+    assert observed_timeouts[-1] < observed_timeouts[0]
+
+
+@pytest.mark.asyncio
+async def test_git_add_stops_when_operation_deadline_is_exhausted(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path, timeout=10)
+    repo = root / "repo-add-expired"
+    repo.mkdir()
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    executor = OperationExecutor(policy)
+    clock = [100.0]
+    calls = 0
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        nonlocal calls
+        calls += 1
+        clock[0] += 11.0
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout="sha1\n",
+            stderr="",
+            truncated=False,
+            duration_ms=0,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.executor.time.monotonic", fake_monotonic)
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    result = await executor.execute(
+        OperationRequest(
+            "git",
+            {"repo_path": str(repo), "action": "add", "paths": ["a.txt"]},
+            timeout_seconds=10,
+        )
+    )
+
+    assert result.status is ExecutionStatus.TIMED_OUT
+    assert result.error_code == "timeout"
+    assert calls == 1
+
+
+@pytest.mark.asyncio
 async def test_git_commit_disables_repo_configured_signing(tmp_path, monkeypatch) -> None:
     policy, root = _policy(tmp_path)
     repo = root / "repo-commit"
@@ -1529,7 +1695,10 @@ async def test_privileged_edit_rejects_fifo_without_blocking(tmp_path, mode, ext
 @pytest.mark.asyncio
 async def test_lifecycle_update_routes_only_through_privileged_helper(tmp_path) -> None:
     config = tmp_path / "lifecycle.yaml"
-    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    config.write_text(
+        "features:\n  lifecycle_update: true\nlimits:\n  max_timeout_seconds: 60\n",
+        encoding="utf-8",
+    )
     policy = ConfigManager(config).load().policy
     captured: list[OperationRequest] = []
 
@@ -1548,14 +1717,18 @@ async def test_lifecycle_update_routes_only_through_privileged_helper(tmp_path) 
     request = OperationRequest(
         "lifecycle_update",
         {"release_id": "b" * 40, "archive_sha256": "c" * 64},
-        timeout_seconds=120,
+        timeout_seconds=360,
     )
     result = await OperationExecutor(
         policy, privileged_client=FakePrivilegedClient()
     ).execute(request)
 
     assert result.status is ExecutionStatus.SUCCESS
-    assert captured == [request]
+    assert len(captured) == 1
+    assert captured[0].operation == "lifecycle_update"
+    assert captured[0].args == request.args
+    assert captured[0].timeout_seconds is not None
+    assert captured[0].timeout_seconds > 300
 
 
 @pytest.mark.asyncio
