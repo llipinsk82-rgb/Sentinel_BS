@@ -16,7 +16,7 @@ This document is the live-acceptance gate for M7 Task 8. It distinguishes fresh 
 
 Hub DB freshly reported all four hosts `online`: `proxmox`, `franek`, `os1`, `os2`. Their production capabilities are from the old release/config generation and therefore are baseline-only, not current-head acceptance evidence.
 
-Current Task-8 release source is `c118b7e4d6475394b96993e78e344c3bbdc8e95f`; the production Hub/Agents remain on the older releases listed above. Old-release success is baseline evidence only and is not current-source acceptance.
+Current Task-8 release source is `fa7c43cb108cc85b9b1290d08359fe3afd4424ef`; the production Hub/Agents remain on the older releases listed above. Old-release success is baseline evidence only and is not current-source acceptance.
 
 ## Current source profile drift
 
@@ -59,8 +59,8 @@ Policy Manager must remain OFF until owner subjects, CSRF secret and public orig
 
 ## Controlled rollout prerequisites and order
 
-1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. The exact `a4ce40b...` review is closed, but source/docs have advanced to the c118 RC checkpoint; one fresh whole-branch review of the resulting final docs/source HEAD is still required before production rollout.
-2. Exact deterministic release artifact for the current reviewed SHA, A/B byte-identical, manifest/package/offline install verified. Current source `c118b7e4...` has archive SHA-256 `dcfd94c83a02856ca80704d6cb09fff2ba43c3898c5702a03477c19401bf3fd6`; final rollout still requires the fresh exact docs/source review gate below to close.
+1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. The exact `9e2c08d...` review produced two current P1 audit-atomicity findings; both are TDD-fixed in exact source `fa7c43c...` and their threads are resolved. One fresh whole-branch review of the resulting final docs/source HEAD is still required before production rollout.
+2. Exact deterministic release artifact for the current reviewed source, A/B byte-identical, manifest/package/offline install verified. Current source `fa7c43cb108cc85b9b1290d08359fe3afd4424ef` has archive SHA-256 `b9fecc02d40b3986765a7e04c7811630b3733604e01c9f2ebeb47bf58d30b8d5`, size `49,500,923` bytes, manifest 4775 entries, offline Hub install + packaged CLI smoke PASS. The earlier c118 artifact is superseded; rollout still requires the fresh final docs/source review gate.
 3. Pre-cutover backups: CT103 Hub DB/env/security files, each Agent config/identity/trust, exact current release links, CT104 proxy/UFW evidence.
 4. Before os1 binary rollout, resolve disk headroom conservatively. Fresh preflight found ~456 MiB free at 95% usage and ~2.0 GiB across 10 old Sentinel_BS release directories. After backup/current-link capture, retain the current release plus a positively identified rollback release and delete only verified unreferenced older release directories; re-check free space before staging the RC.
 5. Hub private-first upgrade to the exact release. Verify local `/healthz`, DB migration, service restart/reconnect, then public panel through CT104/Cloudflare Access. Policy Manager still OFF.
