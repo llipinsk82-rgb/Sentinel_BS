@@ -432,6 +432,47 @@ async def test_mutation_idempotency_key_returns_existing_job_without_redispatch(
     assert len(broker.list_recent(host_id=identity.host_id)) == 1
 
 
+@pytest.mark.parametrize("terminal_status", [JobStatus.FAILED, JobStatus.TIMED_OUT])
+@pytest.mark.asyncio
+async def test_retryable_idempotency_reissues_after_terminal_failure(tmp_path, terminal_status) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    kwargs = {
+        "actor": "cf-access:owner-sub",
+        "timeout_seconds": 420,
+        "idempotency_key": "lifecycle-update-release-archive",
+        "retry_terminal_failures": True,
+    }
+
+    first = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        **kwargs,
+    )
+    broker.store.transition(first.job_id, terminal_status, error_code="transient_failure")
+
+    retry = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        **kwargs,
+    )
+    duplicate = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        **kwargs,
+    )
+
+    assert retry.job_id != first.job_id
+    assert duplicate.job_id == retry.job_id
+    assert len(sessions.sent) == 2
+    records = broker.list_recent(host_id=identity.host_id)
+    assert {record.job_id for record in records} == {first.job_id, retry.job_id}
+
+
 @pytest.mark.asyncio
 async def test_mutation_idempotency_key_rejects_payload_mismatch(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)

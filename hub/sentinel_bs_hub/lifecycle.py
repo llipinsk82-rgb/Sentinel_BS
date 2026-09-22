@@ -86,4 +86,5 @@ class HostLifecycleService:
             idempotency_key=(
                 f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
             ),
+            retry_terminal_failures=True,
         )

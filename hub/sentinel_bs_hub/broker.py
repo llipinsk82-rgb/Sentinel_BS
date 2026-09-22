@@ -17,7 +17,14 @@ from sentinel_bs_shared.protocol import (
 from sentinel_bs_shared.redaction import redact_text
 
 from .audit import AuditEvent, AuditLog, safe_args_summary
-from .jobs import FINAL_JOB_STATUSES, JobIdempotencyConflict, JobRecord, JobStatus, JobStore
+from .jobs import (
+    FINAL_JOB_STATUSES,
+    RETRYABLE_FINAL_JOB_STATUSES,
+    JobIdempotencyConflict,
+    JobRecord,
+    JobStatus,
+    JobStore,
+)
 from .models import HostStatus
 from .sessions import SessionUnavailable
 from .storage import SQLiteStorage
@@ -130,6 +137,7 @@ class JobBroker:
         timeout_seconds: float,
         correlation_id: str | None = None,
         idempotency_key: str | None = None,
+        retry_terminal_failures: bool = False,
     ) -> JobRecord:
         request_digest = hashlib.sha256(
             json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -142,7 +150,10 @@ class JobBroker:
                 )
             except JobIdempotencyConflict as exc:
                 raise JobDispatchError("idempotency_conflict") from exc
-            if existing is not None:
+            if existing is not None and not (
+                retry_terminal_failures
+                and existing.status in RETRYABLE_FINAL_JOB_STATUSES
+            ):
                 return existing
 
         host = self.storage.get_host(host_id)
@@ -170,6 +181,7 @@ class JobBroker:
                     args_summary=safe_args_summary(operation, args), actor=actor,
                     timeout_seconds=timeout_seconds, correlation_id=correlation_id,
                     idempotency_key=idempotency_key, request_digest=request_digest,
+                    retry_terminal_failures=retry_terminal_failures,
                 )
             except JobIdempotencyConflict as exc:
                 raise JobDispatchError("idempotency_conflict") from exc

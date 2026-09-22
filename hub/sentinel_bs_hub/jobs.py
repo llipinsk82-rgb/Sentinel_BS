@@ -23,6 +23,9 @@ class JobStatus(StrEnum):
 FINAL_JOB_STATUSES = frozenset(
     {JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMED_OUT, JobStatus.CANCELLED}
 )
+RETRYABLE_FINAL_JOB_STATUSES = frozenset(
+    {JobStatus.FAILED, JobStatus.TIMED_OUT}
+)
 
 
 class JobTransitionError(ValueError):
@@ -208,6 +211,7 @@ class JobStore:
         idempotency_key: str,
         request_digest: str,
         correlation_id: str | None = None,
+        retry_terminal_failures: bool = False,
     ) -> tuple[JobRecord, bool]:
         if not idempotency_key or not request_digest:
             raise ValueError("idempotency_key and request_digest are required")
@@ -227,7 +231,20 @@ class JobStore:
             if row is not None:
                 if row["request_digest"] != request_digest:
                     raise JobIdempotencyConflict("idempotency_conflict")
-                return self._row_to_record(row), False
+                existing = self._row_to_record(row)
+                if not (
+                    retry_terminal_failures
+                    and existing.status in RETRYABLE_FINAL_JOB_STATUSES
+                ):
+                    return existing, False
+                # Preserve the terminal attempt as a separate historical row while
+                # releasing the public idempotency key for exactly one new retry. The job UUID
+                # makes the archived key collision-free, and BEGIN IMMEDIATE keeps
+                # concurrent retries serialized.
+                connection.execute(
+                    "UPDATE jobs SET idempotency_key = ? WHERE job_id = ?",
+                    (f"{idempotency_key}#terminal#{existing.job_id}", existing.job_id),
+                )
             connection.execute(
                 """
                 INSERT INTO jobs (

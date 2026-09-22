@@ -131,6 +131,8 @@ def _validate_panel_public_origin(value: str) -> None:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise InstallError("invalid panel public origin")
     raw = value.strip()
+    if "?" in raw or "#" in raw:
+        raise InstallError("invalid panel public origin")
     try:
         parsed = urlsplit(raw)
         port = parsed.port

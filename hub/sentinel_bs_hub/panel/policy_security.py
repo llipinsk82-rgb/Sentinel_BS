@@ -59,7 +59,10 @@ def _unb64u(value: str) -> bytes:
 def _origin(value: str) -> str:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise ValueError("invalid panel public origin")
-    raw=value.strip(); parsed=urlsplit(raw)
+    raw=value.strip()
+    if "?" in raw or "#" in raw:
+        raise ValueError("invalid panel public origin")
+    parsed=urlsplit(raw)
     try: port=parsed.port
     except ValueError as exc: raise ValueError("invalid panel public origin") from exc
     if parsed.scheme != "https" or not raw.startswith("https://") or not parsed.hostname or parsed.username is not None or parsed.password is not None or port is not None or parsed.netloc.endswith(":") or parsed.netloc != parsed.netloc.lower() or any(ord(char) > 127 for char in parsed.hostname) or (":" not in parsed.hostname and any(char in " #/:<>?@[\\]^|" for char in parsed.hostname)) or "%" in parsed.netloc or "\\" in raw or parsed.hostname.startswith("0x") or _has_noncanonical_ipv4_candidate(parsed.hostname) or (":" in parsed.hostname and "." in parsed.hostname) or (":" in parsed.hostname and parsed.netloc != f"[{ipaddress.IPv6Address(parsed.hostname).compressed}]") or (parsed.hostname.replace(".", "").isdigit() and (len(parsed.hostname.split(".")) != 4 or any(len(part) > 1 and part.startswith("0") for part in parsed.hostname.split(".")) or any(not part or int(part) > 255 for part in parsed.hostname.split(".")))) or parsed.path not in {"","/"} or parsed.query or parsed.fragment:

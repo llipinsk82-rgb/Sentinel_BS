@@ -145,3 +145,4 @@ async def test_update_host_submits_idempotent_lifecycle_job(tmp_path) -> None:
     assert call["timeout_seconds"] > 300
     assert isinstance(call["idempotency_key"], str)
     assert str(call["idempotency_key"]).startswith("lifecycle-update-")
+    assert call["retry_terminal_failures"] is True
