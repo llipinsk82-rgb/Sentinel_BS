@@ -1109,15 +1109,22 @@ class PolicyControlService:
             except Exception:
                 audit_result = "unknown"
                 audit_error = "coordinator_exception"
+                quarantine_reason = POLICY_APPLY_AUTHORIZATION_QUARANTINE_REASON
                 try:
-                    persist_terminal_status_with_audit("unknown")
+                    persist_terminal_status_with_audit(
+                        "unknown",
+                        uncertainty_reason=quarantine_reason,
+                    )
                 except Exception:
-                    if request_id is not None:
-                        self.storage.recover_policy_apply_after_audit_failure(
-                            request_id,
-                            terminal_error="coordinator_exception",
-                        )
+                    await recover_terminal_audit_failure(
+                        uncertainty_reason=quarantine_reason,
+                    )
                     raise
+                self._schedule_quarantined_unknown_reconciliation(
+                    host_id,
+                    datetime.fromtimestamp(signed.expires_at, tz=UTC),
+                    now=current,
+                )
                 raise
             final_status = outcome.status if outcome.status in {"applied", "conflict", "failed", "unknown", "not_applied"} else "unknown"
             audit_result = final_status

@@ -1703,6 +1703,151 @@ async def test_quarantined_unknown_schedules_reconciliation_after_authorization_
 
 
 @pytest.mark.asyncio
+async def test_coordinator_exception_quarantines_until_authorization_expiry(monkeypatch, tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000008b5"
+    actor = "cf-access:owner-review-exception"
+    storage = SQLiteStorage(tmp_path / "coordinator-exception-quarantine.db")
+    storage.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    desired = AgentConfigV1.model_validate(
+        {"agent": {"label": "pilot"}, "limits": {"max_timeout_seconds": 119}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="e" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate())
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    async def fail_after_dispatch(*args, **kwargs):
+        raise RuntimeError("post-dispatch coordinator failure")
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=now)
+    monkeypatch.setattr(service.coordinator, "apply", fail_after_dispatch)
+    scheduled: list[tuple[str, object, int | None]] = []
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, expires_at, **kwargs: scheduled.append(
+            (candidate_host_id, expires_at, kwargs.get("now"))
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="post-dispatch coordinator failure"):
+        await service.apply(
+            host_id,
+            review.review_id,
+            actor,
+            confirmation_token=review.confirmation_token,
+            now=now,
+        )
+
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_authorization_quarantine"
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == host_id
+    assert int(scheduled[0][1].timestamp()) == now + 60
+    assert scheduled[0][2] == now
+
+
+@pytest.mark.asyncio
+async def test_coordinator_exception_audit_recovery_preserves_quarantine(monkeypatch, tmp_path) -> None:
+    import sqlite3
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.policy_control import PolicyControlService, VerifiedPolicyState
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+
+    now = 2_000_000_000
+    host_id = "00000000-0000-0000-0000-0000000008b6"
+    actor = "cf-access:owner-review-exception-audit"
+    storage = SQLiteStorage(tmp_path / "coordinator-exception-audit-quarantine.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    current = AgentConfigV1.model_validate({"agent": {"label": "pilot"}})
+    desired = AgentConfigV1.model_validate(
+        {"agent": {"label": "pilot"}, "limits": {"max_timeout_seconds": 119}}
+    )
+    state = VerifiedPolicyState(
+        host_id=host_id,
+        config_digest=sha256_digest(current),
+        policy_digest=sha256_digest(current.policy_document()),
+        config_document=current,
+        policy_document=current.policy_document(),
+        attestation_digest="f" * 64,
+        attested_at=now,
+    )
+    service = PolicyControlService(storage, object(), Ed25519PrivateKey.generate(), audit=audit)
+
+    async def fake_attest(candidate_host_id: str, *, now: int | None = None):
+        assert candidate_host_id == host_id
+        return state
+
+    async def fail_after_dispatch(*args, **kwargs):
+        raise RuntimeError("post-dispatch coordinator failure")
+
+    monkeypatch.setattr(service, "attest", fake_attest)
+    review = await service.review_config(host_id, desired, actor, now=now)
+    monkeypatch.setattr(service.coordinator, "apply", fail_after_dispatch)
+    original_append = audit.append_in_transaction
+    failures = {"remaining": 1}
+
+    def fail_once(connection, event):
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise sqlite3.OperationalError("transient audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(audit, "append_in_transaction", fail_once)
+    scheduled: list[tuple[str, object, int | None]] = []
+    monkeypatch.setattr(
+        service,
+        "_schedule_quarantined_unknown_reconciliation",
+        lambda candidate_host_id, expires_at, **kwargs: scheduled.append(
+            (candidate_host_id, expires_at, kwargs.get("now"))
+        ),
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="transient audit failure"):
+        await service.apply(
+            host_id,
+            review.review_id,
+            actor,
+            confirmation_token=review.confirmation_token,
+            now=now,
+        )
+
+    active = storage.get_active_policy_apply_for_host(host_id)
+    assert active is not None
+    assert active.status == "unknown"
+    assert active.uncertainty_reason == "policy_apply_authorization_quarantine"
+    assert len(scheduled) == 1
+    assert scheduled[0][0] == host_id
+    assert int(scheduled[0][1].timestamp()) == now + 60
+    assert scheduled[0][2] == now
+
+
+@pytest.mark.asyncio
 async def test_helper_success_base_digest_quarantines_until_authorization_expiry(monkeypatch, tmp_path) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sentinel_bs_hub.policy_control import PolicyApplyOutcome, PolicyControlService, VerifiedPolicyState
