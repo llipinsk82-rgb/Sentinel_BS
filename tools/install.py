@@ -968,7 +968,17 @@ def install_release(
             identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
             _activate_services(role, identity_ready=identity_ready)
     except Exception:
-        # Do not point current at a partially configured release.
+        # If configuration failed before cutover, do not strand an unselected
+        # promoted release that would make an exact retry fail as already installed.
+        # Once current points at this release, keep it intact for recovery/rollback.
+        current = _under(root, "/opt/sentinel-bs/current")
+        selected: Path | None = None
+        try:
+            selected = current.resolve(strict=True)
+        except OSError:
+            selected = None
+        if selected != release_dir and release_dir.exists():
+            shutil.rmtree(release_dir)
         raise
     return release_dir
 

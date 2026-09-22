@@ -2083,3 +2083,42 @@ def test_offline_ab_hub_install_upgrade_rollback_reactivate_is_deterministic(tmp
         release_a_id,
         release_b_id,
     ]
+
+
+def test_install_failure_after_release_promotion_removes_unselected_partial_for_retry(
+    tmp_path, monkeypatch
+) -> None:
+    import tools.install as install_module
+
+    release_id = "9" * 40
+    source = _release(tmp_path, release_id)
+    root = tmp_path / "root-partial-retry"
+    original_install_units = install_module._install_units
+
+    def fail_install_units(*_args, **_kwargs) -> None:
+        raise InstallError("simulated unit install failure")
+
+    monkeypatch.setattr(install_module, "_install_units", fail_install_units)
+    with pytest.raises(InstallError, match="simulated unit install failure"):
+        install_release(
+            source,
+            target_root=root,
+            role="hub",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    partial = root / "opt/sentinel-bs/releases" / release_id
+    assert not partial.exists()
+    assert not (root / "opt/sentinel-bs/current").exists()
+
+    monkeypatch.setattr(install_module, "_install_units", original_install_units)
+    installed = install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    assert installed == partial
+    assert (root / "opt/sentinel-bs/current").resolve() == partial.resolve()
