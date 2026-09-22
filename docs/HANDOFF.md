@@ -1,3 +1,11 @@
+## 2026-09-22 CTO continuation — deterministic RC for source e4957e1
+
+- Autonomous source audit reached a stable checkpoint after the reconnect-status lifecycle fix. No additional proven current BLOCKER/IMPORTANT was found in the remaining durable-state/audit boundary scan; speculative cancellation-only paths were not changed without concrete failing evidence.
+- Current exact release source remains `e4957e1b4be7b77be4f9339331ad5b1164b2f63b`; fresh source gates remain focused `4/4 PASS`, affected `50/50 PASS` on Python 3.12 + `50/50 PASS` on Python 3.13, full `947/947 PASS` on Python 3.12 + `947/947 PASS` on Python 3.13, plus `pip check` x2, external-cache `compileall` x2, systemd verify and diff-check PASS.
+- New deterministic clean-clone A/B RC: `/opt/bs-sandbox/sentinel-bs-e4957e1b4be7-linux-x86_64.tar.gz`; A/B byte-identical PASS; size `49,502,781` bytes; SHA-256 `fc23a5db8be0eee3264c966af0be7ff4679cd072faebb93434bb215a89a8df49`; manifest SHA-256 `4c649a53aed34c37eeea7fb7f157b2a26f33f348dd2a75849c9b1658c1edc428`; `4,775` manifest entries; bundled bytecode `0`; offline Hub install PASS; exact installed-manifest PASS; packaged Hub and Agent CLI smoke PASS; Policy Manager default `OFF` PASS. Scratch was under `/tmp` and removed after verification.
+- All earlier RCs, including `1f1a894...`, `d5b9fee...` and `58ce773...`, are SUPERSEDED and MUST NOT be deployed. No old artifact or backup was deleted in this checkpoint. Build host remains constrained at about `1.1 GiB` free / `95%`; avoid any further RC build unless source changes after independent review.
+- Production remains unchanged. Policy Manager OFF. SentinelX ON. `RELEASE_READY=NOT_VERIFIED`; rollout frozen until fresh independent whole-branch review of the exact current feature HEAD has no new current BLOCKER/IMPORTANT.
+
 ## 2026-09-22 CTO continuation — reconnect-status failure lifecycle recovery (source e4957e1)
 
 - Continued autonomous audit without Codex. Found another exact session-removal failure window in the disconnect callback: `registry.mark_reconnecting(host_id)` executed before the protected lifecycle snapshot/finalization path. A transient SQLite failure while marking the host reconnecting propagated after the session had already been deleted, so lifecycle finalization never started and an active lifecycle job could remain stranded until Hub restart.
