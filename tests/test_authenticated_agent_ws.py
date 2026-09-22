@@ -1,3 +1,4 @@
+import asyncio
 import threading
 
 import pytest
@@ -331,3 +332,29 @@ def test_authenticated_disconnect_finalizes_active_lifecycle_job(tmp_path) -> No
         events = [event for event in app.state.jobs.audit.recent(host_id=host_a.host_id) if event.job_id == job.job_id]
         assert len(events) == 1
         assert events[0].result == JobStatus.FAILED.value
+
+
+def test_forced_session_close_finalizes_active_lifecycle_before_ws_handler_exit(tmp_path) -> None:
+    app, _storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(_hello(host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+            job = app.state.jobs.store.create(
+                host_id=host_a.host_id,
+                operation="lifecycle_update",
+                args_summary={"release_id": "a" * 40, "archive_sha256": "b" * 64},
+                actor="cf-access:owner-sub",
+                timeout_seconds=420,
+                correlation_id="forced-close-lifecycle",
+            )
+            app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+            app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+            assert asyncio.run(app.state.sessions.close(host_a.host_id, code=1008)) is True
+            failed = app.state.jobs.get(job.job_id)
+            assert failed is not None
+            assert failed.status is JobStatus.FAILED
+            assert failed.error_code == "agent_disconnected_outcome_unknown"

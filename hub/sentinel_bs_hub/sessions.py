@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import Callable
 
 from fastapi import WebSocket
 
@@ -39,9 +40,13 @@ class _AgentSession:
     control_features: frozenset[str]
 
 
+SessionRemovalCallback = Callable[[str, SessionHandle], None]
+
+
 class AgentSessionRegistry:
-    def __init__(self) -> None:
+    def __init__(self, *, on_remove: SessionRemovalCallback | None = None) -> None:
         self._sessions: dict[str, _AgentSession] = {}
+        self._on_remove = on_remove
         self._next_generation = 1
         self._policy_state_waiters: dict[
             tuple[str, int, str], asyncio.Future[PolicyStateAttestationPayloadV1]
@@ -49,6 +54,28 @@ class AgentSessionRegistry:
         self._policy_apply_waiters: dict[
             tuple[str, int, str], asyncio.Future[PolicyApplyResultPayloadV1]
         ] = {}
+
+    def set_on_remove(self, callback: SessionRemovalCallback | None) -> None:
+        self._on_remove = callback
+
+    def _remove_session(
+        self,
+        host_id: str,
+        *,
+        handle: SessionHandle | None = None,
+        session: _AgentSession | None = None,
+    ) -> _AgentSession | None:
+        current = self._sessions.get(host_id)
+        if current is None:
+            return None
+        if handle is not None and current.handle != handle:
+            return None
+        if session is not None and current is not session:
+            return None
+        del self._sessions[host_id]
+        if self._on_remove is not None:
+            self._on_remove(host_id, current.handle)
+        return current
 
     def connect(
         self,
@@ -67,11 +94,7 @@ class AgentSessionRegistry:
         return handle
 
     def disconnect(self, host_id: str, handle: SessionHandle) -> bool:
-        session = self._sessions.get(host_id)
-        if session is None or session.handle != handle:
-            return False
-        del self._sessions[host_id]
-        return True
+        return self._remove_session(host_id, handle=handle) is not None
 
     def is_connected(self, host_id: str) -> bool:
         return host_id in self._sessions
@@ -163,10 +186,10 @@ class AgentSessionRegistry:
         return True
 
     def invalidate(self, host_id: str) -> bool:
-        return self._sessions.pop(host_id, None) is not None
+        return self._remove_session(host_id) is not None
 
     async def close(self, host_id: str, *, code: int = 1008) -> bool:
-        session = self._sessions.pop(host_id, None)
+        session = self._remove_session(host_id)
         if session is None:
             return False
         async with session.send_lock:
@@ -189,10 +212,9 @@ class AgentSessionRegistry:
             try:
                 await session.websocket.send_text(message.model_dump_json())
             except Exception as exc:
-                invalidated_current = False
-                if self._sessions.get(host_id) is session:
-                    del self._sessions[host_id]
-                    invalidated_current = True
+                invalidated_current = (
+                    self._remove_session(host_id, session=session) is not None
+                )
                 raise SessionUnavailable(
                     host_id, invalidated_current=invalidated_current
                 ) from exc

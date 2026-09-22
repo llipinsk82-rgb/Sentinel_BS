@@ -88,3 +88,51 @@ async def test_force_close_invalidates_current_session_before_socket_close() -> 
     assert sessions.is_connected("host-1") is False
     assert websocket.closed == [1008]
     assert await sessions.close("host-1", code=1008) is False
+
+
+class _FailingWebSocket(_RecordingWebSocket):
+    async def send_text(self, value: str) -> None:
+        raise OSError("simulated write failure")
+
+
+def test_session_removal_callback_runs_for_disconnect_invalidate_and_only_current() -> None:
+    removed: list[tuple[str, int]] = []
+    sessions = AgentSessionRegistry(
+        on_remove=lambda host_id, handle: removed.append((host_id, handle.generation))
+    )
+    first = sessions.connect("host-1", object())
+    assert sessions.disconnect("host-1", first) is True
+    assert removed == [("host-1", first.generation)]
+
+    second = sessions.connect("host-1", object())
+    assert sessions.disconnect("host-1", first) is False
+    assert removed == [("host-1", first.generation)]
+    assert sessions.invalidate("host-1") is True
+    assert removed == [
+        ("host-1", first.generation),
+        ("host-1", second.generation),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_session_removal_callback_runs_for_close_and_send_failure() -> None:
+    removed: list[tuple[str, int]] = []
+    sessions = AgentSessionRegistry(
+        on_remove=lambda host_id, handle: removed.append((host_id, handle.generation))
+    )
+    close_ws = _ClosableWebSocket()
+    close_handle = sessions.connect("close-host", close_ws)
+    assert await sessions.close("close-host", code=1008) is True
+    assert removed == [("close-host", close_handle.generation)]
+
+    fail_ws = _FailingWebSocket()
+    fail_handle = sessions.connect("fail-host", fail_ws)
+    with pytest.raises(SessionUnavailable) as exc_info:
+        await sessions.send(
+            "fail-host", Envelope.new(MessageType.PING, host_id="fail-host")
+        )
+    assert exc_info.value.invalidated_current is True
+    assert removed == [
+        ("close-host", close_handle.generation),
+        ("fail-host", fail_handle.generation),
+    ]

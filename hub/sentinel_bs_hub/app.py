@@ -327,6 +327,14 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+
+    def _on_agent_session_removed(host_id: str, _handle: SessionHandle) -> None:
+        try:
+            jobs.fail_lifecycle_jobs_for_disconnect(host_id)
+        finally:
+            registry.mark_reconnecting(host_id)
+
+    sessions.set_on_remove(_on_agent_session_removed)
     lifecycle = HostLifecycleService(storage, sessions, jobs.audit, jobs=jobs)
     policy_recovery_tasks: set[asyncio.Task[object]] = set()
 
@@ -992,11 +1000,7 @@ def create_app(
             pass
         finally:
             if connected_host_id is not None and session_handle is not None:
-                if app.state.sessions.disconnect(connected_host_id, session_handle):
-                    try:
-                        app.state.jobs.fail_lifecycle_jobs_for_disconnect(connected_host_id)
-                    finally:
-                        app.state.registry.mark_reconnecting(connected_host_id)
+                app.state.sessions.disconnect(connected_host_id, session_handle)
 
     # Mount the read-only panel before the MCP catch-all so /panel remains
     # isolated from the MCP child application.
