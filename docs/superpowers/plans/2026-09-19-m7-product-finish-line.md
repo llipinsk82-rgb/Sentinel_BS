@@ -169,7 +169,7 @@
 **Files:** `tests/test_m7_product_acceptance.py`, docs/runbooks/HANDOFF.
 
 - [x] Build one exact parity matrix against SentinelX reference config/features and mark each row PASS/INTENTIONAL-NONPARITY with rationale. Canonical matrix: `docs/M7_SENTINELX_PARITY.md`; pinned by `tests/test_m7_product_acceptance.py`. Live reference snapshot: SentinelX 149 command patterns, `/` `rw`, services nginx/docker/sentinelx-cloud-core and 13 playbooks. Matrix has only final `PASS` / `INTENTIONAL-NONPARITY` dispositions; focused `4/4 PASS` x2, full source `906/906 PASS` x2, pip/compileall/systemd/diff hygiene PASS.
-- [ ] Run real Hub+4-agent daily matrix including config mutation/rollback and Work UI flows.
+- [ ] Run real Hub+4-agent daily matrix including config mutation/rollback and Work UI flows. Read-only preflight is complete in `docs/M7_DAILY_MATRIX.md`: production is healthy 4/4 but runs old releases (`e1513975...` / `54f6ae02...`), current Hub DB predates telemetry, live persistent configs require deliberate migration, and Policy Manager enable prerequisites are not yet provisioned. Do not count old-release operations as current-head acceptance; controlled rollout remains gated by independent exact-head review.
 - [ ] Resolve every current Codex BLOCKER/IMPORTANT; request fresh whole-branch review while release build runs.
 - [ ] Require clean full Python 3.12/3.13 suites, pip, compileall, diff, package, deterministic A/B, offline smoke and static/security gates.
 

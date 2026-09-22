@@ -1,0 +1,77 @@
+# M7 real Hub + 4-agent daily matrix — preflight
+
+Date: 2026-09-22
+
+This document is the live-acceptance gate for M7 Task 8. It distinguishes fresh read-only production facts from checks that are invalid until the current M7 release/config is deliberately rolled out. A check against an older release is not evidence for current-head acceptance.
+
+## Current production baseline
+
+| Component | Live release | Service / state | Config evidence | Task-8 disposition |
+| --- | --- | --- | --- | --- |
+| Hub CT103 | `e1513975c3657707d6e998835d7eba01b90201a8` | `sentinel-bs-hub` active; `/healthz` returns `ok=true` | Policy Manager `off`; DB schema predates telemetry columns | `READ_ONLY_PASS / CURRENT_HEAD_NOT_DEPLOYED` |
+| Proxmox Agent | `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c` | `sentinel-bs-agent` active; Hub status online | live config SHA-256 `23779ec8fa4d3a66019fded365636ce5736768dda70debe518401f2550ba08c2`; exact match to its 54f6 source profile | `READ_ONLY_PASS / CURRENT_HEAD_NOT_DEPLOYED` |
+| os1 Agent / VM100 | `e1513975c3657707d6e998835d7eba01b90201a8` | `sentinel-bs-agent` active; Hub status online | live config SHA-256 `6da5233201d05a51aba024a71120893ec52739f2c70c87af8df73b1ee588874b`; persistent config predates the e151 profile additions (no playbooks/security section, `script_run=true`) | `READ_ONLY_PASS / CONFIG_MIGRATION_REQUIRED` |
+| os2 Agent / VM101 | `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c` | `sentinel-bs-agent` active; Hub status online | live config SHA-256 `84a871de027a0f6b8247ad285cc080d64d4a368e661f69fc2816203bdc3da0ce`; exact match to its 54f6 source profile | `READ_ONLY_PASS / CURRENT_HEAD_NOT_DEPLOYED` |
+| Franek Agent / VM102 | `54f6ae02860a1bc6170fb9b37da2ca5f6de4105c` | `sentinel-bs-agent` active; Hub status online | live config SHA-256 `3f9a8140f96848bf93b3ceba3a38e74cb196a3ddf15837cb29d3e4e6b4ae4f6c`; exact match to its 54f6 source profile | `READ_ONLY_PASS / CURRENT_HEAD_NOT_DEPLOYED` |
+
+Hub DB freshly reported all four hosts `online`: `proxmox`, `franek`, `os1`, `os2`. Their production capabilities are from the old release/config generation and therefore are baseline-only, not current-head acceptance evidence.
+
+Current Task-8 source/docs HEAD is `04ac9af9023ea4a2f07f0b9052444b108adbbeb3`. The Hub/os1 release is 84 branch commits behind that HEAD; Proxmox/os2/Franek are 105 commits behind it.
+
+## Current source profile drift
+
+The current source production profiles intentionally differ from live policy. Current profiles are stricter: `script_run=false` on all four; os1/os2/Franek no longer carry the broad diagnostic command set; service read checks include `is-enabled`; playbooks/security fields are explicit. Raw current-source profile hashes are:
+
+- Proxmox: `94dcad353918cd4c45915fe7c4e339b2293c9e8df17da6b9e4da521dd9996a95`
+- os1: `bdb437310ce229903ef0c7f73404af682a1dbf3aefd96a90ab3e7930c8e55255`
+- os2: `e16f8f2a85697afec1aa9f22fc6e2cc40fcf5dcf181ac24cba971aef0743d4f8`
+- Franek: `d1c763d6199fce1a5b6a2f6b9b011efeff3efd199026ba6e647a9713c84f0acd`
+
+Installer upgrade preserves persistent config by design. Therefore deploying only the new binaries will NOT migrate these live policies. Current-head daily acceptance must include a deliberate, reviewed config migration/rollback step rather than silently overwriting `/etc/sentinel-bs/config.yaml`.
+
+## Policy Manager prerequisites
+
+Fresh CT103 read-only check:
+
+- `SENTINEL_BS_POLICY_MANAGER_MODE=off`
+- signing seed `/etc/sentinel-bs/policy-signing.seed`: present, root-owned, group `sentinel-bs-hub`, mode `0640`, 32 bytes
+- `SENTINEL_BS_PANEL_OWNER_SUBJECTS_FILE=/etc/sentinel-bs/panel-owner-subjects.json`: file missing
+- `SENTINEL_BS_PANEL_CSRF_SECRET_FILE=/etc/sentinel-bs/panel-csrf.secret`: file missing
+- `SENTINEL_BS_PANEL_PUBLIC_ORIGIN`: empty
+- Panel auth itself is already `cloudflare-access` and remains operational after the CT104 trusted-proxy fix.
+
+Policy Manager must remain OFF until owner subjects, CSRF secret and public origin are deliberately provisioned and validated. This is a rollout prerequisite, not a reason to weaken the security settings.
+
+## Daily matrix gates
+
+| Gate | Current state | Evidence required to mark PASS |
+| --- | --- | --- |
+| Hub health + fleet reconnect | `BASELINE_PASS` | After current release rollout: Hub healthy and all 4 Agents reconnect without manual credential replacement. |
+| Dashboard/Host Detail telemetry + release alignment | `REQUIRES_ROLLOUT` | Current Hub DB has no telemetry columns. Current release must publish/persist/render exact release SHA, resources, config summary and service health. |
+| Harmless Operations read on every host | `REQUIRES_CURRENT_HEAD` | Run through current Operations Console / MCP path and verify bounded job result + correlation/audit. Old-release success does not count. |
+| Reversible file/service mutation | `REQUIRES_CURRENT_HEAD` | One explicitly allowed reversible mutation, recovery/rollback, and audit confirmation using current helper/policy path. |
+| Config mutation/review/apply | `REQUIRES_ROLLOUT + PM_PREREQS` | Owner-authenticated Policy Manager, root-attested base, reviewed restrictive mutation, fresh post-apply attestation. |
+| Fresh-review config rollback | `REQUIRES_ROLLOUT + PM_PREREQS` | Rollback is generated from fresh authoritative state, applied and freshly attested; no stale review reuse. |
+| Work/Operations UI flows | `REQUIRES_ROLLOUT` | Current Operations Console typed forms, progress/result, copy/correlation/audit path exercised against current Hub. |
+| Lifecycle update visibility/action | `REQUIRES_ROLLOUT` | Exact Hub/Agent release alignment first; controlled update only with pre-staged exact archive and explicit capability. |
+| Independent break-glass | `SOURCE_PASS / PRE-CUTOVER_LIVE_RECHECK_OPEN` | Source acceptance is complete; before Task 9, verify backups + installed standalone break-glass against the release actually being cut over. |
+| SentinelX-OFF operation | `TASK_9_ONLY` | Never use Task 8 to disable fallback. Requires Task 8 PASS + review/release gate + backup. |
+
+## Controlled rollout prerequisites and order
+
+1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. Current external review gate is still unavailable, so no production rollout is authorized by this document.
+2. Exact deterministic release artifact for the current reviewed SHA, A/B byte-identical, manifest/package/offline install verified.
+3. Pre-cutover backups: CT103 Hub DB/env/security files, each Agent config/identity/trust, exact current release links, CT104 proxy/UFW evidence.
+4. Hub private-first upgrade to the exact release. Verify local `/healthz`, DB migration, service restart/reconnect, then public panel through CT104/Cloudflare Access. Policy Manager still OFF.
+5. Agent rollout in controlled sequence with one pilot before the remaining hosts. Preserve live config during binary upgrade; require 4/4 reconnect after each stage.
+6. Provision Policy Manager prerequisites without enabling mutations: owner-subjects file, root random CSRF secret, exact public origin; verify owner/group/mode and disabled-mode smoke.
+7. Enable Policy Manager only for the controlled acceptance window. Apply one restrictive current-profile/config mutation on the pilot, verify root attestation/hot publication, then execute fresh-review rollback.
+8. Migrate remaining production configs deliberately to their reviewed current profiles; do not rely on installer overwrite.
+9. Run complete Hub+4-agent daily matrix and Work/Operations UI flows; collect audit/job/reconnect evidence.
+10. Only after Task 8, independent review and release gates are PASS may Task 9 consider SentinelX-OFF cutover.
+
+## Release status
+
+`RELEASE_READY=NOT_VERIFIED`.
+
+The current production baseline is healthy, but it is not the current M7 release. No production mutation or deployment was performed while creating this preflight.
