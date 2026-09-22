@@ -16,7 +16,7 @@ This document is the live-acceptance gate for M7 Task 8. It distinguishes fresh 
 
 Hub DB freshly reported all four hosts `online`: `proxmox`, `franek`, `os1`, `os2`. Their production capabilities are from the old release/config generation and therefore are baseline-only, not current-head acceptance evidence.
 
-Current Task-8 source/docs HEAD is `04ac9af9023ea4a2f07f0b9052444b108adbbeb3`. The Hub/os1 release is 84 branch commits behind that HEAD; Proxmox/os2/Franek are 105 commits behind it.
+Current Task-8 release source is `c118b7e4d6475394b96993e78e344c3bbdc8e95f`; the production Hub/Agents remain on the older releases listed above. Old-release success is baseline evidence only and is not current-source acceptance.
 
 ## Current source profile drift
 
@@ -59,16 +59,17 @@ Policy Manager must remain OFF until owner subjects, CSRF secret and public orig
 
 ## Controlled rollout prerequisites and order
 
-1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. Current external review gate is still unavailable, so no production rollout is authorized by this document.
-2. Exact deterministic release artifact for the current reviewed SHA, A/B byte-identical, manifest/package/offline install verified.
+1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. The exact `a4ce40b...` review is closed, but source/docs have advanced to the c118 RC checkpoint; one fresh whole-branch review of the resulting final docs/source HEAD is still required before production rollout.
+2. Exact deterministic release artifact for the current reviewed SHA, A/B byte-identical, manifest/package/offline install verified. Current source `c118b7e4...` has archive SHA-256 `dcfd94c83a02856ca80704d6cb09fff2ba43c3898c5702a03477c19401bf3fd6`; final rollout still requires the fresh exact docs/source review gate below to close.
 3. Pre-cutover backups: CT103 Hub DB/env/security files, each Agent config/identity/trust, exact current release links, CT104 proxy/UFW evidence.
-4. Hub private-first upgrade to the exact release. Verify local `/healthz`, DB migration, service restart/reconnect, then public panel through CT104/Cloudflare Access. Policy Manager still OFF.
-5. Agent rollout in controlled sequence with one pilot before the remaining hosts. Preserve live config during binary upgrade; require 4/4 reconnect after each stage.
-6. Provision Policy Manager prerequisites without enabling mutations: owner-subjects file, root random CSRF secret, exact public origin; verify owner/group/mode and disabled-mode smoke.
-7. Enable Policy Manager only for the controlled acceptance window. Apply one restrictive current-profile/config mutation on the pilot, verify root attestation/hot publication, then execute fresh-review rollback.
-8. Migrate remaining production configs deliberately to their reviewed current profiles; do not rely on installer overwrite.
-9. Run complete Hub+4-agent daily matrix and Work/Operations UI flows; collect audit/job/reconnect evidence.
-10. Only after Task 8, independent review and release gates are PASS may Task 9 consider SentinelX-OFF cutover.
+4. Before os1 binary rollout, resolve disk headroom conservatively. Fresh preflight found ~456 MiB free at 95% usage and ~2.0 GiB across 10 old Sentinel_BS release directories. After backup/current-link capture, retain the current release plus a positively identified rollback release and delete only verified unreferenced older release directories; re-check free space before staging the RC.
+5. Hub private-first upgrade to the exact release. Verify local `/healthz`, DB migration, service restart/reconnect, then public panel through CT104/Cloudflare Access. Policy Manager still OFF.
+6. Agent rollout in controlled sequence with one pilot before the remaining hosts. Preserve live config during binary upgrade; require 4/4 reconnect after each stage.
+7. Provision Policy Manager prerequisites without enabling mutations: owner-subjects file, root random CSRF secret, exact public origin; verify owner/group/mode and disabled-mode smoke.
+8. Enable Policy Manager only for the controlled acceptance window. Apply one restrictive current-profile/config mutation on the pilot, verify root attestation/hot publication, then execute fresh-review rollback.
+9. Migrate remaining production configs deliberately to their reviewed current profiles; do not rely on installer overwrite.
+10. Run complete Hub+4-agent daily matrix and Work/Operations UI flows; collect audit/job/reconnect evidence.
+11. Only after Task 8, independent review and release gates are PASS may Task 9 consider SentinelX-OFF cutover.
 
 ## Release status
 
