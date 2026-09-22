@@ -309,13 +309,12 @@ class JobBroker:
                     self.registry.mark_reconnecting(host_id)
                 else:
                     self.storage.set_host_status(host_id, HostStatus.OFFLINE)
-            failed = self.store.transition(
+            self._transition_with_audit(
                 job.job_id,
                 JobStatus.FAILED,
                 error_code="dispatch_failed",
                 duration_ms=0,
             )
-            self._append_audit(failed)
             raise JobDispatchError("dispatch_failed") from exc
         return self.store.transition(job.job_id, JobStatus.DISPATCHED)
 
@@ -343,7 +342,7 @@ class JobBroker:
             raise JobProtocolError("job_result in invalid state")
 
         target = JobStatus(payload.status)
-        done = self.store.transition(
+        return self._transition_with_audit(
             job.job_id,
             target,
             exit_code=payload.exit_code,
@@ -353,8 +352,6 @@ class JobBroker:
             duration_ms=payload.duration_ms,
             error_code=payload.error_code,
         )
-        self._append_audit(done)
-        return done
 
     def get(self, job_id: str) -> JobRecord | None:
         return self.store.get(job_id)
@@ -372,17 +369,45 @@ class JobBroker:
             raise JobProtocolError("job host mismatch")
         return job
 
-    def _append_audit(self, job: JobRecord) -> None:
-        self.audit.append(
-            AuditEvent(
-                timestamp=datetime.now(UTC).isoformat(),
-                actor=job.actor,
-                host_id=job.host_id,
-                operation=job.operation,
-                args_summary=job.args_summary,
-                job_id=job.job_id,
-                result=job.status.value,
-                duration_ms=job.duration_ms or 0,
-                correlation_id=job.correlation_id,
-            )
+    @staticmethod
+    def _audit_event(job: JobRecord) -> AuditEvent:
+        return AuditEvent(
+            timestamp=datetime.now(UTC).isoformat(),
+            actor=job.actor,
+            host_id=job.host_id,
+            operation=job.operation,
+            args_summary=job.args_summary,
+            job_id=job.job_id,
+            result=job.status.value,
+            duration_ms=job.duration_ms or 0,
+            correlation_id=job.correlation_id,
         )
+
+    def _transition_with_audit(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
+        truncated: bool | None = None,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> JobRecord:
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            updated, changed = self.store.transition_in_transaction(
+                connection,
+                job_id,
+                status,
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                truncated=truncated,
+                duration_ms=duration_ms,
+                error_code=error_code,
+            )
+            if changed:
+                self.audit.append_in_transaction(connection, self._audit_event(updated))
+        return updated

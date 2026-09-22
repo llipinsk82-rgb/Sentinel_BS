@@ -286,6 +286,57 @@ class JobStore:
                 ).fetchall()
         return [self._row_to_record(row) for row in rows]
 
+    def transition_in_transaction(
+        self,
+        connection,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
+        truncated: bool | None = None,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> tuple[JobRecord, bool]:
+        row = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(job_id)
+        current = self._row_to_record(row)
+        if status is current.status:
+            return current, False
+        if status not in self._TRANSITIONS[current.status]:
+            raise JobTransitionError(f"illegal job transition {current.status} -> {status}")
+        if duration_ms is not None and duration_ms < 0:
+            raise ValueError("duration_ms must be non-negative")
+        now = datetime.now(UTC)
+        connection.execute(
+            """
+            UPDATE jobs SET
+                status = ?, updated_at = ?, exit_code = ?, stdout = ?, stderr = ?,
+                truncated = ?, duration_ms = ?, error_code = ?
+            WHERE job_id = ?
+            """,
+            (
+                status.value,
+                now.isoformat(),
+                exit_code if exit_code is not None else current.exit_code,
+                stdout if stdout is not None else current.stdout,
+                stderr if stderr is not None else current.stderr,
+                int(truncated if truncated is not None else current.truncated),
+                duration_ms if duration_ms is not None else current.duration_ms,
+                error_code if error_code is not None else current.error_code,
+                job_id,
+            ),
+        )
+        updated_row = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        assert updated_row is not None
+        return self._row_to_record(updated_row), True
+
     def transition(
         self,
         job_id: str,
