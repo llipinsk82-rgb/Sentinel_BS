@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +11,13 @@ from sentinel_bs_hub.app import create_app
 from sentinel_bs_hub.jobs import JobStatus
 from sentinel_bs_hub.models import HostStatus
 from sentinel_bs_hub.storage import SQLiteStorage
-from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, HelloPayload, MessageType
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    HeartbeatPayload,
+    HelloPayload,
+    JobResultPayload,
+    MessageType,
+)
 
 
 def _hello(host_id: str, hostname: str = "os1-live.blackserv.eu") -> Envelope:
@@ -109,6 +116,71 @@ def test_duplicate_authenticated_session_is_rejected_without_evicting_first(tmp_
             pong = Envelope.model_validate_json(first.receive_text())
             assert pong.message_type is MessageType.PONG
 
+
+
+def test_job_result_audit_failure_retries_without_dropping_websocket(tmp_path, monkeypatch) -> None:
+    app, _storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as ws:
+            ws.send_text(_hello(host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(ws.receive_text()).message_type is MessageType.PONG
+
+            job = app.state.jobs.store.create(
+                host_id=host_a.host_id,
+                operation="exec",
+                args_summary={"command": "echo", "argc": 2, "sha256": "a" * 64},
+                actor="operator:test",
+                timeout_seconds=10,
+                correlation_id="ws-result-audit-live-retry",
+            )
+            app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+            app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+            original_append = app.state.jobs.audit.append_in_transaction
+            calls = 0
+
+            def flaky_audit(connection, event):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise sqlite3.OperationalError("simulated audit failure")
+                return original_append(connection, event)
+
+            monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", flaky_audit)
+            ws.send_text(
+                Envelope.new(
+                    MessageType.JOB_RESULT,
+                    host_id=host_a.host_id,
+                    job_id=job.job_id,
+                    payload=JobResultPayload(
+                        status="success",
+                        exit_code=0,
+                        stdout="ok",
+                        stderr="",
+                        truncated=False,
+                        duration_ms=1,
+                    ).model_dump(),
+                ).model_dump_json()
+            )
+
+            ws.send_text(Envelope.new(MessageType.PING, host_id=host_a.host_id).model_dump_json())
+            pong = Envelope.model_validate_json(ws.receive_text())
+            assert pong.message_type is MessageType.PONG
+            assert app.state.sessions.is_connected(host_a.host_id) is True
+
+            for _ in range(100):
+                current = app.state.jobs.get(job.job_id)
+                if current is not None and current.status is JobStatus.SUCCESS:
+                    break
+                time.sleep(0.01)
+
+            done = app.state.jobs.get(job.job_id)
+            assert done is not None and done.status is JobStatus.SUCCESS
+            assert calls >= 2
+            events = app.state.jobs.audit.recent(host_id=host_a.host_id)
+            assert len([event for event in events if event.job_id == job.job_id]) == 1
 
 
 def test_policy_recovery_is_scheduled_after_eligible_reconnect(tmp_path) -> None:

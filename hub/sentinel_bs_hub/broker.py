@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 import hashlib
 import json
+import sqlite3
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -66,6 +68,94 @@ class JobBroker:
         self.store.initialize()
         self.audit = AuditLog(storage)
         self.audit.initialize()
+        self._terminal_retry_tasks: dict[str, asyncio.Task[None]] = {}
+
+    def _consume_terminal_retry(self, job_id: str, task: asyncio.Task[None]) -> None:
+        if self._terminal_retry_tasks.get(job_id) is task:
+            self._terminal_retry_tasks.pop(job_id, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def _retry_terminal_transition_with_audit(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
+        truncated: bool | None = None,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        delay = 0.05
+        while True:
+            current = self.store.get(job_id)
+            if current is None or current.status in FINAL_JOB_STATUSES:
+                return
+            try:
+                self._transition_with_audit(
+                    job_id,
+                    status,
+                    exit_code=exit_code,
+                    stdout=stdout,
+                    stderr=stderr,
+                    truncated=truncated,
+                    duration_ms=duration_ms,
+                    error_code=error_code,
+                )
+                return
+            except asyncio.CancelledError:
+                raise
+            except (sqlite3.Error, OSError):
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5.0)
+
+    def _schedule_terminal_retry(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str | None = None,
+        stderr: str | None = None,
+        truncated: bool | None = None,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> bool:
+        existing = self._terminal_retry_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        task = loop.create_task(
+            self._retry_terminal_transition_with_audit(
+                job_id,
+                status,
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                truncated=truncated,
+                duration_ms=duration_ms,
+                error_code=error_code,
+            )
+        )
+        self._terminal_retry_tasks[job_id] = task
+        task.add_done_callback(
+            lambda completed, retry_job_id=job_id: self._consume_terminal_retry(
+                retry_job_id, completed
+            )
+        )
+        return True
+
+    async def cancel_terminal_retries(self) -> None:
+        tasks = tuple(self._terminal_retry_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def recover_nonfinal_after_restart(self) -> int:
         now = datetime.now(UTC).isoformat()
@@ -305,16 +395,28 @@ class JobBroker:
             await self.sessions.send(host_id, dispatch)
         except Exception as exc:
             if isinstance(exc, SessionUnavailable) and exc.invalidated_current:
-                if self.registry is not None:
-                    self.registry.mark_reconnecting(host_id)
-                else:
-                    self.storage.set_host_status(host_id, HostStatus.OFFLINE)
-            self._transition_with_audit(
-                job.job_id,
-                JobStatus.FAILED,
-                error_code="dispatch_failed",
-                duration_ms=0,
-            )
+                try:
+                    if self.registry is not None:
+                        self.registry.mark_reconnecting(host_id)
+                    else:
+                        self.storage.set_host_status(host_id, HostStatus.OFFLINE)
+                except (sqlite3.Error, OSError):
+                    pass
+            try:
+                self._transition_with_audit(
+                    job.job_id,
+                    JobStatus.FAILED,
+                    error_code="dispatch_failed",
+                    duration_ms=0,
+                )
+            except (sqlite3.Error, OSError):
+                if not self._schedule_terminal_retry(
+                    job.job_id,
+                    JobStatus.FAILED,
+                    error_code="dispatch_failed",
+                    duration_ms=0,
+                ):
+                    raise
             raise JobDispatchError("dispatch_failed") from exc
         return self.store.transition(job.job_id, JobStatus.DISPATCHED)
 
@@ -342,16 +444,34 @@ class JobBroker:
             raise JobProtocolError("job_result in invalid state")
 
         target = JobStatus(payload.status)
-        return self._transition_with_audit(
-            job.job_id,
-            target,
-            exit_code=payload.exit_code,
-            stdout=redact_text(payload.stdout),
-            stderr=redact_text(payload.stderr),
-            truncated=payload.truncated,
-            duration_ms=payload.duration_ms,
-            error_code=payload.error_code,
-        )
+        stdout = redact_text(payload.stdout)
+        stderr = redact_text(payload.stderr)
+        try:
+            return self._transition_with_audit(
+                job.job_id,
+                target,
+                exit_code=payload.exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                truncated=payload.truncated,
+                duration_ms=payload.duration_ms,
+                error_code=payload.error_code,
+            )
+        except (sqlite3.Error, OSError):
+            if not self._schedule_terminal_retry(
+                job.job_id,
+                target,
+                exit_code=payload.exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                truncated=payload.truncated,
+                duration_ms=payload.duration_ms,
+                error_code=payload.error_code,
+            ):
+                raise
+            current = self.store.get(job.job_id)
+            assert current is not None
+            return current
 
     def get(self, job_id: str) -> JobRecord | None:
         return self.store.get(job_id)

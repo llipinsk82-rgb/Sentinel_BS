@@ -612,7 +612,7 @@ def test_lifecycle_disconnect_cutoff_does_not_finalize_later_job(tmp_path) -> No
 
 
 @pytest.mark.asyncio
-async def test_job_result_audit_failure_rolls_back_terminal_transition(tmp_path, monkeypatch) -> None:
+async def test_job_result_audit_failure_retries_live_without_stranding_job(tmp_path, monkeypatch) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
     sessions.connected.add(identity.host_id)
@@ -622,7 +622,7 @@ async def test_job_result_audit_failure_rolls_back_terminal_transition(tmp_path,
         {"argv": ["echo", "ok"]},
         actor="operator:test",
         timeout_seconds=10,
-        correlation_id="result-audit-atomic",
+        correlation_id="result-audit-live-retry",
     )
     broker.handle_ack(
         Envelope.new(
@@ -646,29 +646,36 @@ async def test_job_result_audit_failure_rolls_back_terminal_transition(tmp_path,
         ).model_dump(),
     )
     original_append = broker.audit.append_in_transaction
+    calls = 0
 
-    def fail_audit(connection, event):
-        raise sqlite3.OperationalError("simulated audit failure")
+    def flaky_audit(connection, event):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
 
-    monkeypatch.setattr(broker.audit, "append_in_transaction", fail_audit)
-    with pytest.raises(sqlite3.OperationalError, match="simulated audit failure"):
-        broker.handle_result(result)
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+    returned = broker.handle_result(result)
+    assert returned.status is JobStatus.RUNNING
 
-    rolled_back = broker.get(job.job_id)
-    assert rolled_back is not None
-    assert rolled_back.status is JobStatus.RUNNING
-    assert broker.audit.recent(host_id=identity.host_id) == []
+    for _ in range(100):
+        current = broker.get(job.job_id)
+        if current is not None and current.status is JobStatus.SUCCESS:
+            break
+        await asyncio.sleep(0.01)
 
-    monkeypatch.setattr(broker.audit, "append_in_transaction", original_append)
-    done = broker.handle_result(result)
-    assert done.status is JobStatus.SUCCESS
+    done = broker.get(job.job_id)
+    assert done is not None and done.status is JobStatus.SUCCESS
+    assert done.stdout == "ok"
+    assert calls >= 2
     events = broker.audit.recent(host_id=identity.host_id)
     assert len(events) == 1
     assert events[0].job_id == job.job_id
 
 
 @pytest.mark.asyncio
-async def test_dispatch_failure_audit_failure_rolls_back_terminal_transition(tmp_path, monkeypatch) -> None:
+async def test_dispatch_failure_audit_failure_retries_live_without_stranding_job(tmp_path, monkeypatch) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
     sessions.connected.add(identity.host_id)
@@ -677,22 +684,39 @@ async def test_dispatch_failure_audit_failure_rolls_back_terminal_transition(tmp
         raise RuntimeError("simulated send failure")
 
     monkeypatch.setattr(sessions, "send", fail_send)
+    original_append = broker.audit.append_in_transaction
+    calls = 0
 
-    def fail_audit(connection, event):
-        raise sqlite3.OperationalError("simulated audit failure")
+    def flaky_audit(connection, event):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
 
-    monkeypatch.setattr(broker.audit, "append_in_transaction", fail_audit)
-    with pytest.raises(sqlite3.OperationalError, match="simulated audit failure"):
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+    with pytest.raises(JobDispatchError) as exc_info:
         await broker.submit(
             identity.host_id,
             "exec",
             {"argv": ["echo", "ok"]},
             actor="operator:test",
             timeout_seconds=10,
-            correlation_id="dispatch-audit-atomic",
+            correlation_id="dispatch-audit-live-retry",
         )
+    assert exc_info.value.code == "dispatch_failed"
+
+    for _ in range(100):
+        current = broker.list_recent(host_id=identity.host_id)
+        if current and current[0].status is JobStatus.FAILED:
+            break
+        await asyncio.sleep(0.01)
 
     jobs = broker.list_recent(host_id=identity.host_id)
     assert len(jobs) == 1
-    assert jobs[0].status is JobStatus.QUEUED
-    assert broker.audit.recent(host_id=identity.host_id) == []
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error_code == "dispatch_failed"
+    assert calls >= 2
+    events = broker.audit.recent(host_id=identity.host_id)
+    assert len(events) == 1
+    assert events[0].job_id == jobs[0].job_id

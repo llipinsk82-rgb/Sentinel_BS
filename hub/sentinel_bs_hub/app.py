@@ -483,6 +483,7 @@ def create_app(
                 task.cancel()
             if lifecycle_disconnect_tasks:
                 await asyncio.gather(*tuple(lifecycle_disconnect_tasks), return_exceptions=True)
+            await jobs.cancel_terminal_retries()
 
     app = FastAPI(
         title="Sentinel_BS Hub",
