@@ -1,5 +1,15 @@
 # M7 HANDOFF — Product Finish Line / M7.2 SESSION HANDOFF — 2026-09-20
 
+## 2026-09-22 CTO continuation — exact-head release/package gate complete
+
+- Exact release source: `1f7ee5f5b8b8aa5b67fd27c19fc5c1ff67de5933`. Fresh full source verification on that exact HEAD: Python 3.12 `906/906 PASS`, Python 3.13 `906/906 PASS`; only known Starlette/httpx and AnyIO deprecation warnings. `pip check` x2, compileall x2 with fresh external caches, `systemd-analyze verify` and `git diff --check` PASS; only unrelated existing Veeam legacy `/var/run` warning.
+- Static/security gate on exact HEAD: no production TODO/FIXME/PLACEHOLDER markers after a root-readable scan; panel templates/static contain no external CDN URL or unsafe Jinja `|safe`; AST confirms exactly 10 public MCP tools and no policy/trust/rotation MCP mutation tool.
+- Deterministic release A/B built from a clean temporary local clone of exact HEAD, intentionally leaving the feature worktree's untracked `.bak.*` / `.sentinel-edit-backups/` untouched. Archive: `sentinel-bs-1f7ee5f5b8b8-linux-x86_64.tar.gz`, size `49,499,706` bytes, SHA-256 `ba7f0a9befbac78ead3e58e05f7294e82853d6cc894beaa06d160d3374c528b8`. A and B are byte-for-byte identical (`cmp` PASS).
+- Packaged manifest verify PASS before installation: exact release id `1f7ee5f...`, 4775 manifest entries. Offline Hub install into a temporary root PASS: `current` points to exact 40-SHA release, generated `hub.env` keeps Policy Manager OFF, packaged `sentinel-bs-hub --help` and `sentinel-bs-agent --help` PASS. No live systemd or production state was touched.
+- Non-product build attempts were explicitly not counted as release failures: direct-file invocation lacked package import context; feature worktree correctly failed the builder clean-worktree gate because preserved backup files are untracked; one background wrapper timed out only after both final archives had already completed. Final verification above uses the completed exact artifacts and clean-clone source.
+- Task 8 release/package/static gate is CLOSED. Remaining Task 8 gates are: (1) fresh independent whole-branch Codex review with no current BLOCKER/IMPORTANT and (2) controlled current-release Hub+4-agent live daily matrix from `docs/M7_DAILY_MATRIX.md`. Production remains on old releases and was not mutated. `RELEASE_READY=NOT_VERIFIED`.
+- **FIRST UNEXECUTED STEP:** commit/push this release-gate checkpoint, request one fresh Codex whole-branch review at the resulting exact HEAD, then inspect the resulting review. If external review remains unavailable/quota-blocked, treat that as a REAL_BLOCKER for production rollout; do not substitute self-review. SentinelX remains ON and Task 9 does not begin.
+
 ## 2026-09-22 CTO continuation — Task 8 real 4-host daily-matrix preflight
 
 - Canonical preflight/runbook: `docs/M7_DAILY_MATRIX.md`. This pass was read-only; no deployment, config mutation, Policy Manager enable or SentinelX disable was performed.
