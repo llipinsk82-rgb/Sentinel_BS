@@ -136,6 +136,8 @@ def _https_url(value: str | None, label: str) -> str | None:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise ValueError(f"{label} must be a valid HTTPS URL")
     raw = value.strip()
+    if "?" in raw or "#" in raw:
+        raise ValueError(f"{label} must be a valid HTTPS URL")
     parsed = urlsplit(raw)
     try:
         port = parsed.port

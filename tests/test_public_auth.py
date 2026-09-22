@@ -92,6 +92,8 @@ def test_oauth_mode_requires_read_and_write_scopes(oauth_scopes: str) -> None:
         "HTTPS://auth.example.test/",
         "https://Auth.example.test/",
         "https://auth.\texample.test/",
+        "https://auth.example.test?",
+        "https://auth.example.test#",
     ],
 )
 def test_oauth_mode_rejects_noncanonical_url_spellings(issuer_url: str) -> None:

@@ -71,6 +71,8 @@ def _validate_mcp_oauth_url(value: str, label: str) -> None:
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise InstallError(f"{label} must be a valid HTTPS URL")
     raw = value.strip()
+    if "?" in raw or "#" in raw:
+        raise InstallError(f"{label} must be a valid HTTPS URL")
     try:
         parsed = urlsplit(raw)
         port = parsed.port

@@ -1680,6 +1680,8 @@ def test_configure_hub_rejects_custom_security_parent_not_traversable_by_hub(tmp
         "HTTPS://auth.example.test/",
         "https://Auth.example.test/",
         "https://auth.\texample.test/",
+        "https://auth.example.test?",
+        "https://auth.example.test#",
     ],
 )
 def test_hub_oauth_public_auth_rejects_noncanonical_url_spellings(tmp_path, issuer_url: str) -> None:
