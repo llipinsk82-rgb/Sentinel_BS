@@ -720,3 +720,126 @@ async def test_dispatch_failure_audit_failure_retries_live_without_stranding_job
     events = broker.audit.recent(host_id=identity.host_id)
     assert len(events) == 1
     assert events[0].job_id == jobs[0].job_id
+
+
+@pytest.mark.asyncio
+async def test_job_result_retry_survives_transient_post_schedule_read_failure(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "ok"]},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="result-post-schedule-read-retry",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    result = Envelope.new(
+        MessageType.JOB_RESULT,
+        host_id=identity.host_id,
+        job_id=job.job_id,
+        payload=JobResultPayload(
+            status="success",
+            exit_code=0,
+            stdout="ok",
+            stderr="",
+            truncated=False,
+            duration_ms=1,
+        ).model_dump(),
+    )
+    original_append = broker.audit.append_in_transaction
+    append_calls = 0
+
+    def flaky_audit(connection, event):
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
+
+    original_get = broker.store.get
+    get_calls = 0
+
+    def flaky_get(job_id):
+        nonlocal get_calls
+        get_calls += 1
+        if get_calls == 2:
+            raise sqlite3.OperationalError("simulated post-schedule read failure")
+        return original_get(job_id)
+
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+    monkeypatch.setattr(broker.store, "get", flaky_get)
+
+    returned = broker.handle_result(result)
+    assert returned.status is JobStatus.RUNNING
+
+    for _ in range(100):
+        current = original_get(job.job_id)
+        if current is not None and current.status is JobStatus.SUCCESS:
+            break
+        await asyncio.sleep(0.01)
+
+    done = original_get(job.job_id)
+    assert done is not None and done.status is JobStatus.SUCCESS
+    assert append_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_retry_survives_transient_preflight_read_failure(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    async def fail_send(host_id, message):
+        raise RuntimeError("simulated send failure")
+
+    monkeypatch.setattr(sessions, "send", fail_send)
+    original_append = broker.audit.append_in_transaction
+    append_calls = 0
+
+    def flaky_audit(connection, event):
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
+
+    original_get = broker.store.get
+    get_calls = 0
+
+    def flaky_get(job_id):
+        nonlocal get_calls
+        get_calls += 1
+        if get_calls == 1:
+            raise sqlite3.OperationalError("simulated retry preflight read failure")
+        return original_get(job_id)
+
+    monkeypatch.setattr(broker.audit, "append_in_transaction", flaky_audit)
+    monkeypatch.setattr(broker.store, "get", flaky_get)
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "exec",
+            {"argv": ["echo", "ok"]},
+            actor="operator:test",
+            timeout_seconds=10,
+            correlation_id="dispatch-preflight-read-retry",
+        )
+    assert exc_info.value.code == "dispatch_failed"
+
+    await asyncio.sleep(0.15)
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error_code == "dispatch_failed"
+    assert append_calls >= 2

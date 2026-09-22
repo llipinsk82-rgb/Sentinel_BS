@@ -90,10 +90,10 @@ class JobBroker:
     ) -> None:
         delay = 0.05
         while True:
-            current = self.store.get(job_id)
-            if current is None or current.status in FINAL_JOB_STATUSES:
-                return
             try:
+                current = self.store.get(job_id)
+                if current is None or current.status in FINAL_JOB_STATUSES:
+                    return
                 self._transition_with_audit(
                     job_id,
                     status,
@@ -469,9 +469,7 @@ class JobBroker:
                 error_code=payload.error_code,
             ):
                 raise
-            current = self.store.get(job.job_id)
-            assert current is not None
-            return current
+            return job
 
     def get(self, job_id: str) -> JobRecord | None:
         return self.store.get(job_id)
