@@ -1433,6 +1433,7 @@ class SQLiteStorage:
         target_key_id: str,
         target_public_key: bytes,
         activation_nonce: bytes,
+        audit_callback=None,
     ) -> AttestationRotationRecord | None:
         if len(target_public_key) != 32 or len(activation_nonce) != 32:
             return None
@@ -1499,6 +1500,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -1517,6 +1520,7 @@ class SQLiteStorage:
         target_generation: int,
         target_key_id: str,
         activation_nonce: bytes,
+        audit_callback=None,
     ) -> AttestationRotationRecord | None:
         connection = self._connect()
         try:
@@ -1580,6 +1584,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -1598,6 +1604,7 @@ class SQLiteStorage:
         expected_generation: int,
         target_generation: int,
         expected_key_id: str,
+        audit_callback=None,
     ) -> AttestationRotationRecord | None:
         connection = self._connect()
         try:
@@ -1645,6 +1652,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -2240,6 +2249,7 @@ class SQLiteStorage:
         expected_key_id: str,
         target_key_id: str,
         activation_nonce: bytes,
+        audit_callback=None,
     ) -> TrustRotationRecord | None:
         if len(activation_nonce) != 32:
             return None
@@ -2312,6 +2322,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -2330,6 +2342,7 @@ class SQLiteStorage:
         target_generation: int,
         target_key_id: str,
         activation_nonce: bytes,
+        audit_callback=None,
     ) -> TrustRotationRecord | None:
         connection = self._connect()
         try:
@@ -2412,6 +2425,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -2430,6 +2445,7 @@ class SQLiteStorage:
         expected_generation: int,
         target_generation: int,
         expected_key_id: str,
+        audit_callback=None,
     ) -> TrustRotationRecord | None:
         connection = self._connect()
         try:
@@ -2480,6 +2496,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             record = self._attestation_rotation_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, record)
             connection.commit()
             return record
         except Exception:
@@ -2493,7 +2511,7 @@ class SQLiteStorage:
             return self._active_policy_apply_exists_in_transaction(connection)
 
     def promote_authority_campaign(
-        self, campaign_id: str, now: datetime
+        self, campaign_id: str, now: datetime, *, audit_callback=None
     ) -> AuthorityCampaignState | None:
         connection = self._connect()
         try:
@@ -2569,6 +2587,8 @@ class SQLiteStorage:
             ).fetchone()
             assert row is not None
             promoted = self._authority_campaign_from_row(row)
+            if audit_callback is not None:
+                audit_callback(connection, promoted)
             connection.commit()
             return promoted
         except Exception:

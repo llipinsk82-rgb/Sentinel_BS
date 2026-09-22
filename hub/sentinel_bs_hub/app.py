@@ -15,10 +15,7 @@ from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDiscon
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
-from sentinel_bs_shared.trust_rotation import (
-    parse_authority_rotation_token,
-    parse_rotation_token,
-)
+from sentinel_bs_shared.trust_rotation import parse_authority_rotation_token
 from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
     Envelope,
@@ -549,26 +546,37 @@ def create_app(
             credential=result.credential,
         )
 
-    def _audit_trust_rotation(operation: str, record, envelope: SignatureEnvelopeV1, started: float) -> None:
-        app.state.jobs.audit.append(
-            AuditEvent(
-                timestamp=datetime.now(UTC).isoformat(),
-                actor=f"host-root-proof:{envelope.key_id}",
-                host_id=record.host_id,
-                operation=operation,
-                args_summary={
-                    "rotation_id": record.rotation_id,
-                    "expected_generation": record.expected_generation,
-                    "target_generation": record.target_generation,
-                    "old_key_id": record.expected_key_id,
-                    "new_key_id": record.target_key_id,
-                },
-                job_id=f"lifecycle-{uuid4()}",
-                result="success",
-                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                correlation_id=record.rotation_id,
-            )
+    def _trust_rotation_audit_event(
+        operation: str, record, envelope: SignatureEnvelopeV1, started: float
+    ) -> AuditEvent:
+        return AuditEvent(
+            timestamp=datetime.now(UTC).isoformat(),
+            actor=f"host-root-proof:{envelope.key_id}",
+            host_id=record.host_id,
+            operation=operation,
+            args_summary={
+                "rotation_id": record.rotation_id,
+                "expected_generation": record.expected_generation,
+                "target_generation": record.target_generation,
+                "old_key_id": record.expected_key_id,
+                "new_key_id": record.target_key_id,
+            },
+            job_id=f"lifecycle-{uuid4()}",
+            result="success",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            correlation_id=record.rotation_id,
         )
+
+    def _trust_rotation_audit_callback(
+        operation: str, envelope: SignatureEnvelopeV1, started: float
+    ):
+        def append(connection, record) -> None:
+            app.state.jobs.audit.append_in_transaction(
+                connection,
+                _trust_rotation_audit_event(operation, record, envelope, started),
+            )
+
+        return append
 
     @app.post("/api/trust/attestation/stage", response_model=AttestationRotationStageResponse)
     async def stage_attestation_rotation(
@@ -576,17 +584,15 @@ def create_app(
     ) -> AttestationRotationStageResponse:
         started = time.monotonic()
         try:
-            rotation_id, _ = parse_rotation_token(request.token)
-            before = app.state.storage.get_attestation_rotation(rotation_id)
             record = app.state.enrollment.stage_attestation_rotation(
-                request.token, request.envelope
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_attestation_stage", request.envelope, started
+                ),
             )
         except (EnrollmentError, ValueError) as exc:
             raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation(
-                "trust_rotate_attestation_stage", record, request.envelope, started
-            )
         if record.target_key_id is None or record.activation_nonce is None:
             raise HTTPException(status_code=409, detail="attestation rotation state conflict")
         return AttestationRotationStageResponse(
@@ -605,17 +611,15 @@ def create_app(
     ) -> AttestationRotationStateResponse:
         started = time.monotonic()
         try:
-            rotation_id, _ = parse_rotation_token(request.token)
-            before = app.state.storage.get_attestation_rotation(rotation_id)
             record = app.state.enrollment.activate_attestation_rotation(
-                request.token, request.envelope
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_attestation_activate", request.envelope, started
+                ),
             )
         except (EnrollmentError, ValueError) as exc:
             raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation(
-                "trust_rotate_attestation_activate", record, request.envelope, started
-            )
         return AttestationRotationStateResponse(
             rotation_id=record.rotation_id,
             state=record.state,
@@ -631,15 +635,15 @@ def create_app(
     ) -> AttestationRotationStateResponse:
         started = time.monotonic()
         try:
-            rotation_id, _ = parse_rotation_token(request.token)
-            before = app.state.storage.get_attestation_rotation(rotation_id)
             record = app.state.enrollment.abort_attestation_rotation(
-                request.token, request.envelope
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_abort", request.envelope, started
+                ),
             )
         except (EnrollmentError, ValueError) as exc:
             raise HTTPException(status_code=401, detail="invalid attestation rotation") from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation("trust_rotate_abort", record, request.envelope, started)
         return AttestationRotationStateResponse(
             rotation_id=record.rotation_id,
             state=record.state,
@@ -679,9 +683,12 @@ def create_app(
             if app.state.authority_rotation is None:
                 raise AuthorityRotationError("invalid authority rotation")
             rotation_id, _ = parse_authority_rotation_token(request.token)
-            before = app.state.storage.get_authority_rotation(rotation_id)
             authorization = app.state.authority_rotation.stage(
-                request.token, request.envelope
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_authority_stage", request.envelope, started
+                ),
             )
             record = app.state.storage.get_authority_rotation(rotation_id)
             if record is None:
@@ -692,10 +699,6 @@ def create_app(
                 detail="invalid authority rotation",
                 headers={"Cache-Control": "no-store"},
             ) from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation(
-                "trust_rotate_authority_stage", record, request.envelope, started
-            )
         return AuthorityRotationStageResponse(authorization=authorization)
 
     @app.post("/api/trust/authority/activate", response_model=AuthorityRotationStateResponse)
@@ -708,10 +711,12 @@ def create_app(
         try:
             if app.state.authority_rotation is None:
                 raise AuthorityRotationError("invalid authority rotation")
-            rotation_id, _ = parse_authority_rotation_token(request.token)
-            before = app.state.storage.get_authority_rotation(rotation_id)
             record = app.state.authority_rotation.activate(
-                request.token, request.envelope
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_authority_activate", request.envelope, started
+                ),
             )
         except (AuthorityRotationError, ValueError) as exc:
             raise HTTPException(
@@ -719,10 +724,6 @@ def create_app(
                 detail="invalid authority rotation",
                 headers={"Cache-Control": "no-store"},
             ) from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation(
-                "trust_rotate_authority_activate", record, request.envelope, started
-            )
         return AuthorityRotationStateResponse(
             rotation_id=record.rotation_id,
             state=record.state,
@@ -743,17 +744,19 @@ def create_app(
         try:
             if app.state.authority_rotation is None:
                 raise AuthorityRotationError("invalid authority rotation")
-            rotation_id, _ = parse_authority_rotation_token(request.token)
-            before = app.state.storage.get_authority_rotation(rotation_id)
-            record = app.state.authority_rotation.abort(request.token, request.envelope)
+            record = app.state.authority_rotation.abort(
+                request.token,
+                request.envelope,
+                audit_callback=_trust_rotation_audit_callback(
+                    "trust_rotate_abort", request.envelope, started
+                ),
+            )
         except (AuthorityRotationError, ValueError) as exc:
             raise HTTPException(
                 status_code=401,
                 detail="invalid authority rotation",
                 headers={"Cache-Control": "no-store"},
             ) from exc
-        if before is not None and before.state != record.state:
-            _audit_trust_rotation("trust_rotate_abort", record, request.envelope, started)
         return AuthorityRotationStateResponse(
             rotation_id=record.rotation_id,
             state=record.state,

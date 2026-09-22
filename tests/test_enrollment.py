@@ -1539,3 +1539,60 @@ def test_dynamic_authority_generation_two_is_persisted_for_enrollment_and_trust_
     assert migrated_trust is not None
     assert migrated_trust.authority_key_id == new_id
     assert migrated_trust.authority_generation == 2
+
+
+def test_trust_rotation_audit_failure_rolls_back_attestation_stage(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key, sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AttestationRotationStageV1,
+        parse_rotation_token,
+        rotation_token_digest,
+    )
+
+    storage = _storage(tmp_path)
+    authority = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32))))
+    app = create_app(storage=storage, policy_authority_public_key=_raw_public_key(authority))
+    current = Ed25519PrivateKey.from_private_bytes(b"\x65" * 32)
+    current_id = key_id_for_public_key(current.public_key())
+    enrolled = app.state.enrollment.enroll(
+        app.state.enrollment.create_token(),
+        "audit-atomic.example",
+        "0.1.0",
+        attestation_public_key=_raw_public_key(current),
+        attestation_key_id=current_id,
+    )
+    target = Ed25519PrivateKey.from_private_bytes(b"\x66" * 32)
+    target_id = key_id_for_public_key(target.public_key())
+    token = app.state.enrollment.create_attestation_rotation_token(enrolled.host_id)
+    rotation_id, _ = parse_rotation_token(token)
+    now = int(datetime.now(UTC).timestamp())
+    stage_model = AttestationRotationStageV1(
+        rotation_id=rotation_id,
+        host_id=enrolled.host_id,
+        token_digest=rotation_token_digest(token),
+        current_attestation_key_id=current_id,
+        new_attestation_key_id=target_id,
+        new_attestation_public_key_b64u=_rotation_b64u(_raw_public_key(target)),
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    envelope = sign_model(current, stage_model, key_id=current_id)
+
+    def fail_audit(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated audit persistence failure")
+
+    monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", fail_audit)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/api/trust/attestation/stage",
+            json={"token": token, "envelope": envelope.model_dump(mode="json")},
+        )
+    assert response.status_code == 500
+    record = storage.get_attestation_rotation(rotation_id)
+    assert record is not None
+    assert record.state == "issued"
+    assert app.state.jobs.audit.recent(host_id=enrolled.host_id, limit=20) == []

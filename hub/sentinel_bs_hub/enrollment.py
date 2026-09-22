@@ -366,6 +366,8 @@ class EnrollmentService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> AttestationRotationRecord:
         try:
             rotation_id, _ = parse_rotation_token(token)
@@ -419,6 +421,7 @@ class EnrollmentService:
                 target_key_id=stage.new_attestation_key_id,
                 target_public_key=target_public,
                 activation_nonce=activation_nonce,
+                audit_callback=audit_callback,
             )
             if committed is None:
                 raise EnrollmentError("invalid attestation rotation")
@@ -432,6 +435,8 @@ class EnrollmentService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> AttestationRotationRecord:
         try:
             rotation_id, _ = parse_rotation_token(token)
@@ -471,6 +476,7 @@ class EnrollmentService:
                 target_generation=activation.target_generation,
                 target_key_id=activation.new_attestation_key_id,
                 activation_nonce=record.activation_nonce,
+                audit_callback=audit_callback,
             )
             if committed is None:
                 raise EnrollmentError("invalid attestation rotation")
@@ -484,6 +490,8 @@ class EnrollmentService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> AttestationRotationRecord:
         try:
             rotation_id, _ = parse_rotation_token(token)
@@ -521,6 +529,7 @@ class EnrollmentService:
                 expected_generation=abort.expected_generation,
                 target_generation=abort.target_generation,
                 expected_key_id=abort.current_attestation_key_id,
+                audit_callback=audit_callback,
             )
             if committed is None:
                 raise EnrollmentError("invalid attestation rotation")

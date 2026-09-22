@@ -134,6 +134,8 @@ class AuthorityRotationService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> SignatureEnvelopeV1:
         try:
             rotation_id, record = self._record_from_token(token)
@@ -170,6 +172,7 @@ class AuthorityRotationService:
                 expected_key_id=request.current_authority_key_id,
                 target_key_id=record.target_key_id,
                 activation_nonce=nonce,
+                audit_callback=audit_callback,
             )
             if committed is None or committed.activation_nonce is None:
                 raise AuthorityRotationError("invalid authority rotation")
@@ -204,6 +207,8 @@ class AuthorityRotationService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> TrustRotationRecord:
         try:
             rotation_id, record = self._record_from_token(token)
@@ -234,6 +239,7 @@ class AuthorityRotationService:
                 target_generation=activation.target_generation,
                 target_key_id=activation.new_authority_key_id,
                 activation_nonce=record.activation_nonce,
+                audit_callback=audit_callback,
             )
             if committed is None:
                 raise AuthorityRotationError("invalid authority rotation")
@@ -247,6 +253,8 @@ class AuthorityRotationService:
         self,
         token: str,
         envelope: SignatureEnvelopeV1,
+        *,
+        audit_callback=None,
     ) -> TrustRotationRecord:
         try:
             rotation_id, record = self._record_from_token(token)
@@ -277,6 +285,7 @@ class AuthorityRotationService:
                 expected_generation=request.expected_generation,
                 target_generation=request.target_generation,
                 expected_key_id=request.current_authority_key_id,
+                audit_callback=audit_callback,
             )
             if committed is None:
                 raise AuthorityRotationError("invalid authority rotation")

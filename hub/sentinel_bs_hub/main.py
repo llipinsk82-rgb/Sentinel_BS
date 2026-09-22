@@ -269,37 +269,42 @@ def main(argv: Sequence[str] | None = None) -> None:
                     old_key_id = state.canonical_key_id
                     old_generation = state.canonical_generation
                     campaign_id = state.campaign_id
+                    audit = AuditLog(storage)
+                    audit.initialize()
+
+                    def audit_promotion(connection, promoted_state) -> None:
+                        audit.append_in_transaction(
+                            connection,
+                            AuditEvent(
+                                timestamp=datetime.now(UTC).isoformat(),
+                                actor="hub-root-cli",
+                                host_id="*",
+                                operation="trust_rotate_authority_promote",
+                                args_summary=safe_args_summary(
+                                    "trust_rotate_authority_promote",
+                                    {
+                                        "rotation_id": campaign_id,
+                                        "expected_generation": old_generation,
+                                        "target_generation": promoted_state.canonical_generation,
+                                        "old_key_id": old_key_id,
+                                        "new_key_id": promoted_state.canonical_key_id,
+                                    },
+                                ),
+                                job_id=f"lifecycle-{uuid4()}",
+                                result="success",
+                                duration_ms=0,
+                                correlation_id=campaign_id,
+                            ),
+                        )
+
                     promoted = storage.promote_authority_campaign(
                         campaign_id,
                         datetime.now(UTC),
+                        audit_callback=audit_promotion,
                     )
                     if promoted is None:
                         raise AuthorityKeyError("authority campaign promotion blocked")
                     state = promoted
-                    audit = AuditLog(storage)
-                    audit.initialize()
-                    audit.append(
-                        AuditEvent(
-                            timestamp=datetime.now(UTC).isoformat(),
-                            actor="hub-root-cli",
-                            host_id="*",
-                            operation="trust_rotate_authority_promote",
-                            args_summary=safe_args_summary(
-                                "trust_rotate_authority_promote",
-                                {
-                                    "rotation_id": campaign_id,
-                                    "expected_generation": old_generation,
-                                    "target_generation": state.canonical_generation,
-                                    "old_key_id": old_key_id,
-                                    "new_key_id": state.canonical_key_id,
-                                },
-                            ),
-                            job_id=f"lifecycle-{uuid4()}",
-                            result="success",
-                            duration_ms=0,
-                            correlation_id=campaign_id,
-                        )
-                    )
                 else:
                     current_binding = key_store.current_public_binding()
                     previous_binding = key_store.previous_public_binding()

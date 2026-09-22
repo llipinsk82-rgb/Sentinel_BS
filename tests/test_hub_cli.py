@@ -568,3 +568,88 @@ def test_authority_campaign_promote_db_commit_survives_file_normalization_failur
     assert key_store.current_public_binding()[1] == target_id
     assert key_store.previous_public_binding()[1] == current_id
     assert not key_store.next_path.exists()
+
+
+def test_authority_campaign_promotion_audit_failure_rolls_back_db_transition(tmp_path, monkeypatch) -> None:
+    import pytest
+    from datetime import UTC, datetime
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sentinel_bs_hub.audit import AuditLog
+    from sentinel_bs_hub.authority_keys import PolicyAuthorityKeyStore
+    from sentinel_bs_hub.models import HostRecord, HostStatus
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+
+    db = tmp_path / "hub.db"
+    storage = SQLiteStorage(db)
+    storage.initialize()
+    current = Ed25519PrivateKey.from_private_bytes(b"\x95" * 32)
+    target = Ed25519PrivateKey.from_private_bytes(b"\x96" * 32)
+    current_id = key_id_for_public_key(current.public_key())
+    target_id = key_id_for_public_key(target.public_key())
+    security = tmp_path / "security"
+    security.mkdir(mode=0o700)
+    signing = security / "policy-signing.seed"
+    signing.write_bytes(
+        current.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    signing.chmod(0o640)
+    key_store = PolicyAuthorityKeyStore(signing)
+    target_public, _ = key_store.stage_next_seed(
+        target.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    storage.ensure_authority_state(current_id)
+    campaign_id = "00000000-0000-4000-8000-000000000691"
+    storage.stage_authority_campaign(
+        campaign_id, target_id, target_public, 2, datetime.now(UTC)
+    )
+    host_id = "00000000-0000-4000-8000-000000000692"
+    storage.create_host(
+        HostRecord(
+            host_id=host_id,
+            hostname="promotion-audit.example",
+            label=None,
+            agent_version="0.1.0",
+            credential_hash="98" * 32,
+            status=HostStatus.OFFLINE,
+            capabilities=[],
+            capabilities_hash="caps",
+            config_revision=1,
+        )
+    )
+    with storage.connect() as connection:
+        connection.execute(
+            """
+            UPDATE hosts SET attestation_public_key=?, attestation_key_id=?,
+                authority_key_id=?, attestation_generation=1, authority_generation=2
+            WHERE host_id=?
+            """,
+            (b"\x97" * 32, "ed25519-sha256:" + "97" * 32, target_id, host_id),
+        )
+
+    def fail_audit(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated audit persistence failure")
+
+    monkeypatch.setattr(AuditLog, "append_in_transaction", fail_audit)
+    with pytest.raises(sqlite3.OperationalError, match="audit persistence failure"):
+        main([
+            "authority-campaign", "promote",
+            "--db", str(db),
+            "--signing-key-file", str(signing),
+        ])
+
+    durable = storage.get_authority_campaign_state()
+    assert durable is not None
+    assert durable.campaign_id == campaign_id
+    assert durable.canonical_key_id == current_id
+    assert durable.canonical_generation == 1
+    assert key_store.current_public_binding()[1] == current_id
+    assert key_store.next_path.exists()
