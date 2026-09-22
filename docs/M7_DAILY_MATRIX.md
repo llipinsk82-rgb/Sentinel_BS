@@ -16,7 +16,7 @@ This document is the live-acceptance gate for M7 Task 8. It distinguishes fresh 
 
 Hub DB freshly reported all four hosts `online`: `proxmox`, `franek`, `os1`, `os2`. Their production capabilities are from the old release/config generation and therefore are baseline-only, not current-head acceptance evidence.
 
-Current Task-8 release source is `9c7c45ca3f1f2372322c19ecf846a0de4d3b4d18`; the production Hub/Agents remain on the older releases listed above. Old-release success is baseline evidence only and is not current-source acceptance.
+Current Task-8 release source is `e4957e1b4be7b77be4f9339331ad5b1164b2f63b`; the production Hub/Agents remain on the older releases listed above. Old-release success is baseline evidence only and is not current-source acceptance.
 
 ## Current source profile drift
 
@@ -59,8 +59,8 @@ Policy Manager must remain OFF until owner subjects, CSRF secret and public orig
 
 ## Controlled rollout prerequisites and order
 
-1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. The most recent current finding was the exact-`92c9253...` lifecycle disconnect/retry P1; it is TDD-fixed in exact source `9c7c45ca3f1f2372322c19ecf846a0de4d3b4d18` and its thread is resolved. The prior review request became stale when source changed, so one fresh whole-branch review of the resulting final docs/source HEAD is still required before production rollout.
-2. Exact deterministic release artifact for the current reviewed source, A/B byte-identical, manifest/package/offline install verified. Current source `9c7c45ca3f1f2372322c19ecf846a0de4d3b4d18` has archive SHA-256 `01f594ea71bc3ab42542409615fdce84f7125c3432b1cfd0c6c091bf5c451cfd`, size `49,501,480` bytes, manifest 4775 entries with zero bundled bytecode, offline Hub install with Policy Manager OFF, installed-manifest verify and packaged CLI smoke PASS. All earlier artifacts are superseded; rollout still requires the fresh final docs/source review gate.
+1. Independent exact-head review: no unresolved BLOCKER/IMPORTANT. After the last completed Codex review cycle, autonomous TDD self-audit closed three additional current pre-rollout defects: lifecycle disconnect snapshot failure (`d5b9fee...`), generic JobBroker terminal-state/audit atomicity (`1f1a894...`), and reconnect-status failure after session removal (`e4957e1...`). All source gates are green, but these changes require exactly one fresh whole-branch independent review of the resulting final docs/source HEAD before production rollout.
+2. Exact deterministic release artifact for the current reviewed source, A/B byte-identical, manifest/package/offline install verified. Current source `e4957e1b4be7b77be4f9339331ad5b1164b2f63b` has archive SHA-256 `fc23a5db8be0eee3264c966af0be7ff4679cd072faebb93434bb215a89a8df49`, size `49,502,781` bytes, manifest 4775 entries with zero bundled bytecode, offline Hub install with Policy Manager OFF, installed-manifest verify and packaged Hub/Agent CLI smoke PASS. All earlier artifacts are superseded; rollout still requires the fresh final docs/source review gate.
 3. Pre-cutover backups: CT103 Hub DB/env/security files, each Agent config/identity/trust, exact current release links, CT104 proxy/UFW evidence.
 4. Before os1 binary rollout, resolve disk headroom conservatively. Fresh preflight found ~456 MiB free at 95% usage and ~2.0 GiB across 10 old Sentinel_BS release directories. After backup/current-link capture, retain the current release plus a positively identified rollback release and delete only verified unreferenced older release directories; re-check free space before staging the RC.
 5. Hub private-first upgrade to the exact release. Verify local `/healthz`, DB migration, service restart/reconnect, then public panel through CT104/Cloudflare Access. Policy Manager still OFF.
