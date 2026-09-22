@@ -1791,6 +1791,7 @@ class SQLiteStorage:
         *,
         revoked_credential_hash: str,
         revoked_at: datetime,
+        audit_callback=None,
     ) -> bool:
         if (
             len(revoked_credential_hash) != 64
@@ -1837,6 +1838,8 @@ class SQLiteStorage:
                 """,
                 (revoked_at.isoformat(), host_id),
             )
+            if audit_callback is not None:
+                audit_callback(connection)
             connection.commit()
             return True
         except Exception:

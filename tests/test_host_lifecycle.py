@@ -146,3 +146,35 @@ async def test_update_host_submits_idempotent_lifecycle_job(tmp_path) -> None:
     assert isinstance(call["idempotency_key"], str)
     assert str(call["idempotency_key"]).startswith("lifecycle-update-")
     assert call["retry_terminal_failures"] is True
+
+
+@pytest.mark.asyncio
+async def test_revoke_host_rolls_back_terminal_transition_when_audit_persistence_fails(tmp_path) -> None:
+    import sqlite3
+
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    enrollment = EnrollmentService(storage)
+    identity = enrollment.enroll(enrollment.create_token(), "os1", "0.1.0")
+    before = storage.get_host(identity.host_id)
+    assert before is not None
+    sessions = AgentSessionRegistry()
+    websocket = _WebSocket()
+    sessions.connect(identity.host_id, websocket)
+    now = datetime(2026, 9, 22, 9, 58, tzinfo=UTC)
+    service = HostLifecycleService(storage, sessions, audit, now_fn=lambda: now)
+
+    with storage.connect() as connection:
+        connection.execute("DROP TABLE audit_events")
+
+    with pytest.raises(sqlite3.OperationalError):
+        await service.revoke_host(identity.host_id, actor="cf-access:owner-sub")
+
+    after = storage.get_host(identity.host_id)
+    assert after is not None
+    assert after.status is before.status
+    assert after.credential_hash == before.credential_hash
+    assert sessions.is_connected(identity.host_id) is True
+    assert websocket.closed == []

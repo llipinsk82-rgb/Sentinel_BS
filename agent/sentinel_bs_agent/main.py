@@ -608,6 +608,23 @@ async def abort_root_attestation(
             raise RuntimeError("attestation rotation abort outcome unknown") from abort_exc
         if status.state == "activated":
             raise RuntimeError("attestation rotation already activated; resume rotation") from abort_exc
+        if status.state == "aborted":
+            _require_rotation_state(
+                status,
+                rotation_id=pending.rotation_id,
+                host_old_key_id=pending.old_key_id,
+                new_key_id=pending.new_key_id,
+                expected_generation=pending.expected_generation,
+                target_generation=pending.target_generation,
+                allowed_states={"aborted"},
+            )
+            clear_pending_attestation_rotation(
+                trust_dir,
+                rotation_id=pending.rotation_id,
+                expected_uid=0,
+                expected_gid=0,
+            )
+            return status
         raise RuntimeError("attestation rotation abort not confirmed") from abort_exc
     _require_rotation_state(
         result,
@@ -916,6 +933,16 @@ async def abort_root_authority(
             raise RuntimeError("authority rotation abort outcome unknown") from status_exc
         if result.state == "activated":
             raise RuntimeError("authority rotation already activated; resume rotation") from abort_exc
+        if result.state == "aborted":
+            _require_authority_state(result, pending=pending, allowed_states={"aborted"})
+            revert_uncommitted_authority_rotation(
+                trust_dir,
+                rotation_id=pending.rotation_id,
+                hub_state="aborted",
+                expected_uid=0,
+                expected_gid=0,
+            )
+            return result
         raise RuntimeError("authority rotation abort not confirmed") from abort_exc
     _require_authority_state(result, pending=pending, allowed_states={"aborted"})
     revert_uncommitted_authority_rotation(

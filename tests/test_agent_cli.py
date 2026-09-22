@@ -1402,3 +1402,173 @@ async def test_authority_rotation_http_clients_require_verified_https_before_net
     ):
         with pytest.raises(RuntimeError, match="HTTPS"):
             await func(*args)
+
+
+@pytest.mark.asyncio
+async def test_attestation_abort_cleans_pending_state_when_status_confirms_remote_abort_after_abort_error(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.main import abort_root_attestation
+    from sentinel_bs_agent.policy_trust import (
+        finalize_root_trust,
+        load_pending_attestation_rotation,
+        load_root_trust,
+        prepare_host_attestation_key,
+        prepare_pending_attestation_rotation,
+    )
+    from sentinel_bs_agent.runtime import AttestationRotationStateResult
+    from sentinel_bs_shared.trust_rotation import rotation_token_digest
+
+    rotation_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    host_id = "00000000-0000-0000-0000-0000000000d1"
+    token = f"atr1.{rotation_id}.c2VjcmV0"
+    trust_dir = tmp_path / "attestation-abort-status-aborted"
+    trust_dir.mkdir(mode=0o755)
+    prepare_host_attestation_key(trust_dir, expected_uid=0, expected_gid=0)
+    authority = Ed25519PrivateKey.from_private_bytes(b"\xb1" * 32)
+    finalize_root_trust(
+        trust_dir,
+        host_id=host_id,
+        authority_public_key=authority.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        ),
+        expected_uid=0,
+        expected_gid=0,
+    )
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    pending, _ = prepare_pending_attestation_rotation(
+        trust_dir,
+        rotation_id=rotation_id,
+        token_digest=rotation_token_digest(token),
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    async def fake_abort(*args, **kwargs):
+        raise RuntimeError("expired mutation token")
+
+    async def fake_status(*args, **kwargs):
+        return AttestationRotationStateResult(
+            rotation_id=rotation_id,
+            state="aborted",
+            expected_generation=pending.expected_generation,
+            target_generation=pending.target_generation,
+            old_key_id=pending.old_key_id,
+            new_key_id=pending.new_key_id,
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    result = await abort_root_attestation(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        abort_func=fake_abort,
+        status_func=fake_status,
+    )
+
+    assert result.state == "aborted"
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).attestation_key_id == original.attestation_key_id
+    assert load_pending_attestation_rotation(
+        trust_dir, expected_uid=0, expected_gid=0
+    ) is None
+    assert not (trust_dir / "attestation.next.key").exists()
+
+
+@pytest.mark.asyncio
+async def test_authority_abort_reverts_pending_state_when_status_confirms_remote_abort_after_abort_error(
+    tmp_path, monkeypatch
+) -> None:
+    import base64
+    from datetime import UTC, datetime
+
+    from sentinel_bs_agent.main import abort_root_authority
+    from sentinel_bs_agent.policy_trust import (
+        load_pending_authority_rotation,
+        load_root_trust,
+        prepare_pending_authority_rotation,
+    )
+    from sentinel_bs_agent.runtime import AuthorityRotationStateResult
+    from sentinel_bs_shared.policy_crypto import sign_model
+    from sentinel_bs_shared.trust_rotation import (
+        AuthorityRotationAuthorizationV1,
+        AuthorityRotationRequestV1,
+        authority_rotation_token_digest,
+    )
+
+    host_id = "00000000-0000-0000-0000-0000000000d2"
+    rotation_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    token = f"aur1.{rotation_id}.c2VjcmV0"
+    trust_dir, old_authority = _setup_authority_agent_trust(tmp_path, host_id=host_id)
+    original = load_root_trust(trust_dir, expected_uid=0, expected_gid=0)
+    new_authority = Ed25519PrivateKey.from_private_bytes(b"\xb2" * 32)
+    new_public = new_authority.public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    new_id = key_id_for_public_key(new_authority.public_key())
+    now = 2_000_000_000
+    request = AuthorityRotationRequestV1(
+        rotation_id=rotation_id,
+        host_id=host_id,
+        token_digest=authority_rotation_token_digest(token),
+        current_authority_key_id=original.authority_key_id,
+        expected_generation=1,
+        target_generation=2,
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    authorization = AuthorityRotationAuthorizationV1(
+        rotation_id=rotation_id,
+        host_id=host_id,
+        old_authority_key_id=original.authority_key_id,
+        new_authority_key_id=new_id,
+        new_authority_public_key_b64u=base64.urlsafe_b64encode(new_public).rstrip(b"=").decode("ascii"),
+        expected_generation=1,
+        target_generation=2,
+        authorization_nonce_b64u=base64.urlsafe_b64encode(b"\xb3" * 32).rstrip(b"=").decode("ascii"),
+        issued_at=now,
+        expires_at=now + 60,
+    )
+    pending = prepare_pending_authority_rotation(
+        trust_dir,
+        request=request,
+        authorization=sign_model(old_authority, authorization, key_id=original.authority_key_id),
+        expected_uid=0,
+        expected_gid=0,
+    )
+
+    async def fake_abort(*args, **kwargs):
+        raise RuntimeError("expired mutation token")
+
+    async def fake_status(*args, **kwargs):
+        return AuthorityRotationStateResult(
+            rotation_id=rotation_id,
+            state="aborted",
+            expected_generation=pending.expected_generation,
+            target_generation=pending.target_generation,
+            old_key_id=pending.old_key_id,
+            new_key_id=pending.new_key_id,
+            expires_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr("sentinel_bs_agent.main.os.geteuid", lambda: 0)
+    result = await abort_root_authority(
+        hub_http_url="https://hub.example",
+        token=token,
+        policy_trust_dir=trust_dir,
+        abort_func=fake_abort,
+        status_func=fake_status,
+    )
+
+    assert result.state == "aborted"
+    assert load_root_trust(
+        trust_dir, expected_uid=0, expected_gid=0
+    ).authority_key_id == original.authority_key_id
+    assert load_pending_authority_rotation(
+        trust_dir, expected_uid=0, expected_gid=0
+    ) is None
+    assert not (trust_dir / "policy-authority.next.pub").exists()
+    assert not (trust_dir / "authority-rotation.json").exists()

@@ -1909,7 +1909,7 @@ def revert_uncommitted_authority_rotation(
     expected_uid: int = 0,
     expected_gid: int = 0,
 ) -> RootTrustMaterial:
-    if hub_state not in {"issued", "staged"}:
+    if hub_state not in {"issued", "staged", "aborted"}:
         raise PolicyTrustError("authority rotation revert requires signed pre-activation state")
     with policy_transaction_lock(trust_dir, expected_uid=expected_uid):
         dir_fd = _trusted_dir_fd(Path(trust_dir), expected_uid=expected_uid)

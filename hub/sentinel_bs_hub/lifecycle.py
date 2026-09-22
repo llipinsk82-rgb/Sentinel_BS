@@ -40,25 +40,46 @@ class HostLifecycleService:
         started = time.monotonic()
         now = self._now()
         tombstone_hash = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+        job_id = f"lifecycle-{uuid4()}"
+        correlation_id = str(uuid4())
+
+        def audit_revoke(connection) -> None:
+            self.audit.append_in_transaction(
+                connection,
+                AuditEvent(
+                    timestamp=now.isoformat(),
+                    actor=actor,
+                    host_id=host_id,
+                    operation="host_revoke",
+                    args_summary={"status": HostStatus.REVOKED.value},
+                    job_id=job_id,
+                    result="success",
+                    duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    correlation_id=correlation_id,
+                ),
+            )
+
         changed = self.storage.revoke_host(
             host_id,
             revoked_credential_hash=tombstone_hash,
             revoked_at=now,
+            audit_callback=audit_revoke,
         )
         await self.sessions.close(host_id, code=1008)
-        self.audit.append(
-            AuditEvent(
-                timestamp=now.isoformat(),
-                actor=actor,
-                host_id=host_id,
-                operation="host_revoke",
-                args_summary={"status": HostStatus.REVOKED.value},
-                job_id=f"lifecycle-{uuid4()}",
-                result="success" if changed else "already_revoked",
-                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                correlation_id=str(uuid4()),
+        if not changed:
+            self.audit.append(
+                AuditEvent(
+                    timestamp=now.isoformat(),
+                    actor=actor,
+                    host_id=host_id,
+                    operation="host_revoke",
+                    args_summary={"status": HostStatus.REVOKED.value},
+                    job_id=job_id,
+                    result="already_revoked",
+                    duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    correlation_id=correlation_id,
+                )
             )
-        )
         return changed
 
     async def update_host(
