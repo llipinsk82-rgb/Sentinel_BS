@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import threading
 
 import pytest
@@ -304,6 +305,57 @@ def test_credential_recovery_fences_old_session_and_only_new_credential_reconnec
             assert Envelope.model_validate_json(new_ws.receive_text()).message_type is MessageType.PONG
 
     assert storage.get_host_trust(enrolled.host_id) == original_trust
+
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_disconnect_audit_failure_retries_without_stranding_job(tmp_path, monkeypatch) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    storage.set_host_status(host_a.host_id, HostStatus.ONLINE)
+    handle = app.state.sessions.connect(host_a.host_id, object())
+    job = app.state.jobs.store.create(
+        host_id=host_a.host_id,
+        operation="lifecycle_update",
+        args_summary={"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        actor="cf-access:owner-sub",
+        timeout_seconds=420,
+        correlation_id="disconnect-audit-retry",
+    )
+    app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+    app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+    original_append = app.state.jobs.audit.append_in_transaction
+    calls = 0
+
+    def flaky_append(connection, event):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("simulated audit failure")
+        return original_append(connection, event)
+
+    monkeypatch.setattr(app.state.jobs.audit, "append_in_transaction", flaky_append)
+
+    assert app.state.sessions.disconnect(host_a.host_id, handle) is True
+    assert app.state.sessions.is_connected(host_a.host_id) is False
+
+    for _ in range(100):
+        current = app.state.jobs.get(job.job_id)
+        if current is not None and current.status is JobStatus.FAILED:
+            break
+        await asyncio.sleep(0.01)
+
+    failed = app.state.jobs.get(job.job_id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_code == "agent_disconnected_outcome_unknown"
+    assert calls >= 2
+    events = [
+        event
+        for event in app.state.jobs.audit.recent(host_id=host_a.host_id)
+        if event.job_id == job.job_id
+    ]
+    assert len(events) == 1
 
 
 def test_authenticated_disconnect_finalizes_active_lifecycle_job(tmp_path) -> None:

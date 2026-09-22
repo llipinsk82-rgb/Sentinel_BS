@@ -127,16 +127,12 @@ class JobBroker:
                 recovered += 1
         return recovered
 
-    def fail_lifecycle_jobs_for_disconnect(self, host_id: str) -> int:
-        now = datetime.now(UTC).isoformat()
+    def active_lifecycle_job_ids(self, host_id: str) -> tuple[str, ...]:
         active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
-        failed = 0
         with self.storage.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT job_id, host_id, operation, args_summary_json, actor,
-                       correlation_id
+                SELECT job_id
                 FROM jobs
                 WHERE host_id = ? AND operation = 'lifecycle_update'
                   AND status IN (?, ?)
@@ -144,6 +140,44 @@ class JobBroker:
                 """,
                 (host_id, *active),
             ).fetchall()
+        return tuple(str(row["job_id"]) for row in rows)
+
+    def fail_lifecycle_jobs_for_disconnect(
+        self, host_id: str, *, job_ids: tuple[str, ...] | None = None
+    ) -> int:
+        now = datetime.now(UTC).isoformat()
+        active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
+        failed = 0
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if job_ids is None:
+                rows = connection.execute(
+                    """
+                    SELECT job_id, host_id, operation, args_summary_json, actor,
+                           correlation_id
+                    FROM jobs
+                    WHERE host_id = ? AND operation = 'lifecycle_update'
+                      AND status IN (?, ?)
+                    ORDER BY created_at, job_id
+                    """,
+                    (host_id, *active),
+                ).fetchall()
+            else:
+                rows = []
+                for job_id in job_ids:
+                    row = connection.execute(
+                        """
+                        SELECT job_id, host_id, operation, args_summary_json, actor,
+                               correlation_id
+                        FROM jobs
+                        WHERE job_id = ? AND host_id = ?
+                          AND operation = 'lifecycle_update'
+                          AND status IN (?, ?)
+                        """,
+                        (job_id, host_id, *active),
+                    ).fetchone()
+                    if row is not None:
+                        rows.append(row)
             for row in rows:
                 updated = connection.execute(
                     """

@@ -327,12 +327,47 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+    lifecycle_disconnect_tasks: set[asyncio.Task[object]] = set()
+
+    async def _retry_lifecycle_disconnect_finalization(
+        host_id: str, job_ids: tuple[str, ...]
+    ) -> None:
+        delay = 0.05
+        while True:
+            try:
+                jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5.0)
+
+    def _consume_lifecycle_disconnect_retry(task: asyncio.Task[object]) -> None:
+        lifecycle_disconnect_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     def _on_agent_session_removed(host_id: str, _handle: SessionHandle) -> None:
+        registry.mark_reconnecting(host_id)
         try:
-            jobs.fail_lifecycle_jobs_for_disconnect(host_id)
-        finally:
-            registry.mark_reconnecting(host_id)
+            job_ids = jobs.active_lifecycle_job_ids(host_id)
+        except Exception:
+            return
+        if not job_ids:
+            return
+        try:
+            jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
+        except Exception:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            task = loop.create_task(
+                _retry_lifecycle_disconnect_finalization(host_id, job_ids)
+            )
+            lifecycle_disconnect_tasks.add(task)
+            task.add_done_callback(_consume_lifecycle_disconnect_retry)
 
     sessions.set_on_remove(_on_agent_session_removed)
     lifecycle = HostLifecycleService(storage, sessions, jobs.audit, jobs=jobs)
@@ -407,8 +442,14 @@ def create_app(
     async def lifespan(_app: FastAPI):
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
-        async with mcp_server.session_manager.run():
-            yield
+        try:
+            async with mcp_server.session_manager.run():
+                yield
+        finally:
+            for task in tuple(lifecycle_disconnect_tasks):
+                task.cancel()
+            if lifecycle_disconnect_tasks:
+                await asyncio.gather(*tuple(lifecycle_disconnect_tasks), return_exceptions=True)
 
     app = FastAPI(
         title="Sentinel_BS Hub",
