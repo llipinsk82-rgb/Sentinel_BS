@@ -159,9 +159,11 @@ def test_installer_timeout_removes_only_unselected_partial_release(tmp_path, mon
     monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: running_release)
 
     def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs["timeout"])
+        raise subprocess.TimeoutExpired(
+            cmd=args[0], timeout=lifecycle_module._INSTALL_TIMEOUT_SECONDS
+        )
 
-    monkeypatch.setattr(lifecycle_module.subprocess, "run", timeout)
+    monkeypatch.setattr(lifecycle_module, "_run_installer", timeout)
 
     with pytest.raises(LifecycleUpdateError, match="installer_failed"):
         lifecycle_module._default_installer_runner(source)
@@ -192,11 +194,46 @@ def test_installer_timeout_keeps_release_if_cutover_already_selected(tmp_path, m
     monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: requested_release)
 
     def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs["timeout"])
+        raise subprocess.TimeoutExpired(
+            cmd=args[0], timeout=lifecycle_module._INSTALL_TIMEOUT_SECONDS
+        )
 
-    monkeypatch.setattr(lifecycle_module.subprocess, "run", timeout)
+    monkeypatch.setattr(lifecycle_module, "_run_installer", timeout)
 
     with pytest.raises(LifecycleUpdateError, match="installer_failed"):
         lifecycle_module._default_installer_runner(source)
 
     assert selected_root.is_dir()
+
+
+def test_installer_timeout_terminates_installer_process_group(tmp_path, monkeypatch) -> None:
+    import time
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+
+    running_release = "5" * 40
+    requested_release = "6" * 40
+    releases = tmp_path / "releases"
+    running_root = releases / running_release
+    running_root.mkdir(parents=True)
+    marker = tmp_path / "orphan-child-wrote"
+    installer = running_root / "install.py"
+    installer.write_text(
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {('import time, pathlib; time.sleep(0.2); pathlib.Path(' + repr(str(marker)) + ').write_text(\"orphan\\n\")')!r}])\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / f"sentinel-bs-{requested_release[:12]}-linux-x86_64"
+    source.mkdir()
+    write_manifest(source, release_id=requested_release)
+
+    monkeypatch.setattr(lifecycle_module, "_RELEASES_DIR", releases)
+    monkeypatch.setattr(lifecycle_module, "_INSTALL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(lifecycle_module, "running_release_id", lambda: running_release)
+    monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: running_release)
+
+    with pytest.raises(LifecycleUpdateError, match="installer_failed"):
+        lifecycle_module._default_installer_runner(source)
+
+    time.sleep(0.35)
+    assert not marker.exists()

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -165,6 +166,27 @@ def _cleanup_unselected_timed_out_release(release_id: str) -> None:
         return
 
 
+def _run_installer(command: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=_INSTALL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def _default_installer_runner(source: Path) -> Path:
     requested_release = _source_release_id(source)
     running = running_release_id()
@@ -181,7 +203,7 @@ def _default_installer_runner(source: Path) -> Path:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        completed = subprocess.run(
+        completed = _run_installer(
             [
                 sys.executable,
                 "-B",
@@ -193,11 +215,6 @@ def _default_installer_runner(source: Path) -> Path:
                 "agent",
                 "--no-systemctl",
             ],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=_INSTALL_TIMEOUT_SECONDS,
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
