@@ -101,6 +101,7 @@ def test_agent_staging_layout_is_non_root_and_persists_no_enrollment_input(tmp_p
     socket_unit = (root / "etc/systemd/system/sentinel-bs-privileged.socket").read_text()
     assert "User=sentinel-bs-agent" in agent_unit
     assert "NoNewPrivileges=yes" in agent_unit
+    assert "ProtectHome=read-only" in agent_unit
     assert "Environment=PYTHONDONTWRITEBYTECODE=1" in agent_unit
     assert "User=root" not in agent_unit
     assert "User=root" in helper_unit
