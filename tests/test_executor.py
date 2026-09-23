@@ -1746,3 +1746,55 @@ async def test_lifecycle_update_is_denied_without_capability(tmp_path) -> None:
 
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_privileged_copy_strips_special_permission_bits_on_new_destination(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "special-source.bin"
+    destination = root / "safe-copy.bin"
+    source.write_bytes(b"payload")
+    source.chmod(0o6755)
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "copy",
+                "destination": str(destination),
+                "overwrite": False,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert stat.S_IMODE(source.stat().st_mode) == 0o6755
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o755
+
+
+@pytest.mark.asyncio
+async def test_privileged_copy_overwrite_strips_existing_special_permission_bits(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    source = root / "replacement.bin"
+    destination = root / "special-existing.bin"
+    source.write_bytes(b"replacement")
+    source.chmod(0o644)
+    destination.write_bytes(b"old")
+    destination.chmod(0o4755)
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "edit",
+            {
+                "path": str(source),
+                "mode": "copy",
+                "destination": str(destination),
+                "overwrite": True,
+            },
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert destination.read_bytes() == b"replacement"
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o755

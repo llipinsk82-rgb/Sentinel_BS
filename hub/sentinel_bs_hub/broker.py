@@ -32,6 +32,27 @@ from .sessions import SessionUnavailable
 from .storage import SQLiteStorage
 
 
+_LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
+    {
+        "privileged_helper_unavailable",
+        "policy_denied",
+        "invalid_request",
+        "request_too_large",
+        "invalid_update_request",
+        "archive_unavailable",
+        "archive_permissions",
+        "archive_size_invalid",
+        "archive_layout_invalid",
+        "archive_extract_failed",
+        "release_manifest_invalid",
+        "release_id_mismatch",
+        "archive_hash_mismatch",
+        "running_release_unknown",
+        "installer_unavailable",
+    }
+)
+
+
 class SessionSender(Protocol):
     def is_connected(self, host_id: str) -> bool: ...
 
@@ -69,6 +90,7 @@ class JobBroker:
         self.audit = AuditLog(storage)
         self.audit.initialize()
         self._terminal_retry_tasks: dict[str, asyncio.Task[None]] = {}
+        self._lifecycle_restore_tasks: dict[str, asyncio.Task[None]] = {}
 
     def _reserve_lifecycle_reconnect(self, host_id: str) -> None:
         self.storage.set_host_status(host_id, HostStatus.RECONNECTING)
@@ -77,15 +99,145 @@ class JobBroker:
         if (
             job.operation != "lifecycle_update"
             or job.status is not JobStatus.FAILED
+            or job.error_code not in _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE
             or not self.sessions.is_connected(job.host_id)
         ):
             return
         try:
-            host = self.storage.get_host(job.host_id)
-            if host is not None and host.status is HostStatus.RECONNECTING:
-                self.storage.set_host_status(job.host_id, HostStatus.ONLINE)
+            self.storage.restore_host_online_after_lifecycle_failure(
+                job.host_id, job.job_id
+            )
         except (sqlite3.Error, OSError):
-            return
+            self._schedule_lifecycle_online_restore(job.job_id)
+
+    def _consume_lifecycle_restore(self, job_id: str, task: asyncio.Task[None]) -> None:
+        if self._lifecycle_restore_tasks.get(job_id) is task:
+            self._lifecycle_restore_tasks.pop(job_id, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def _retry_lifecycle_online_restore(self, job_id: str) -> None:
+        delay = 0.05
+        while True:
+            try:
+                job = self.store.get(job_id)
+                if (
+                    job is None
+                    or job.operation != "lifecycle_update"
+                    or job.status is not JobStatus.FAILED
+                    or job.error_code not in _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE
+                    or not self.sessions.is_connected(job.host_id)
+                ):
+                    return
+                restored = self.storage.restore_host_online_after_lifecycle_failure(
+                    job.host_id, job.job_id
+                )
+                if restored:
+                    return
+                # Either the host is no longer reconnecting or a newer lifecycle
+                # reservation owns that state; in both cases this retry is stale.
+                return
+            except asyncio.CancelledError:
+                raise
+            except (sqlite3.Error, OSError):
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5.0)
+
+    def _schedule_lifecycle_online_restore(self, job_id: str) -> bool:
+        existing = self._lifecycle_restore_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        task = loop.create_task(self._retry_lifecycle_online_restore(job_id))
+        self._lifecycle_restore_tasks[job_id] = task
+        task.add_done_callback(
+            lambda completed, restore_job_id=job_id: self._consume_lifecycle_restore(
+                restore_job_id, completed
+            )
+        )
+        return True
+
+    def _persist_terminal_intent(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        exit_code: int | None = None,
+        stdout: str = "",
+        stderr: str = "",
+        truncated: bool = False,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        if status not in FINAL_JOB_STATUSES:
+            raise ValueError("terminal intent requires a final status")
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO job_terminal_intents (
+                    job_id, status, exit_code, stdout, stderr, truncated,
+                    duration_ms, error_code, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    status.value,
+                    exit_code,
+                    stdout,
+                    stderr,
+                    int(truncated),
+                    duration_ms,
+                    error_code,
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+
+    def _apply_terminal_intent(self, job_id: str) -> JobRecord | None:
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            intent = connection.execute(
+                "SELECT * FROM job_terminal_intents WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if intent is None:
+                return None
+            updated, changed = self.store.transition_in_transaction(
+                connection,
+                job_id,
+                JobStatus(intent["status"]),
+                exit_code=intent["exit_code"],
+                stdout=intent["stdout"],
+                stderr=intent["stderr"],
+                truncated=bool(intent["truncated"]),
+                duration_ms=intent["duration_ms"],
+                error_code=intent["error_code"],
+            )
+            if changed:
+                self.audit.append_in_transaction(connection, self._audit_event(updated))
+            connection.execute(
+                "DELETE FROM job_terminal_intents WHERE job_id = ?",
+                (job_id,),
+            )
+        self._restore_online_after_failed_lifecycle(updated)
+        return updated
+
+    def _recover_terminal_intents(self) -> int:
+        with self.storage.connect() as connection:
+            job_ids = tuple(
+                str(row["job_id"])
+                for row in connection.execute(
+                    "SELECT job_id FROM job_terminal_intents ORDER BY created_at, job_id"
+                ).fetchall()
+            )
+        recovered = 0
+        for job_id in job_ids:
+            if self._apply_terminal_intent(job_id) is not None:
+                recovered += 1
+        return recovered
 
     def _finalize_dispatch_failure(self, job: JobRecord) -> None:
         try:
@@ -126,6 +278,9 @@ class JobBroker:
         delay = 0.05
         while True:
             try:
+                intent_result = self._apply_terminal_intent(job_id)
+                if intent_result is not None:
+                    return
                 current = self.store.get(job_id)
                 if current is None or current.status in FINAL_JOB_STATUSES:
                     return
@@ -187,20 +342,22 @@ class JobBroker:
         return True
 
     async def cancel_terminal_retries(self) -> None:
-        tasks = tuple(self._terminal_retry_tasks.values())
+        tasks = tuple(self._terminal_retry_tasks.values()) + tuple(
+            self._lifecycle_restore_tasks.values()
+        )
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def recover_nonfinal_after_restart(self) -> int:
+        recovered = self._recover_terminal_intents()
         now = datetime.now(UTC).isoformat()
         nonfinal = (
             JobStatus.QUEUED.value,
             JobStatus.DISPATCHED.value,
             JobStatus.RUNNING.value,
         )
-        recovered = 0
         with self.storage.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
@@ -480,18 +637,19 @@ class JobBroker:
         target = JobStatus(payload.status)
         stdout = redact_text(payload.stdout)
         stderr = redact_text(payload.stderr)
+        self._persist_terminal_intent(
+            job.job_id,
+            target,
+            exit_code=payload.exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            truncated=payload.truncated,
+            duration_ms=payload.duration_ms,
+            error_code=payload.error_code,
+        )
         try:
-            updated = self._transition_with_audit(
-                job.job_id,
-                target,
-                exit_code=payload.exit_code,
-                stdout=stdout,
-                stderr=stderr,
-                truncated=payload.truncated,
-                duration_ms=payload.duration_ms,
-                error_code=payload.error_code,
-            )
-            self._restore_online_after_failed_lifecycle(updated)
+            updated = self._apply_terminal_intent(job.job_id)
+            assert updated is not None
             return updated
         except (sqlite3.Error, OSError):
             if not self._schedule_terminal_retry(

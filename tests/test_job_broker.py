@@ -1047,7 +1047,7 @@ async def test_new_jobs_are_rejected_once_lifecycle_dispatch_is_queued(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_reserves_host_until_result_and_failure_restores_online(tmp_path) -> None:
+async def test_definitive_preinstall_lifecycle_failure_restores_online(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
     sessions.connected.add(identity.host_id)
@@ -1078,10 +1078,10 @@ async def test_lifecycle_reserves_host_until_result_and_failure_restores_online(
                 status="failed",
                 exit_code=None,
                 stdout="",
-                stderr="update failed",
+                stderr="pre-install validation failed",
                 truncated=False,
                 duration_ms=10,
-                error_code="installer_failed",
+                error_code="archive_hash_mismatch",
             ).model_dump(),
         )
     )
@@ -1132,7 +1132,7 @@ async def test_successful_lifecycle_keeps_host_reconnecting_until_new_session(tm
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_dispatch_failure_restores_online_when_session_stays_connected(tmp_path) -> None:
+async def test_lifecycle_dispatch_failure_keeps_host_reconnecting_when_delivery_is_ambiguous(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
     sessions.connected.add(identity.host_id)
@@ -1153,7 +1153,7 @@ async def test_lifecycle_dispatch_failure_restores_online_when_session_stays_con
 
     assert exc_info.value.code == "dispatch_failed"
     assert sessions.is_connected(identity.host_id)
-    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
     jobs = broker.list_recent(host_id=identity.host_id)
     assert len(jobs) == 1
     assert jobs[0].status is JobStatus.FAILED
@@ -1234,3 +1234,248 @@ async def test_lifecycle_reservation_failure_finalizes_job_without_dispatch(tmp_
     events = [event for event in broker.audit.recent(host_id=identity.host_id) if event.job_id == jobs[0].job_id]
     assert len(events) == 1
     assert events[0].result == JobStatus.FAILED.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "invalid_helper_response",
+        "installer_failed",
+        "installer_result_unknown",
+        "installer_result_mismatch",
+        "lifecycle_update_failed",
+    ],
+)
+async def test_ambiguous_lifecycle_failure_keeps_host_reconnecting(tmp_path, error_code) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "3" * 40, "archive_sha256": "2" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    failed = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="failed",
+                exit_code=None,
+                stdout="",
+                stderr="ambiguous lifecycle failure",
+                truncated=False,
+                duration_ms=10,
+                error_code=error_code,
+            ).model_dump(),
+        )
+    )
+
+    assert failed.status is JobStatus.FAILED
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+
+@pytest.mark.asyncio
+async def test_definitive_lifecycle_failure_retries_online_restore_after_transient_storage_error(
+    tmp_path, monkeypatch
+) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "1" * 40, "archive_sha256": "2" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    original_restore = storage.restore_host_online_after_lifecycle_failure
+    online_attempts = 0
+
+    def flaky_restore(host_id: str, completed_job_id: str) -> bool:
+        nonlocal online_attempts
+        online_attempts += 1
+        if online_attempts == 1:
+            raise sqlite3.OperationalError("simulated online restore failure")
+        return original_restore(host_id, completed_job_id)
+
+    monkeypatch.setattr(
+        storage, "restore_host_online_after_lifecycle_failure", flaky_restore
+    )
+    failed = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="failed",
+                exit_code=None,
+                stdout="",
+                stderr="bad archive",
+                truncated=False,
+                duration_ms=10,
+                error_code="archive_hash_mismatch",
+            ).model_dump(),
+        )
+    )
+    assert failed.status is JobStatus.FAILED
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+    for _ in range(100):
+        if storage.get_host(identity.host_id).status is HostStatus.ONLINE:
+            break
+        await asyncio.sleep(0.01)
+
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    assert online_attempts >= 2
+
+
+@pytest.mark.asyncio
+async def test_pending_terminal_result_survives_shutdown_and_wins_restart_recovery(
+    tmp_path, monkeypatch
+) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "durable"]},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="durable-terminal-intent",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+
+    def unavailable_audit(_connection, _event):
+        raise sqlite3.OperationalError("simulated persistent audit outage")
+
+    monkeypatch.setattr(broker.audit, "append_in_transaction", unavailable_audit)
+    pending = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="success",
+                exit_code=0,
+                stdout="durable-result",
+                stderr="",
+                truncated=False,
+                duration_ms=7,
+            ).model_dump(),
+        )
+    )
+    assert pending.status is JobStatus.RUNNING
+    await broker.cancel_terminal_retries()
+
+    fresh = JobBroker(storage, sessions)
+    fresh.recover_nonfinal_after_restart()
+    recovered = fresh.get(job.job_id)
+    assert recovered is not None
+    assert recovered.status is JobStatus.SUCCESS
+    assert recovered.stdout == "durable-result"
+    assert recovered.error_code is None
+    events = [event for event in fresh.audit.recent(host_id=identity.host_id) if event.job_id == job.job_id]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.SUCCESS.value
+
+
+@pytest.mark.asyncio
+async def test_stale_lifecycle_restore_retry_does_not_clear_newer_reservation(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    first = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=first.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    original_restore = storage.restore_host_online_after_lifecycle_failure
+    restore_attempts = 0
+
+    def flaky_restore(host_id: str, completed_job_id: str) -> bool:
+        nonlocal restore_attempts
+        if restore_attempts < 2:
+            restore_attempts += 1
+            raise sqlite3.OperationalError("simulated restore outage")
+        return original_restore(host_id, completed_job_id)
+
+    monkeypatch.setattr(
+        storage, "restore_host_online_after_lifecycle_failure", flaky_restore
+    )
+    broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=first.job_id,
+            payload=JobResultPayload(
+                status="failed",
+                exit_code=None,
+                stdout="",
+                stderr="bad archive",
+                truncated=False,
+                duration_ms=10,
+                error_code="archive_hash_mismatch",
+            ).model_dump(),
+        )
+    )
+    await asyncio.sleep(0.01)
+
+    # A fresh Agent session can legitimately return the host ONLINE while the old
+    # restore retry is sleeping. A newer lifecycle reservation must then win.
+    monkeypatch.setattr(
+        storage, "restore_host_online_after_lifecycle_failure", original_restore
+    )
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    newer = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "c" * 40, "archive_sha256": "d" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+    )
+    assert newer.job_id != first.job_id
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+    await asyncio.sleep(0.12)
+    assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+    await broker.cancel_terminal_retries()

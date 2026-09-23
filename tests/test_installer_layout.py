@@ -3,6 +3,7 @@ import shutil
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -2124,3 +2125,119 @@ def test_install_failure_after_release_promotion_removes_unselected_partial_for_
     )
     assert installed == partial
     assert (root / "opt/sentinel-bs/current").resolve() == partial.resolve()
+
+
+def test_agent_upgrade_holds_policy_lock_through_current_cutover(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+    from sentinel_bs_agent.policy_trust import policy_transaction_lock
+
+    root = tmp_path / "root-upgrade-policy-lock"
+    first = _release(tmp_path, "d" * 40)
+    second = _release(tmp_path, "e" * 40)
+    config = tmp_path / "upgrade-lock-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    cutover_entered = threading.Event()
+    release_cutover = threading.Event()
+    original_atomic_current = install_module._atomic_current
+
+    def blocking_atomic_current(link, release_dir):
+        cutover_entered.set()
+        assert release_cutover.wait(timeout=5)
+        original_atomic_current(link, release_dir)
+
+    monkeypatch.setattr(install_module, "_atomic_current", blocking_atomic_current)
+    result: list[object] = []
+
+    def run_upgrade() -> None:
+        try:
+            result.append(
+                install_release(
+                    second,
+                    target_root=root,
+                    role="agent",
+                    config_source=None,
+                    hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+                    defer_enrollment=True,
+                    no_systemctl=True,
+                    venv_builder=_fake_venv_builder,
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            result.append(exc)
+
+    worker = threading.Thread(target=run_upgrade, daemon=True)
+    worker.start()
+    assert cutover_entered.wait(timeout=5)
+
+    acquired = threading.Event()
+
+    def competing_policy_mutation() -> None:
+        with policy_transaction_lock(
+            root / "etc/sentinel-bs", expected_uid=os.geteuid()
+        ):
+            acquired.set()
+
+    competitor = threading.Thread(target=competing_policy_mutation, daemon=True)
+    competitor.start()
+    assert not acquired.wait(timeout=0.25), "policy lock released before upgrade cutover completed"
+    release_cutover.set()
+    worker.join(timeout=5)
+    competitor.join(timeout=5)
+    assert not worker.is_alive() and not competitor.is_alive()
+    assert acquired.is_set()
+    assert result and not isinstance(result[0], BaseException)
+    assert (root / "opt/sentinel-bs/current").resolve().name == "e" * 40
+
+
+def test_agent_upgrade_lock_acquisition_failure_cleans_unselected_release(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-upgrade-lock-failure"
+    first_id = "a" * 40
+    second_id = "b" * 40
+    first = _release(tmp_path, first_id)
+    second = _release(tmp_path, second_id)
+    config = tmp_path / "upgrade-lock-failure-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    @contextmanager
+    def fail_policy_lock(_root):
+        raise InstallError("simulated policy lock failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(install_module, "_agent_policy_transaction_lock", fail_policy_lock)
+    with pytest.raises(InstallError, match="simulated policy lock failure"):
+        install_release(
+            second,
+            target_root=root,
+            role="agent",
+            config_source=None,
+            hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+            defer_enrollment=True,
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == first_id
+    assert not (root / "opt/sentinel-bs/releases" / second_id).exists()

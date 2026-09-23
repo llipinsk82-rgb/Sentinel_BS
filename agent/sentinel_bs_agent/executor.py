@@ -1152,11 +1152,12 @@ class OperationExecutor:
             if preserve_source_owner
             else existing if existing is not None else os.fstat(destination_parent_fd)
         )
-        destination_mode = (
-            stat.S_IMODE(existing.st_mode)
-            if existing is not None
-            else stat.S_IMODE(source_stat.st_mode)
-        )
+        if preserve_source_owner:
+            destination_mode = stat.S_IMODE(source_stat.st_mode)
+        elif existing is not None:
+            destination_mode = stat.S_IMODE(existing.st_mode) & 0o777
+        else:
+            destination_mode = stat.S_IMODE(source_stat.st_mode) & 0o777
         temp_name = f".{destination_name}.copy.{os.getpid()}.{time.monotonic_ns()}"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
         destination_fd = os.open(

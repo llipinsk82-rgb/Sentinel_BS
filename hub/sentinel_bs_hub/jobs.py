@@ -112,6 +112,22 @@ class JobStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_host_created ON jobs(host_id, created_at DESC)"
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS job_terminal_intents (
+                    job_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    exit_code INTEGER,
+                    stdout TEXT NOT NULL DEFAULT '',
+                    stderr TEXT NOT NULL DEFAULT '',
+                    truncated INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER,
+                    error_code TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+                )
+                """
+            )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)").fetchall()}
             if "idempotency_key" not in columns:
                 connection.execute("ALTER TABLE jobs ADD COLUMN idempotency_key TEXT")

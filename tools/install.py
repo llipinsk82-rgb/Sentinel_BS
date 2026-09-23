@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import json
 import os
@@ -925,7 +925,10 @@ def install_release(
             shutil.rmtree(release_dir)
         raise
 
+    cutover_locks = ExitStack()
     try:
+        if role == "agent" and _under(root, "/etc/sentinel-bs/config.yaml").is_file():
+            cutover_locks.enter_context(_agent_policy_transaction_lock(root))
         _install_breakglass_tools(release_dir, root)
         _install_units(release_dir, root, role)
         _prepare_persistent_layout(
@@ -982,6 +985,8 @@ def install_release(
         if selected != release_dir and release_dir.exists():
             shutil.rmtree(release_dir)
         raise
+    finally:
+        cutover_locks.close()
     return release_dir
 
 

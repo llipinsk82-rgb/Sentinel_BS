@@ -1861,6 +1861,38 @@ class SQLiteStorage:
                 (status.value, host_id),
             )
 
+    def restore_host_online_after_lifecycle_failure(
+        self, host_id: str, completed_job_id: str
+    ) -> bool:
+        """Restore ONLINE only if no newer/nonfinal lifecycle reservation exists."""
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE hosts
+                SET status = ?
+                WHERE host_id = ? AND status = ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM jobs
+                      WHERE host_id = ?
+                        AND operation = 'lifecycle_update'
+                        AND job_id != ?
+                        AND status IN (?, ?, ?)
+                  )
+                """,
+                (
+                    HostStatus.ONLINE.value,
+                    host_id,
+                    HostStatus.RECONNECTING.value,
+                    host_id,
+                    completed_job_id,
+                    "queued",
+                    "dispatched",
+                    "running",
+                ),
+            )
+            return cursor.rowcount == 1
+
     def touch_host(self, host_id: str, last_seen_at: datetime) -> None:
         with self._connect() as connection:
             connection.execute(
