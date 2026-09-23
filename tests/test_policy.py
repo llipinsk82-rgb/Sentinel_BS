@@ -157,3 +157,24 @@ features:
     policy.authorize_exec(["/bin/echo", "ok"])
     with pytest.raises(PolicyDenied):
         policy.authorize_exec(["/bin/sh", "-c", "echo ok"])
+
+
+def test_privileged_exec_rejects_caller_selected_executable_path(tmp_path) -> None:
+    manager = _write(
+        tmp_path / "config.yaml",
+        """
+allowed_commands:
+  - command: pct
+    allowed_subcommands: [list, status]
+    privileged: true
+features:
+  exec: true
+""",
+    )
+    policy = manager.load().policy
+
+    policy.authorize_exec(["pct", "list"])
+    with pytest.raises(PolicyDenied, match="privileged command path denied"):
+        policy.authorize_exec(["/home/debian/pct", "list"])
+    with pytest.raises(PolicyDenied, match="privileged command path denied"):
+        policy.authorize_exec(["./pct", "status", "100"])

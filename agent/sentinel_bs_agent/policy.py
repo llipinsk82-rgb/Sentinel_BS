@@ -105,6 +105,8 @@ class LocalPolicy:
         for rule in self.command_rules:
             if rule.command != command:
                 continue
+            if rule.privileged and values[0] != rule.command:
+                raise PolicyDenied("privileged command path denied")
             if rule.allowed_subcommands is None:
                 return rule
             if len(values) >= 2 and values[1] in rule.allowed_subcommands:
