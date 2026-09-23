@@ -76,3 +76,7 @@ Policy Manager must remain OFF until owner subjects, CSRF secret and public orig
 `RELEASE_READY=NOT_VERIFIED`.
 
 The current production baseline is healthy, but it is not the current M7 release. No production mutation or deployment was performed while creating this preflight.
+
+## 2026-09-23 live runtime checkpoint
+
+Fresh live state now supersedes the old pre-rollout rows above: CT103 Hub + Proxmox + os1 + os2 + Franek all run exact source release `bb92107d9e6ef58a92a313254f59751a368bcdaf`. Hub `/healthz=200`, Policy Manager remains OFF, 4/4 hosts are online with fresh telemetry, nonfinal jobs=0 and policy applies=0. Binary rollout preserved live config; all four hosts therefore still require the reviewed restrictive config migration (`python3` removed, `script_run=false`) through Policy Manager. Do not directly overwrite `/etc/sentinel-bs/config.yaml`. Policy Manager prerequisites are not yet complete: owner subjects + CSRF + exact public origin are missing; existing signing seed is valid. Current blocker for the config apply/rollback acceptance is the verified Cloudflare Access owner `user_uuid/sub`. SentinelX remains ON until Task 9.
