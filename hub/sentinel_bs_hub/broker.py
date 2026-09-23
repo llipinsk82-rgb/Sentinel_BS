@@ -278,6 +278,16 @@ class JobBroker:
         delay = 0.05
         while True:
             try:
+                self._persist_terminal_intent(
+                    job_id,
+                    status,
+                    exit_code=exit_code,
+                    stdout=stdout or "",
+                    stderr=stderr or "",
+                    truncated=bool(truncated),
+                    duration_ms=duration_ms,
+                    error_code=error_code,
+                )
                 intent_result = self._apply_terminal_intent(job_id)
                 if intent_result is not None:
                     return
@@ -342,11 +352,33 @@ class JobBroker:
         return True
 
     async def cancel_terminal_retries(self) -> None:
-        tasks = tuple(self._terminal_retry_tasks.values()) + tuple(
-            self._lifecycle_restore_tasks.values()
-        )
-        for task in tasks:
+        terminal_tasks = tuple(self._terminal_retry_tasks.items())
+        restore_tasks = tuple(self._lifecycle_restore_tasks.values())
+
+        for task in restore_tasks:
             task.cancel()
+
+        pending_terminal = dict(terminal_tasks)
+        while pending_terminal:
+            for job_id, task in tuple(pending_terminal.items()):
+                if task.done():
+                    pending_terminal.pop(job_id, None)
+                    continue
+                try:
+                    with self.storage.connect() as connection:
+                        durable = connection.execute(
+                            "SELECT 1 FROM job_terminal_intents WHERE job_id = ?",
+                            (job_id,),
+                        ).fetchone()
+                except (sqlite3.Error, OSError):
+                    durable = None
+                if durable is not None:
+                    task.cancel()
+                    pending_terminal.pop(job_id, None)
+            if pending_terminal:
+                await asyncio.sleep(0.05)
+
+        tasks = tuple(task for _job_id, task in terminal_tasks) + restore_tasks
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -637,17 +669,17 @@ class JobBroker:
         target = JobStatus(payload.status)
         stdout = redact_text(payload.stdout)
         stderr = redact_text(payload.stderr)
-        self._persist_terminal_intent(
-            job.job_id,
-            target,
-            exit_code=payload.exit_code,
-            stdout=stdout,
-            stderr=stderr,
-            truncated=payload.truncated,
-            duration_ms=payload.duration_ms,
-            error_code=payload.error_code,
-        )
         try:
+            self._persist_terminal_intent(
+                job.job_id,
+                target,
+                exit_code=payload.exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                truncated=payload.truncated,
+                duration_ms=payload.duration_ms,
+                error_code=payload.error_code,
+            )
             updated = self._apply_terminal_intent(job.job_id)
             assert updated is not None
             return updated

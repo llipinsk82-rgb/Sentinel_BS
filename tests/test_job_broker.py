@@ -677,6 +677,82 @@ async def test_job_result_audit_failure_retries_live_without_stranding_job(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_terminal_intent_insert_failure_retries_without_losing_lifecycle_result(
+    tmp_path, monkeypatch
+) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {"release_id": "1" * 40, "archive_sha256": "2" * 64},
+        actor="operator:test",
+        timeout_seconds=420,
+        correlation_id="terminal-intent-insert-retry",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    result = Envelope.new(
+        MessageType.JOB_RESULT,
+        host_id=identity.host_id,
+        job_id=job.job_id,
+        payload=JobResultPayload(
+            status="success",
+            exit_code=0,
+            stdout="updated",
+            stderr="",
+            truncated=False,
+            duration_ms=9,
+        ).model_dump(),
+    )
+    original_persist = broker._persist_terminal_intent
+    persist_calls = 0
+
+    def flaky_persist(*args, **kwargs):
+        nonlocal persist_calls
+        persist_calls += 1
+        if persist_calls == 1:
+            raise sqlite3.OperationalError("simulated terminal-intent insert failure")
+        return original_persist(*args, **kwargs)
+
+    monkeypatch.setattr(broker, "_persist_terminal_intent", flaky_persist)
+
+    pending = broker.handle_result(result)
+    assert pending.status is JobStatus.RUNNING
+    assert job.job_id in broker._terminal_retry_tasks
+
+    # A disconnect after the result was accepted must not replace it with the
+    # synthetic lifecycle disconnect failure while intent persistence retries.
+    assert broker.fail_lifecycle_jobs_for_disconnect(identity.host_id) == 0
+
+    for _ in range(100):
+        current = broker.get(job.job_id)
+        if current is not None and current.status is JobStatus.SUCCESS:
+            break
+        await asyncio.sleep(0.01)
+
+    done = broker.get(job.job_id)
+    assert done is not None and done.status is JobStatus.SUCCESS
+    assert done.stdout == "updated"
+    assert done.error_code is None
+    assert persist_calls >= 2
+    events = [
+        event
+        for event in broker.audit.recent(host_id=identity.host_id)
+        if event.job_id == job.job_id
+    ]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.SUCCESS.value
+
+
+@pytest.mark.asyncio
 async def test_dispatch_failure_audit_failure_retries_live_without_stranding_job(tmp_path, monkeypatch) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
@@ -1349,6 +1425,71 @@ async def test_definitive_lifecycle_failure_retries_online_restore_after_transie
 
     assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
     assert online_attempts >= 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_intent_insert_retry_survives_immediate_shutdown(
+    tmp_path, monkeypatch
+) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    job = await broker.submit(
+        identity.host_id,
+        "exec",
+        {"argv": ["echo", "shutdown"]},
+        actor="operator:test",
+        timeout_seconds=10,
+        correlation_id="terminal-intent-insert-shutdown",
+    )
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    original_persist = broker._persist_terminal_intent
+    persist_calls = 0
+
+    def fail_first_persist(*args, **kwargs):
+        nonlocal persist_calls
+        persist_calls += 1
+        if persist_calls <= 3:
+            raise sqlite3.OperationalError("simulated terminal-intent insert failure")
+        return original_persist(*args, **kwargs)
+
+    monkeypatch.setattr(broker, "_persist_terminal_intent", fail_first_persist)
+    pending = broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id=identity.host_id,
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="success",
+                exit_code=0,
+                stdout="shutdown-result",
+                stderr="",
+                truncated=False,
+                duration_ms=4,
+            ).model_dump(),
+        )
+    )
+    assert pending.status is JobStatus.RUNNING
+    assert job.job_id in broker._terminal_retry_tasks
+
+    # Simulate shutdown before the event loop gives the newly scheduled retry
+    # its first normal turn. The accepted first result must still be durable.
+    await broker.cancel_terminal_retries()
+
+    fresh = JobBroker(storage, sessions)
+    fresh.recover_nonfinal_after_restart()
+    recovered = fresh.get(job.job_id)
+    assert recovered is not None
+    assert recovered.status is JobStatus.SUCCESS
+    assert recovered.stdout == "shutdown-result"
+    assert recovered.error_code is None
 
 
 @pytest.mark.asyncio
