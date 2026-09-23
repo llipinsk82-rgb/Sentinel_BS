@@ -87,6 +87,24 @@ class JobBroker:
         except (sqlite3.Error, OSError):
             return
 
+    def _finalize_dispatch_failure(self, job: JobRecord) -> None:
+        try:
+            failed = self._transition_with_audit(
+                job.job_id,
+                JobStatus.FAILED,
+                error_code="dispatch_failed",
+                duration_ms=0,
+            )
+            self._restore_online_after_failed_lifecycle(failed)
+        except (sqlite3.Error, OSError):
+            if not self._schedule_terminal_retry(
+                job.job_id,
+                JobStatus.FAILED,
+                error_code="dispatch_failed",
+                duration_ms=0,
+            ):
+                raise
+
     def _consume_terminal_retry(self, job_id: str, task: asyncio.Task[None]) -> None:
         if self._terminal_retry_tasks.get(job_id) is task:
             self._terminal_retry_tasks.pop(job_id, None)
@@ -403,7 +421,11 @@ class JobBroker:
             if not created:
                 return job
         if operation == "lifecycle_update":
-            self._reserve_lifecycle_reconnect(host_id)
+            try:
+                self._reserve_lifecycle_reconnect(host_id)
+            except (sqlite3.Error, OSError) as exc:
+                self._finalize_dispatch_failure(job)
+                raise JobDispatchError("dispatch_failed") from exc
         dispatch = Envelope.new(
             MessageType.JOB_DISPATCH,
             host_id=host_id,
@@ -425,22 +447,7 @@ class JobBroker:
                         self.storage.set_host_status(host_id, HostStatus.OFFLINE)
                 except (sqlite3.Error, OSError):
                     pass
-            try:
-                failed = self._transition_with_audit(
-                    job.job_id,
-                    JobStatus.FAILED,
-                    error_code="dispatch_failed",
-                    duration_ms=0,
-                )
-                self._restore_online_after_failed_lifecycle(failed)
-            except (sqlite3.Error, OSError):
-                if not self._schedule_terminal_retry(
-                    job.job_id,
-                    JobStatus.FAILED,
-                    error_code="dispatch_failed",
-                    duration_ms=0,
-                ):
-                    raise
+            self._finalize_dispatch_failure(job)
             raise JobDispatchError("dispatch_failed") from exc
         return self.store.transition(job.job_id, JobStatus.DISPATCHED)
 

@@ -1199,3 +1199,38 @@ async def test_timed_out_lifecycle_keeps_host_reconnecting_until_new_session(tmp
 
     assert timed_out.status is JobStatus.TIMED_OUT
     assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_reservation_failure_finalizes_job_without_dispatch(tmp_path, monkeypatch) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    original_set_status = storage.set_host_status
+
+    def fail_reconnecting(host_id: str, status: HostStatus) -> None:
+        if status is HostStatus.RECONNECTING:
+            raise sqlite3.OperationalError("injected lifecycle reservation failure")
+        original_set_status(host_id, status)
+
+    monkeypatch.setattr(storage, "set_host_status", fail_reconnecting)
+
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            "lifecycle_update",
+            {"release_id": "5" * 40, "archive_sha256": "4" * 64},
+            actor="operator:test",
+            timeout_seconds=420,
+        )
+
+    assert exc_info.value.code == "dispatch_failed"
+    assert sessions.sent == []
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error_code == "dispatch_failed"
+    events = [event for event in broker.audit.recent(host_id=identity.host_id) if event.job_id == jobs[0].job_id]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.FAILED.value
