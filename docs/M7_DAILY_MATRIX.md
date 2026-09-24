@@ -1,3 +1,12 @@
+## 2026-09-24 live acceptance — ab7d949 aligned
+
+- Exact current source/live release: `ab7d9491b2eb159af05b8a9c84090d2ab1252bc7` on CT103 Hub + Proxmox + os1 + os2 + Franek.
+- Source gate: `983/983 PASS` on Python 3.12 and Python 3.13.
+- Deterministic RC SHA-256 `2143dc5a664f45427442e98cd5d246669ad1869e8584683ba25277e26a9071e3`; one clean rebuild byte-identical PASS; final-archive manifest/package/offline install/CLI/default-PM-OFF gate PASS.
+- Live runtime gate: Hub `/healthz=200`, Hub `NRestarts=0`, PM ENABLED, 4/4 Agents online exact release, nonfinal jobs=0, policy applies=0, strict break-glass PASS Hub + 4 Agents.
+- Harmless Operations read/audit gate remains PASS from live MCP path; no owner policy mutation has occurred yet.
+- OPEN human-authenticated gate: real Cloudflare Access owner browser os1 Limits `max_timeout_seconds 120 -> 119`, Review -> Apply. After apply: root-attested desired digest/hot publication -> fresh-review rollback to 120 -> remaining restrictive config migration -> complete browser/Operations matrix -> Task 9 SentinelX-OFF.
+
 # M7 real Hub + 4-agent daily matrix — preflight
 
 Date: 2026-09-22
