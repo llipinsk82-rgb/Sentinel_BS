@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,7 @@ def test_apply_staged_agent_update_rejects_manifest_release_mismatch(tmp_path) -
         )
 
 
-def test_apply_staged_agent_update_rejects_symlink_members(tmp_path) -> None:
+def test_apply_staged_agent_update_accepts_internal_symlink_members(tmp_path) -> None:
     release_id = "e" * 40
     root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
     root.mkdir()
@@ -101,6 +102,67 @@ def test_apply_staged_agent_update_rejects_symlink_members(tmp_path) -> None:
     write_manifest(root, release_id=release_id)
     archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
     create_archive(root, archive)
+    archive.chmod(0o600)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    seen: list[Path] = []
+
+    def installer(source: Path) -> Path:
+        seen.append(source)
+        assert (source / "payload-link").is_symlink()
+        assert (source / "payload-link").read_text(encoding="utf-8") == "fixture\n"
+        return Path("/opt/sentinel-bs/releases") / release_id
+
+    assert apply_staged_agent_update(
+        release_id,
+        digest,
+        staging_dir=tmp_path,
+        expected_uid=os.geteuid(),
+        expected_gid=os.getegid(),
+        installer_runner=installer,
+    ) == release_id
+    assert len(seen) == 1
+
+
+def test_apply_staged_agent_update_rejects_escaping_symlink_members(tmp_path) -> None:
+    release_id = "0" * 40
+    root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    root.mkdir()
+    (root / "payload.txt").write_text("fixture\n", encoding="utf-8")
+    write_manifest(root, release_id=release_id)
+    archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(root, arcname=root.name)
+        link = tarfile.TarInfo(f"{root.name}/escape-link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "../../outside"
+        tar.addfile(link)
+    archive.chmod(0o600)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    with pytest.raises(LifecycleUpdateError, match="archive_layout_invalid"):
+        apply_staged_agent_update(
+            release_id,
+            digest,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=lambda _source: pytest.fail("installer must not run"),
+        )
+
+
+def test_apply_staged_agent_update_rejects_hardlink_members(tmp_path) -> None:
+    release_id = "9" * 40
+    root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    root.mkdir()
+    (root / "payload.txt").write_text("fixture\n", encoding="utf-8")
+    write_manifest(root, release_id=release_id)
+    archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(root, arcname=root.name)
+        link = tarfile.TarInfo(f"{root.name}/hard-link")
+        link.type = tarfile.LNKTYPE
+        link.linkname = f"{root.name}/payload.txt"
+        tar.addfile(link)
     archive.chmod(0o600)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
 

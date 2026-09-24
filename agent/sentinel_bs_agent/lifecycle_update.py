@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import shutil
 import signal
 import stat
@@ -84,6 +85,17 @@ def _safe_member_name(name: str, expected_root: str) -> None:
         raise LifecycleUpdateError("archive_layout_invalid")
 
 
+def _safe_symlink_target(member: tarfile.TarInfo, expected_root: str) -> None:
+    target = PurePosixPath(member.linkname)
+    if not member.linkname or target.is_absolute():
+        raise LifecycleUpdateError("archive_layout_invalid")
+    normalized = PurePosixPath(
+        posixpath.normpath(str(PurePosixPath(member.name).parent / target))
+    )
+    if not normalized.parts or normalized.parts[0] != expected_root:
+        raise LifecycleUpdateError("archive_layout_invalid")
+
+
 def _extract_verified_layout(
     archive: Path,
     destination: Path,
@@ -105,7 +117,9 @@ def _extract_verified_layout(
                 seen.add(member.name)
                 if member.islnk() or member.ischr() or member.isblk() or member.isfifo():
                     raise LifecycleUpdateError("archive_layout_invalid")
-                if not (member.isfile() or member.isdir()):
+                if member.issym():
+                    _safe_symlink_target(member, expected_root)
+                elif not (member.isfile() or member.isdir()):
                     raise LifecycleUpdateError("archive_layout_invalid")
                 if member.isfile():
                     total_size += member.size
