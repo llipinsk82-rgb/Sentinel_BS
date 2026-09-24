@@ -711,3 +711,61 @@ features:
     assert allowed_result.stdout == "root-readable\n"
     assert denied_result.status is ExecutionStatus.FAILED
     assert denied_result.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_real_unix_helper_read_rejects_final_component_symlink_swap(
+    tmp_path, monkeypatch
+) -> None:
+    from sentinel_bs_agent.policy import LocalPolicy
+
+    allowed = tmp_path / "allowed-read-swap"
+    allowed.mkdir()
+    outside = tmp_path / "outside-read-swap"
+    outside.mkdir()
+    target = allowed / "secret.txt"
+    target.write_text("allowed\n", encoding="utf-8")
+    outside_file = outside / "shadow.txt"
+    outside_file.write_text("outside-secret\n", encoding="utf-8")
+    config = tmp_path / "config-read-swap.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: r
+features:
+  files: true
+""",
+        encoding="utf-8",
+    )
+
+    original_authorize_read = LocalPolicy.authorize_read
+    swapped = False
+
+    def swap_after_authorization(self, path):
+        nonlocal swapped
+        authorized = original_authorize_read(self, path)
+        if Path(path) == target and not swapped:
+            target.unlink()
+            target.symlink_to(outside_file)
+            swapped = True
+        return authorized
+
+    monkeypatch.setattr(LocalPolicy, "authorize_read", swap_after_authorization)
+    socket_path = tmp_path / "helper-read-swap.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+
+    try:
+        result = await client.execute(
+            OperationRequest("read", {"path": str(target), "max_bytes": 64})
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert swapped is True
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+    assert "outside-secret" not in result.stdout

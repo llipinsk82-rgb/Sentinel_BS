@@ -143,7 +143,7 @@ def test_invalid_policy_config_is_rejected(tmp_path, snippet: str) -> None:
         manager.load()
 
 
-def test_command_basename_not_path_text_controls_authorization(tmp_path) -> None:
+def test_exec_requires_configured_command_name_not_caller_path(tmp_path) -> None:
     manager = _write(
         tmp_path / "config.yaml",
         """
@@ -154,7 +154,9 @@ features:
     )
     policy = manager.load().policy
 
-    policy.authorize_exec(["/bin/echo", "ok"])
+    policy.authorize_exec(["echo", "ok"])
+    with pytest.raises(PolicyDenied, match="command path denied"):
+        policy.authorize_exec(["/bin/echo", "ok"])
     with pytest.raises(PolicyDenied):
         policy.authorize_exec(["/bin/sh", "-c", "echo ok"])
 
@@ -178,3 +180,21 @@ features:
         policy.authorize_exec(["/home/debian/pct", "list"])
     with pytest.raises(PolicyDenied, match="privileged command path denied"):
         policy.authorize_exec(["./pct", "status", "100"])
+
+
+def test_nonprivileged_exec_rejects_caller_selected_executable_path(tmp_path) -> None:
+    manager = _write(
+        tmp_path / "config.yaml",
+        """
+allowed_commands: [hostname]
+features:
+  exec: true
+""",
+    )
+    policy = manager.load().policy
+
+    policy.authorize_exec(["hostname"])
+    with pytest.raises(PolicyDenied, match="command path denied"):
+        policy.authorize_exec(["/home/debian/hostname"])
+    with pytest.raises(PolicyDenied, match="command path denied"):
+        policy.authorize_exec(["./hostname"])

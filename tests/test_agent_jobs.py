@@ -102,7 +102,7 @@ async def test_job_runner_enforces_parallel_limit() -> None:
 async def test_policy_swap_applies_to_next_job(tmp_path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(
-        f"allowed_commands: [{Path(sys.executable).name}]\nfeatures:\n  exec: true\n",
+        f"allowed_commands: [python3]\nfeatures:\n  exec: true\n",
         encoding="utf-8",
     )
     manager = ConfigManager(config)
@@ -113,7 +113,7 @@ async def test_policy_swap_applies_to_next_job(tmp_path) -> None:
     async def send(message: Envelope) -> None:
         sent.append(message)
 
-    args = {"argv": [sys.executable, "-c", "print('one')"]}
+    args = {"argv": ["python3", "-c", "print('one')"]}
     await runner.handle_dispatch(_dispatch("job-1", args=args), send)
 
     config.write_text("allowed_commands: []\nfeatures:\n  exec: true\n", encoding="utf-8")
@@ -136,7 +136,7 @@ async def test_runtime_heartbeats_while_job_is_running(tmp_path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         f"""
-allowed_commands: [{Path(sys.executable).name}]
+allowed_commands: [python3]
 features:
   exec: true
   heartbeat: true
@@ -166,7 +166,7 @@ limits:
                 "job-slow",
                 args={
                     "argv": [
-                        sys.executable,
+                        "python3",
                         "-c",
                         "import time; time.sleep(0.15); print('done')",
                     ]

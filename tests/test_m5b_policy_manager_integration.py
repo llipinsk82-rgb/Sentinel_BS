@@ -198,7 +198,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
     )
     identity = AgentIdentityFile(enrolled.host_id, enrolled.credential)
 
-    command = Path(sys.executable).name
+    command = "python3"
     config_path = trust_dir / "config.yaml"
     config_path.write_text(
         yaml.safe_dump(
@@ -280,7 +280,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                     "host_exec",
                     {
                         "host_id": identity.host_id,
-                        "argv": [sys.executable, "-c", "print('before-policy')"],
+                        "argv": ["python3", "-c", "print('before-policy')"],
                         "timeout_seconds": 1,
                     },
                 )
@@ -340,7 +340,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                     "host_exec",
                     {
                         "host_id": identity.host_id,
-                        "argv": [sys.executable, "-c", "print('must-not-run')"],
+                        "argv": ["python3", "-c", "print('must-not-run')"],
                         "timeout_seconds": 1,
                     },
                 )

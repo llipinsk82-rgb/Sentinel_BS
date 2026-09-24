@@ -95,7 +95,7 @@ async def test_real_mcp_control_plane_survives_capability_reload_and_agent_resta
 agent:
   label: mcp-host
 allowed_commands:
-  - {Path(sys.executable).name}
+  - python3
 file_ops:
   paths:
     - path: {managed}
@@ -185,7 +185,7 @@ limits:
                     {
                         "host_id": identity.host_id,
                         "argv": [
-                            sys.executable,
+                            "python3",
                             "-c",
                             "print('mcp-ok')",
                             secret_arg,
@@ -218,7 +218,7 @@ limits:
 agent:
   label: mcp-host-reloaded
 allowed_commands:
-  - {Path(sys.executable).name}
+  - python3
 file_ops:
   paths:
     - path: {managed}
@@ -562,7 +562,7 @@ limits:
                     "host_exec",
                     {
                         "host_id": identity.host_id,
-                        "argv": [sys.executable, "-c", "print('mcp-after-restart')"],
+                        "argv": ["python3", "-c", "print('mcp-after-restart')"],
                         "timeout_seconds": 1,
                     },
                 )

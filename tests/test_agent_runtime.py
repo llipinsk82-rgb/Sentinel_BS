@@ -293,7 +293,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
 @pytest.mark.asyncio
 async def test_runtime_hot_reload_resizes_parallel_admission_without_restart(tmp_path) -> None:
     config_path = tmp_path / "config.yaml"
-    python_name = Path(sys.executable).name
+    python_name = "python3"
     config_path.write_text(
         f"allowed_commands:\n  - {python_name}\n"
         "features:\n  exec: true\n  heartbeat: true\n"
@@ -336,7 +336,7 @@ async def test_runtime_hot_reload_resizes_parallel_admission_without_restart(tmp
                         "operation": "exec",
                         "args": {
                             "argv": [
-                                sys.executable,
+                                "python3",
                                 "-c",
                                 "import time; time.sleep(0.12)",
                             ]
@@ -528,7 +528,7 @@ async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tm
     from sentinel_bs_shared.protocol import HelloAckPayloadV1, PolicyStateChallengePayloadV1
 
     config_path = tmp_path / "config.yaml"
-    python_name = Path(sys.executable).name
+    python_name = "python3"
     config_path.write_text(
         f"allowed_commands:\n  - {python_name}\n"
         "features:\n  exec: true\n  heartbeat: true\n",
@@ -562,7 +562,7 @@ async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tm
                     "operation": "exec",
                     "args": {
                         "argv": [
-                            sys.executable,
+                            "python3",
                             "-c",
                             "import time; time.sleep(0.15); print('ok')",
                         ]
@@ -643,7 +643,7 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
     )
 
     config_path = tmp_path / "config.yaml"
-    python_name = Path(sys.executable).name
+    python_name = "python3"
     config_path.write_text(
         f"allowed_commands:\n  - {python_name}\n"
         "features:\n  exec: true\n  heartbeat: true\n",
@@ -688,7 +688,7 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
                     "operation": "exec",
                     "args": {
                         "argv": [
-                            sys.executable,
+                            "python3",
                             "-c",
                             "import time; time.sleep(0.15); print('ok')",
                         ]

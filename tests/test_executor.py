@@ -22,6 +22,8 @@ def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 2):
         f"""
 allowed_commands:
   - {Path(sys.executable).name}
+  - printf
+  - sleep
 file_ops:
   paths:
     - path: {root}
@@ -54,7 +56,7 @@ async def test_exec_runs_argv_without_shell(tmp_path) -> None:
     policy, _ = _policy(tmp_path)
     executor = OperationExecutor(policy)
     result = await executor.execute(
-        OperationRequest("exec", {"argv": [sys.executable, "-c", "print('ok')"]})
+        OperationRequest("exec", {"argv": ["printf", "ok\n"]})
     )
     assert result.status is ExecutionStatus.SUCCESS
     assert result.exit_code == 0
@@ -77,7 +79,7 @@ async def test_timeout_kills_process(tmp_path) -> None:
     result = await OperationExecutor(policy).execute(
         OperationRequest(
             "exec",
-            {"argv": [sys.executable, "-c", "import time; time.sleep(1)"]},
+            {"argv": ["sleep", "1"]},
             timeout_seconds=0.05,
         )
     )
@@ -91,7 +93,7 @@ async def test_output_is_bounded_and_truncated(tmp_path) -> None:
     result = await OperationExecutor(policy).execute(
         OperationRequest(
             "exec",
-            {"argv": [sys.executable, "-c", "print('x' * 4096)"]},
+            {"argv": ["printf", "x" * 4096]},
         )
     )
     assert result.status is ExecutionStatus.SUCCESS
@@ -1821,14 +1823,14 @@ async def test_read_permission_error_delegates_to_privileged_helper(tmp_path, mo
                 duration_ms=1,
             )
 
-    original_open = Path.open
+    original_open = os.open
 
-    def denied_open(path: Path, *args, **kwargs):
-        if path == target:
-            raise PermissionError(13, "Permission denied", str(path))
-        return original_open(path, *args, **kwargs)
+    def denied_open(path, flags, mode=0o777, *, dir_fd=None):
+        if path == target.name and dir_fd is not None:
+            raise PermissionError(13, "Permission denied", str(target))
+        return original_open(path, flags, mode, dir_fd=dir_fd)
 
-    monkeypatch.setattr(Path, "open", denied_open)
+    monkeypatch.setattr(os, "open", denied_open)
     client = FakePrivilegedClient()
     result = await OperationExecutor(policy, privileged_client=client).execute(
         OperationRequest("read", {"path": str(target), "max_bytes": 64})

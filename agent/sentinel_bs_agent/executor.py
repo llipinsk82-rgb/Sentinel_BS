@@ -231,18 +231,7 @@ class OperationExecutor:
             if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
                 raise ValueError("max_bytes must be positive integer")
             limit = min(requested, self.policy.limits.max_read_bytes)
-            with target.open("rb") as handle:
-                data = handle.read(limit + 1)
-            truncated = len(data) > limit
-            data = data[:limit]
-            return ExecutionResult(
-                status=ExecutionStatus.SUCCESS,
-                exit_code=0,
-                stdout=data.decode("utf-8", errors="replace"),
-                stderr="",
-                truncated=truncated,
-                duration_ms=self._duration_ms(started),
-            )
+            return self._read_text_file(target, started, limit=limit)
 
         if mode == "download":
             requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
@@ -398,6 +387,56 @@ class OperationExecutor:
             "mode": f"{stat.S_IMODE(info.st_mode):04o}",
             "mtime_ns": info.st_mtime_ns,
         }
+
+    def _read_text_file(
+        self,
+        target: Path,
+        started: float,
+        *,
+        limit: int,
+    ) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(
+            target, preserve_permission_error=True
+        )
+        fd = -1
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=parent_fd)
+            except (PermissionError, FileNotFoundError):
+                raise
+            except OSError as exc:
+                raise PolicyDenied("unsafe read target") from exc
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise PolicyDenied("read target must be a regular file")
+            remaining = limit + 1
+            chunks: list[bytes] = []
+            while remaining > 0:
+                chunk = os.read(fd, min(65536, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            data = b"".join(chunks)
+            truncated = len(data) > limit
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout=data[:limit].decode("utf-8", errors="replace"),
+                stderr="",
+                truncated=truncated,
+                duration_ms=self._duration_ms(started),
+            )
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            os.close(parent_fd)
 
     def _download_binary(
         self,
@@ -1504,7 +1543,9 @@ class OperationExecutor:
         return value
 
     @staticmethod
-    def _open_parent_no_symlinks(target: Path) -> tuple[int, str]:
+    def _open_parent_no_symlinks(
+        target: Path, *, preserve_permission_error: bool = False
+    ) -> tuple[int, str]:
         if not target.is_absolute() or target.name in {"", ".", ".."}:
             raise PolicyDenied("unsafe write path")
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
@@ -1518,6 +1559,10 @@ class OperationExecutor:
                         flags | nofollow,
                         dir_fd=fd,
                     )
+                except PermissionError:
+                    if preserve_permission_error:
+                        raise
+                    raise PolicyDenied("unsafe write path")
                 except OSError as exc:
                     raise PolicyDenied("unsafe write path") from exc
                 os.close(fd)

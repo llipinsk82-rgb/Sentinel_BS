@@ -59,7 +59,7 @@ async def test_real_m2_operations_policy_replay_and_audit(tmp_path) -> None:
 agent:
   label: integration
 allowed_commands:
-  - {Path(sys.executable).name}
+  - python3
 file_ops:
   paths:
     - path: {root}
@@ -175,7 +175,7 @@ limits:
         once = await app.state.jobs.submit(
             identity.host_id,
             "exec",
-            {"argv": [sys.executable, "-c", code]},
+            {"argv": ["python3", "-c", code]},
             actor="test:m2",
             timeout_seconds=1,
         )
@@ -189,7 +189,7 @@ limits:
             job_id=once.job_id,
             payload=JobDispatchPayload(
                 operation="exec",
-                args={"argv": [sys.executable, "-c", code]},
+                args={"argv": ["python3", "-c", code]},
                 timeout_seconds=1,
             ).model_dump(),
         )
