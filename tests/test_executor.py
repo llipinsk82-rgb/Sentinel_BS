@@ -1798,3 +1798,69 @@ async def test_privileged_copy_overwrite_strips_existing_special_permission_bits
     assert result.status is ExecutionStatus.SUCCESS
     assert destination.read_bytes() == b"replacement"
     assert stat.S_IMODE(destination.stat().st_mode) == 0o755
+
+
+@pytest.mark.asyncio
+async def test_read_permission_error_delegates_to_privileged_helper(tmp_path, monkeypatch) -> None:
+    policy, root = _policy(tmp_path)
+    target = root / "private.txt"
+    target.write_text("secret", encoding="utf-8")
+
+    class FakePrivilegedClient:
+        def __init__(self) -> None:
+            self.requests: list[OperationRequest] = []
+
+        async def execute(self, request: OperationRequest) -> ExecutionResult:
+            self.requests.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="secret",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    original_open = Path.open
+
+    def denied_open(path: Path, *args, **kwargs):
+        if path == target:
+            raise PermissionError(13, "Permission denied", str(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied_open)
+    client = FakePrivilegedClient()
+    result = await OperationExecutor(policy, privileged_client=client).execute(
+        OperationRequest("read", {"path": str(target), "max_bytes": 64})
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.stdout == "secret"
+    assert client.requests == [OperationRequest("read", {"path": str(target), "max_bytes": 64})]
+
+
+@pytest.mark.asyncio
+async def test_read_non_permission_errors_do_not_escalate(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+
+    class FakePrivilegedClient:
+        def __init__(self) -> None:
+            self.requests: list[OperationRequest] = []
+
+        async def execute(self, request: OperationRequest) -> ExecutionResult:
+            self.requests.append(request)
+            raise AssertionError("unexpected privileged read")
+
+    client = FakePrivilegedClient()
+    missing = await OperationExecutor(policy, privileged_client=client).execute(
+        OperationRequest("read", {"path": str(root / "missing.txt")})
+    )
+    denied = await OperationExecutor(policy, privileged_client=client).execute(
+        OperationRequest("read", {"path": str(tmp_path / "outside.txt")})
+    )
+
+    assert missing.status is ExecutionStatus.FAILED
+    assert missing.error_code == "os_error"
+    assert denied.status is ExecutionStatus.FAILED
+    assert denied.error_code == "policy_denied"
+    assert client.requests == []

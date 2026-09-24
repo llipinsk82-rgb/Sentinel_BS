@@ -668,3 +668,46 @@ async def test_helper_serializes_concurrent_lifecycle_updates(tmp_path, monkeypa
     assert first.status is ExecutionStatus.SUCCESS
     assert second.status is ExecutionStatus.SUCCESS
     assert maximum == 1
+
+
+@pytest.mark.asyncio
+async def test_real_unix_helper_performs_only_policy_scoped_file_reads(tmp_path) -> None:
+    allowed = tmp_path / "allowed-read"
+    allowed.mkdir()
+    outside = tmp_path / "outside-read"
+    outside.mkdir()
+    allowed_file = allowed / "secret.txt"
+    allowed_file.write_text("root-readable\n", encoding="utf-8")
+    outside_file = outside / "no.txt"
+    outside_file.write_text("no\n", encoding="utf-8")
+    config = tmp_path / "config-read.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: r
+features:
+  files: true
+""",
+        encoding="utf-8",
+    )
+    socket_path = tmp_path / "helper-read.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+
+    try:
+        allowed_result = await client.execute(
+            OperationRequest("read", {"path": str(allowed_file), "max_bytes": 64})
+        )
+        denied_result = await client.execute(
+            OperationRequest("read", {"path": str(outside_file), "max_bytes": 64})
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert allowed_result.status is ExecutionStatus.SUCCESS
+    assert allowed_result.stdout == "root-readable\n"
+    assert denied_result.status is ExecutionStatus.FAILED
+    assert denied_result.error_code == "policy_denied"

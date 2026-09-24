@@ -129,6 +129,14 @@ class OperationExecutor:
             return await handler(request, started)
         except PolicyDenied as exc:
             return self._failure_result("policy_denied", started, stderr=str(exc))
+        except PermissionError as exc:
+            if request.operation == "read" and self.execution_context != "privileged":
+                routed = await self._route_privileged(
+                    request, privileged=True, started=started
+                )
+                if routed is not None:
+                    return routed
+            return self._failure_result("os_error", started, stderr=str(exc))
         except (TypeError, ValueError, KeyError) as exc:
             return self._failure_result("invalid_request", started, stderr=str(exc))
         except OSError as exc:
@@ -210,8 +218,6 @@ class OperationExecutor:
         )
 
     async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
-        if self.execution_context == "privileged":
-            raise PolicyDenied("operation unsupported by privileged helper")
         path = request.args.get("path")
         if not isinstance(path, str):
             raise ValueError("read.path is required")
