@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from collections.abc import Callable
@@ -101,6 +102,82 @@ def _prepare_lifecycle_handoff(release_id: str) -> None:
     _run_systemctl("enable", "sentinel-bs-agent.service")
 
 
+def _read_lifecycle_handoff_marker(marker: Path, release_id: str) -> bool:
+    try:
+        content = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError) as exc:
+        raise LifecycleUpdateError("lifecycle_handoff_marker_unreadable") from exc
+    if content != release_id + "\n":
+        raise LifecycleUpdateError("lifecycle_handoff_marker_mismatch")
+    return True
+
+
+def _remove_lifecycle_handoff_marker(marker: Path) -> None:
+    try:
+        marker.unlink()
+        directory_fd = os.open(
+            marker.parent,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_handoff_marker_cleanup_failed") from exc
+
+
+def _finalize_lifecycle_service_handoff(
+    release_id: str, *, marker_path: str | Path = DEFAULT_LIFECYCLE_HANDOFF_MARKER
+) -> None:
+    if (
+        os.geteuid() != 0
+        or len(release_id) != 40
+        or any(char not in "0123456789abcdef" for char in release_id)
+        or current_release_id(Path("/")) != release_id
+    ):
+        raise LifecycleUpdateError("lifecycle_release_not_current")
+    marker = Path(marker_path)
+    if not _read_lifecycle_handoff_marker(marker, release_id):
+        return
+    # This function runs in an independent transient systemd unit, so the
+    # helper self-stop cannot kill the process responsible for marker cleanup.
+    # Keep the durable retry marker until systemd has accepted the stop job.
+    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
+    _remove_lifecycle_handoff_marker(marker)
+
+
+def _queue_lifecycle_handoff_finalizer(release_id: str, marker: Path) -> None:
+    unit = f"sentinel-bs-lifecycle-handoff-finalize-{release_id[:12]}.service"
+    subprocess.run(
+        [
+            "systemd-run",
+            "--quiet",
+            "--collect",
+            f"--unit={unit}",
+            "--service-type=exec",
+            "--working-directory=/",
+            "--property=NoNewPrivileges=yes",
+            "--property=PrivateTmp=yes",
+            "--property=ProtectHome=yes",
+            sys.executable,
+            "-I",
+            "-m",
+            "sentinel_bs_agent.privileged",
+            "--finalize-lifecycle-handoff",
+            release_id,
+            "--lifecycle-handoff-marker",
+            str(marker),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 def _queue_lifecycle_service_handoff(
     *, marker_path: str | Path = DEFAULT_LIFECYCLE_HANDOFF_MARKER
 ) -> None:
@@ -109,30 +186,11 @@ def _queue_lifecycle_service_handoff(
         raise LifecycleUpdateError("lifecycle_release_not_current")
     _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
     marker = Path(marker_path)
-    try:
-        content = marker.read_text(encoding="ascii")
-    except FileNotFoundError:
-        content = None
-    except (OSError, UnicodeError) as exc:
-        raise LifecycleUpdateError("lifecycle_handoff_marker_unreadable") from exc
-    if content is not None:
-        if content != release_id + "\n":
-            raise LifecycleUpdateError("lifecycle_handoff_marker_mismatch")
-        try:
-            marker.unlink()
-            directory_fd = os.open(
-                marker.parent,
-                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
-            )
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except OSError as exc:
-            raise LifecycleUpdateError("lifecycle_handoff_marker_cleanup_failed") from exc
-    # Self-stop must be the final action: systemd may terminate this helper as
-    # soon as the non-blocking stop job is accepted. A present bootstrap marker
-    # therefore has to be durably gone before this call can preempt us.
+    if _read_lifecycle_handoff_marker(marker, release_id):
+        # Queue marker cleanup + helper self-stop in a separate systemd unit.
+        # The current helper must never unlink the only retry signal itself.
+        _queue_lifecycle_handoff_finalizer(release_id, marker)
+        return
     _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
 
 
@@ -575,11 +633,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SOCKET_PATH,
         help="standalone socket path; systemd socket activation ignores this",
     )
+    parser.add_argument(
+        "--finalize-lifecycle-handoff",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--lifecycle-handoff-marker",
+        type=Path,
+        default=DEFAULT_LIFECYCLE_HANDOFF_MARKER,
+        help=argparse.SUPPRESS,
+    )
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
+    if args.finalize_lifecycle_handoff is not None:
+        _finalize_lifecycle_service_handoff(
+            args.finalize_lifecycle_handoff,
+            marker_path=args.lifecycle_handoff_marker,
+        )
+        return
     try:
         asyncio.run(_run_server(args.socket_path))
     except KeyboardInterrupt:
