@@ -832,3 +832,84 @@ features:
     assert result.error_code == "policy_denied"
     assert "outside-secret" not in result.stdout
     assert "leakdir" not in result.stdout
+
+
+@pytest.mark.asyncio
+async def test_helper_lifecycle_handoff_runs_only_for_selected_release_after_response(
+    tmp_path, monkeypatch
+) -> None:
+    release_id = "e" * 40
+    config = tmp_path / "config-lifecycle-handoff.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    socket_path = tmp_path / "helper-lifecycle-handoff.sock"
+    prepared = []
+    completed = asyncio.Event()
+
+    monkeypatch.setattr(
+        privileged_module,
+        "current_release_id",
+        lambda _root=Path("/"): release_id,
+        raising=False,
+    )
+
+    def prepare(selected_release: str) -> None:
+        prepared.append(selected_release)
+
+    monkeypatch.setattr(
+        privileged_module,
+        "_prepare_lifecycle_handoff",
+        prepare,
+        raising=False,
+    )
+    server = await serve_privileged_socket(
+        socket_path=socket_path,
+        config_path=config,
+        on_lifecycle_handoff_success=completed.set,
+    )
+    client = UnixPrivilegedClient(socket_path)
+    try:
+        result = await client.execute(
+            OperationRequest(
+                "lifecycle_handoff",
+                {"release_id": release_id},
+                timeout_seconds=30,
+            )
+        )
+        await asyncio.wait_for(completed.wait(), timeout=1)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert prepared == [release_id]
+    assert completed.is_set()
+
+
+def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((list(argv), dict(kwargs)))
+        class Completed:
+            returncode = 0
+        return Completed()
+
+    monkeypatch.setattr(privileged_module.subprocess, "run", fake_run, raising=False)
+    monkeypatch.setattr(
+        privileged_module,
+        "current_release_id",
+        lambda _root=Path("/"): "f" * 40,
+        raising=False,
+    )
+
+    privileged_module._prepare_lifecycle_handoff("f" * 40)
+    privileged_module._queue_lifecycle_service_handoff()
+
+    assert [argv for argv, _kwargs in calls] == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "enable", "sentinel-bs-agent.service"],
+        ["systemctl", "restart", "--no-block", "sentinel-bs-agent.service"],
+        ["systemctl", "stop", "--no-block", "sentinel-bs-privileged.service"],
+    ]
+    assert all(kwargs == {"check": True, "timeout": 30} for _argv, kwargs in calls)

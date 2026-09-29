@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
 import time
 from pathlib import Path
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from sentinel_bs_shared.policy_crypto import (
     verify_signed_model,
 )
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+from sentinel_bs_shared.release_runtime import current_release_id
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
@@ -80,6 +82,27 @@ class PolicyControlError(RuntimeError):
     def __init__(self, error_code: str) -> None:
         super().__init__(error_code)
         self.error_code = error_code
+
+
+def _run_systemctl(*args: str) -> None:
+    subprocess.run(["systemctl", *args], check=True, timeout=30)
+
+
+def _prepare_lifecycle_handoff(release_id: str) -> None:
+    if (
+        len(release_id) != 40
+        or any(char not in "0123456789abcdef" for char in release_id)
+        or current_release_id(Path("/")) != release_id
+    ):
+        raise LifecycleUpdateError("lifecycle_release_not_current")
+    _run_systemctl("daemon-reload")
+    _run_systemctl("enable", "--now", "sentinel-bs-privileged.socket")
+    _run_systemctl("enable", "sentinel-bs-agent.service")
+
+
+def _queue_lifecycle_service_handoff() -> None:
+    _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
+    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
 
 
 class UnixPrivilegedClient:
@@ -245,6 +268,33 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
 
     # Defense in depth: even a direct socket client cannot choose a config or
     # execution context. The root-owned policy is reloaded for every request.
+    if request.operation == "lifecycle_handoff":
+        try:
+            policy.require_capability("lifecycle_update")
+        except PolicyDenied as exc:
+            return _failure("policy_denied", stderr=str(exc), started=started)
+        release_id = request.args.get("release_id")
+        if set(request.args) != {"release_id"} or not isinstance(release_id, str):
+            return _failure("invalid_request", started=started)
+        try:
+            _prepare_lifecycle_handoff(release_id)
+        except (LifecycleUpdateError, OSError, subprocess.SubprocessError) as exc:
+            error_code = str(exc) if isinstance(exc, LifecycleUpdateError) else "lifecycle_handoff_failed"
+            return _failure(error_code or "lifecycle_handoff_failed", started=started)
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=json.dumps(
+                {"release_id": release_id, "handoff_queued": True},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            stderr="",
+            truncated=False,
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            error_code=None,
+        )
+
     if request.operation == "lifecycle_update":
         try:
             policy.require_capability("lifecycle_update")
@@ -355,6 +405,7 @@ async def serve_privileged_socket(
     expected_gid: int = 0,
     inherited_socket: socket.socket | None = None,
     on_lifecycle_update_success: Callable[[], None] | None = None,
+    on_lifecycle_handoff_success: Callable[[], None] | None = None,
 ) -> asyncio.AbstractServer:
     config = Path(config_path)
     trust = Path(trust_dir)
@@ -362,6 +413,7 @@ async def serve_privileged_socket(
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         lifecycle_update_succeeded = False
+        lifecycle_handoff_succeeded = False
         try:
             raw = await reader.readline()
             if len(raw) > MAX_REQUEST_BYTES:
@@ -399,7 +451,11 @@ async def serve_privileged_socket(
                         isinstance(decoded, dict)
                         and decoded.get("operation") == "lifecycle_update"
                     )
-                    if is_lifecycle_update:
+                    is_lifecycle_handoff = (
+                        isinstance(decoded, dict)
+                        and decoded.get("operation") == "lifecycle_handoff"
+                    )
+                    if is_lifecycle_update or is_lifecycle_handoff:
                         async with lifecycle_update_lock:
                             result = await _execute_root_request(body, config)
                     else:
@@ -407,6 +463,9 @@ async def serve_privileged_socket(
                     response_payload = _result_payload(result)
                     lifecycle_update_succeeded = (
                         is_lifecycle_update and result.status is ExecutionStatus.SUCCESS
+                    )
+                    lifecycle_handoff_succeeded = (
+                        is_lifecycle_handoff and result.status is ExecutionStatus.SUCCESS
                     )
             encoded = json.dumps(
                 response_payload, separators=(",", ":"), ensure_ascii=False
@@ -420,6 +479,9 @@ async def serve_privileged_socket(
             await writer.drain()
             if lifecycle_update_succeeded and on_lifecycle_update_success is not None:
                 on_lifecycle_update_success()
+            if lifecycle_handoff_succeeded:
+                callback = on_lifecycle_handoff_success or _queue_lifecycle_service_handoff
+                callback()
         except (ConnectionError, OSError, ValueError):
             pass
         finally:

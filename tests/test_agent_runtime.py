@@ -930,3 +930,30 @@ async def test_runtime_wires_lifecycle_restart_after_successful_job_result(tmp_p
         MessageType.JOB_RESULT,
     ]
     assert restarted is True
+
+
+@pytest.mark.asyncio
+async def test_default_lifecycle_restart_requests_privileged_systemd_handoff(monkeypatch) -> None:
+    release_id = "d" * 40
+    calls = []
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            calls.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + release_id + '","handoff_queued":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    await runtime_module._default_lifecycle_restart(
+        privileged_client=FakePrivilegedClient(),
+    )
+
+    assert len(calls) == 1
+    assert calls[0].operation == "lifecycle_handoff"
+    assert calls[0].args == {"release_id": release_id}

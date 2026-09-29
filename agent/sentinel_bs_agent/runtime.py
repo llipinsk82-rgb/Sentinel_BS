@@ -33,7 +33,7 @@ from sentinel_bs_shared.protocol import (
 from . import __version__
 from .client import AgentClient, AgentIdentity
 from .config import AgentConfigSnapshot, ConfigError, ConfigManager
-from .executor import OperationExecutor
+from .executor import ExecutionStatus, OperationExecutor, OperationRequest
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
 from .privileged import PolicyControlError, UnixPrivilegedClient
@@ -68,8 +68,22 @@ def exec_current_agent(
     execv(str(resolved_binary), [str(resolved_binary), *arguments])
 
 
-async def _default_lifecycle_restart() -> None:
-    exec_current_agent()
+async def _default_lifecycle_restart(
+    *, privileged_client: UnixPrivilegedClient | None = None
+) -> None:
+    release_id = current_release_id(Path("/"))
+    if release_id is None:
+        raise RuntimeError("current release unavailable")
+    client = privileged_client or UnixPrivilegedClient()
+    result = await client.execute(
+        OperationRequest(
+            operation="lifecycle_handoff",
+            args={"release_id": release_id},
+            timeout_seconds=30,
+        )
+    )
+    if result.status is not ExecutionStatus.SUCCESS:
+        raise RuntimeError(result.error_code or "lifecycle handoff failed")
 
 
 @dataclass(frozen=True, slots=True)
