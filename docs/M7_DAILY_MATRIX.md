@@ -1,3 +1,13 @@
+## 2026-09-29 live acceptance — c82802c aligned
+
+- Exact source/live release: `c82802ccfefd84acc4d6d4934286895525c2b707` on CT103 Hub + Proxmox + os1 + os2 + Franek.
+- Source gate: `985/985 PASS` on Python 3.12 and Python 3.13; pip check, compileall, systemd verify and diff-check PASS.
+- Deterministic RC SHA-256 `094a926ddfd3d394053dd228966a5e38b16db8e4bbd4b94bdb8b0a227696b30e`; size `49,506,101`; manifest SHA-256 `3dbab81410b88a927a91ab0905ba00a4e70c110c0b622f1c7758fa8fd296f248`; 4775 entries; 1048 safe symlinks; bytecode 0; clean rebuild byte-identical PASS; final-archive offline install/CLI/default-PM-OFF package gate PASS.
+- Pre-cutover backup `sntl-pre-c828-20260929T112801Z` verified; CT103 SQLite backup integrity `ok`. Immediate rollback `ab7d949...` strict-verifies on Hub + all four Agents.
+- Live runtime gate: Hub `/healthz=200`, `NRestarts=0`, PM ENABLED with owner/CSRF/signing state preserved; 4/4 Agents online exact release; Agent/socket active; `NRestarts=0`; nonfinal jobs=0; policy reviews=0; policy applies=0; break-glass current+rollback PASS 5/5.
+- Staging RCs and this rollout's temporary HTTP listeners are removed. The unrelated OpenWrt dashboard listener on `192.168.1.254:18080` is not Sentinel_BS staging and remains intentionally untouched.
+- OPEN human-authenticated gate: real Cloudflare Access owner browser os1 Limits `max_timeout_seconds 120 -> 119`, Review -> Apply. After apply: root-attested desired digest/hot publication -> fresh-review rollback to 120 -> remaining restrictive config migration -> complete browser/Operations matrix -> Task 9 SentinelX-OFF.
+
 ## 2026-09-24 live acceptance — ab7d949 aligned
 
 - Exact current source/live release: `ab7d9491b2eb159af05b8a9c84090d2ab1252bc7` on CT103 Hub + Proxmox + os1 + os2 + Franek.
