@@ -1,3 +1,14 @@
+## 2026-09-29 live acceptance — a819254 aligned; policy pilot + fresh-review rollback PASS
+
+- Exact source/live release: `a819254cbd6ab8e1b9e5833127a33e790d6ad363` on CT103 Hub + Proxmox + os1 + os2 + Franek. Immediate strict-verified rollback: `c82802ccfefd84acc4d6d4934286895525c2b707` on all five nodes.
+- Security closure: delegated privileged directory `list/search/project_snapshot` now pin roots and recursive traversal by descriptors (`O_DIRECTORY|O_NOFOLLOW`); directory→symlink TOCTOU regression is RED→GREEN in executor + real Unix helper. Full exact-source gate `991/991 PASS` on Python 3.12 and 3.13; pip check/compileall/systemd/diff-check PASS.
+- Deterministic RC SHA-256 `ec3f22dfd2fa6e0162f4a6114daf543491c409b382d9cdab470cf4c64acef494`; size `49,507,143`; manifest SHA-256 `f6483a6392b7108600e5e8f49acc1311c544871cec1677c985fde948d10a9133`; 4775 entries, bytecode 0; A/B byte-identical and package/offline-install gate PASS.
+- Fresh backup `/var/backups/sentinel-bs-pre-a819-20260929T130302Z` verified; CT103 SQLite integrity `ok`. Controlled rollout `os1 -> os2 -> Franek -> Proxmox -> Hub` PASS; Hub `/healthz=200`, PM ENABLED/security state preserved, 4/4 Agents online exact release, Agent/socket active, only terminal jobs remain. Break-glass current + rollback PASS 5/5. Staged RCs/listeners removed.
+- Current-release bytecode contamination encountered during rollout was limited exactly to generated `runtime/lib/python3.12/**/__pycache__/*.pyc` on CT103 (71) and os1 (57); inventory saved, only those extras removed, strict manifest PASS afterward. Never run live immutable release Python without bytecode disabled.
+- Genuine browser owner policy drill: os1 `120 -> 119` Review/Apply PASS with fresh root attestation + hot publication; fresh-review rollback `119 -> 120` PASS, uncertainty none, current digest restored to `387b1eb88e48b2e45a2a53f4035f86d41631c78dda076ed92c67fefb1eec036d`. This gate is CLOSED and must not be repeated.
+- Verified release cleanup retained only `a819254...` + `c82802c...` on constrained CT103/os1. Headroom now CT103 ~4.6 GiB free / 39% used, os1 ~1.8 GiB / 80%, Proxmox ~1.9 GiB / 90%, os2 ~41 GiB / 56%, Franek ~27 GiB / 65%.
+- OPEN Task-8 gate: deliberate owner-browser migration of the four preserved legacy Agent configs to current source profiles. Recalculate exact `a819254` semantic diffs/digests first. Each prior full profile migration classified `high_risk` because it combines authority reduction (`python3` OUT, `script_run=false`) with addition of privileged read-only `is-enabled`; do not bypass high-risk confirmation. Require fresh attestation after every host. Then complete remaining reversible Operations/browser matrix and only afterward Task 9 SentinelX-OFF.
+
 ## 2026-09-29 live acceptance — c82802c aligned
 
 - Exact source/live release: `c82802ccfefd84acc4d6d4934286895525c2b707` on CT103 Hub + Proxmox + os1 + os2 + Franek.
