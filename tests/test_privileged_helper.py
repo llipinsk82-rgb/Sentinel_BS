@@ -769,3 +769,66 @@ features:
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "policy_denied"
     assert "outside-secret" not in result.stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["list", "search", "project_snapshot"])
+async def test_real_unix_helper_directory_reads_reject_root_symlink_swap(
+    tmp_path, monkeypatch, mode
+) -> None:
+    from sentinel_bs_agent.policy import LocalPolicy
+
+    allowed = tmp_path / "allowed-directory-read"
+    allowed.mkdir()
+    (allowed / "safe.txt").write_text("safe\n", encoding="utf-8")
+    outside = tmp_path / "outside-directory-read"
+    outside.mkdir()
+    (outside / "outside-secret.log").write_text("secret\n", encoding="utf-8")
+    (outside / "leakdir").mkdir()
+    original_allowed = tmp_path / "allowed-before-swap"
+    config = tmp_path / "config-directory-read.yaml"
+    config.write_text(
+        f"""
+file_ops:
+  paths:
+    - path: {allowed}
+      access: r
+features:
+  files: true
+""",
+        encoding="utf-8",
+    )
+
+    original_authorize_read = LocalPolicy.authorize_read
+    swapped = False
+
+    def swap_after_authorization(self, path):
+        nonlocal swapped
+        authorized = original_authorize_read(self, path)
+        if Path(path) == allowed and not swapped:
+            allowed.rename(original_allowed)
+            allowed.symlink_to(outside, target_is_directory=True)
+            swapped = True
+        return authorized
+
+    monkeypatch.setattr(LocalPolicy, "authorize_read", swap_after_authorization)
+    socket_path = tmp_path / f"helper-directory-{mode}.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    args = {"path": str(allowed), "mode": mode, "max_entries": 20}
+    if mode == "search":
+        args.update({"pattern": "*.log", "max_depth": 2})
+    elif mode == "project_snapshot":
+        args.update({"max_depth": 2})
+
+    try:
+        result = await client.execute(OperationRequest("read", args))
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert swapped is True
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+    assert "outside-secret" not in result.stdout
+    assert "leakdir" not in result.stdout

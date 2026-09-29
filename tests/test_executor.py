@@ -258,6 +258,51 @@ async def test_read_search_is_depth_and_scan_bounded_without_following_symlinks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["list", "search", "project_snapshot"])
+async def test_privileged_directory_reads_reject_root_symlink_swap_after_authorization(
+    tmp_path, monkeypatch, mode
+) -> None:
+    from sentinel_bs_agent.policy import LocalPolicy
+
+    policy, root = _policy(tmp_path)
+    (root / "safe.txt").write_text("safe\n", encoding="utf-8")
+    outside = tmp_path / "outside-directory-read"
+    outside.mkdir()
+    (outside / "outside-secret.log").write_text("secret\n", encoding="utf-8")
+    (outside / "leakdir").mkdir()
+    original_root = tmp_path / "root-before-swap"
+
+    original_authorize_read = LocalPolicy.authorize_read
+    swapped = False
+
+    def swap_after_authorization(self, path):
+        nonlocal swapped
+        authorized = original_authorize_read(self, path)
+        if Path(path) == root and not swapped:
+            root.rename(original_root)
+            root.symlink_to(outside, target_is_directory=True)
+            swapped = True
+        return authorized
+
+    monkeypatch.setattr(LocalPolicy, "authorize_read", swap_after_authorization)
+    args = {"path": str(root), "mode": mode, "max_entries": 20}
+    if mode == "search":
+        args.update({"pattern": "*.log", "max_depth": 2})
+    elif mode == "project_snapshot":
+        args.update({"max_depth": 2})
+
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest("read", args)
+    )
+
+    assert swapped is True
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
+    assert "outside-secret" not in result.stdout
+    assert "leakdir" not in result.stdout
+
+
+@pytest.mark.asyncio
 async def test_read_search_scan_budget_truncates_before_unbounded_directory_materialization(
     tmp_path, monkeypatch
 ) -> None:

@@ -250,6 +250,11 @@ class OperationExecutor:
                 started,
             )
 
+        if self.execution_context == "privileged":
+            return await self._privileged_directory_read(
+                request, target, mode=mode, started=started
+            )
+
         if not target.is_dir():
             return self._failure_result("not_directory", started)
         max_entries = request.args.get("max_entries", 200)
@@ -355,6 +360,269 @@ class OperationExecutor:
             started,
             collection_key="matches",
         )
+
+    async def _privileged_directory_read(
+        self,
+        request: OperationRequest,
+        target: Path,
+        *,
+        mode: str,
+        started: float,
+    ) -> ExecutionResult:
+        max_entries = request.args.get("max_entries", 200)
+        if (
+            isinstance(max_entries, bool)
+            or not isinstance(max_entries, int)
+            or not 1 <= max_entries <= 1000
+        ):
+            raise ValueError("max_entries must be 1..1000")
+
+        root_fd = self._open_directory_no_symlinks(target)
+        try:
+            if mode == "list":
+                rows, truncated = self._scan_directory_fd(
+                    root_fd, limit=max_entries
+                )
+                entries = [
+                    self._stat_metadata(info, name) for name, info in rows
+                ]
+                entries.sort(key=lambda item: str(item["path"]))
+                return self._structured_read_result(
+                    {
+                        "operation": "list",
+                        "path": str(target),
+                        "entries": entries,
+                        "truncated": truncated,
+                    },
+                    started,
+                    collection_key="entries",
+                )
+
+            max_depth = request.args.get("max_depth", 3)
+            if (
+                isinstance(max_depth, bool)
+                or not isinstance(max_depth, int)
+                or not 1 <= max_depth <= 8
+            ):
+                raise ValueError("max_depth must be 1..8")
+
+            if mode == "project_snapshot":
+                top_level_dirs, extensions, truncated = self._project_scan_fd(
+                    root_fd,
+                    max_depth=max_depth,
+                    max_entries=max_entries,
+                )
+                return self._structured_read_result(
+                    {
+                        "operation": "project_snapshot",
+                        "path": str(target),
+                        "kind": "directory",
+                        "git": None,
+                        "changes": None,
+                        "diff": None,
+                        "tracked_files": None,
+                        "top_level_dirs": top_level_dirs,
+                        "extensions": extensions,
+                        "truncated": truncated,
+                    },
+                    started,
+                )
+
+            pattern = request.args.get("pattern")
+            if not isinstance(pattern, str) or not pattern or len(pattern) > 256:
+                raise ValueError("search.pattern must be 1..256 characters")
+            matches: list[dict[str, object]] = []
+            queue: list[tuple[tuple[str, ...], int]] = [((), 1)]
+            scanned = 0
+            truncated = False
+            while queue:
+                parts, depth = queue.pop(0)
+                remaining_scan = _MAX_DISCOVERY_SCAN_ENTRIES - scanned
+                if remaining_scan <= 0:
+                    truncated = True
+                    break
+                directory_fd = self._open_relative_directory_no_symlinks(
+                    root_fd, parts
+                )
+                try:
+                    children, scan_budget_exhausted = self._scan_directory_fd(
+                        directory_fd, limit=remaining_scan
+                    )
+                finally:
+                    os.close(directory_fd)
+                children.sort(key=lambda item: item[0])
+                for name, info in children:
+                    scanned += 1
+                    relative_parts = (*parts, name)
+                    relative = str(Path(*relative_parts))
+                    is_dir = stat.S_ISDIR(info.st_mode)
+                    if fnmatchcase(name, pattern) or fnmatchcase(relative, pattern):
+                        matches.append(self._stat_metadata(info, relative))
+                        if len(matches) > max_entries:
+                            matches = matches[:max_entries]
+                            truncated = True
+                            queue.clear()
+                            break
+                    if is_dir and depth < max_depth and not scan_budget_exhausted:
+                        queue.append((relative_parts, depth + 1))
+                if scan_budget_exhausted:
+                    queue.clear()
+            return self._structured_read_result(
+                {
+                    "operation": "search",
+                    "path": str(target),
+                    "pattern": pattern,
+                    "max_depth": max_depth,
+                    "matches": matches,
+                    "truncated": truncated,
+                },
+                started,
+                collection_key="matches",
+            )
+        finally:
+            os.close(root_fd)
+
+    @classmethod
+    def _project_scan_fd(
+        cls,
+        root_fd: int,
+        *,
+        max_depth: int,
+        max_entries: int,
+    ) -> tuple[list[str], dict[str, int], bool]:
+        noise = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
+        top_level_dirs: list[str] = []
+        extensions: dict[str, int] = {}
+        truncated = False
+        scanned = 0
+        counted_files = 0
+        queue: list[tuple[tuple[str, ...], int]] = [((), 1)]
+        while queue:
+            parts, depth = queue.pop(0)
+            remaining_scan = _MAX_DISCOVERY_SCAN_ENTRIES - scanned
+            if remaining_scan <= 0:
+                truncated = True
+                break
+            directory_fd = cls._open_relative_directory_no_symlinks(root_fd, parts)
+            try:
+                children, scan_budget_exhausted = cls._scan_directory_fd(
+                    directory_fd, limit=remaining_scan
+                )
+            finally:
+                os.close(directory_fd)
+            children.sort(key=lambda item: item[0])
+            for name, info in children:
+                scanned += 1
+                is_dir = stat.S_ISDIR(info.st_mode)
+                if not parts and is_dir and name not in noise:
+                    if len(top_level_dirs) < max_entries:
+                        top_level_dirs.append(name)
+                    else:
+                        truncated = True
+                if is_dir:
+                    if (
+                        name not in noise
+                        and depth < max_depth
+                        and not scan_budget_exhausted
+                        and scanned < _MAX_DISCOVERY_SCAN_ENTRIES
+                    ):
+                        queue.append(((*parts, name), depth + 1))
+                    continue
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                if counted_files >= max_entries:
+                    truncated = True
+                    queue.clear()
+                    break
+                counted_files += 1
+                suffix = Path(name).suffix.lower()
+                if suffix:
+                    extensions[suffix] = extensions.get(suffix, 0) + 1
+            if scan_budget_exhausted:
+                truncated = True
+                queue.clear()
+        top_level_dirs.sort()
+        return top_level_dirs, dict(sorted(extensions.items())), truncated
+
+    @staticmethod
+    def _scan_directory_fd(
+        directory_fd: int, *, limit: int
+    ) -> tuple[list[tuple[str, os.stat_result]], bool]:
+        rows: list[tuple[str, os.stat_result]] = []
+        truncated = False
+        with os.scandir(directory_fd) as iterator:
+            for entry in iterator:
+                if len(rows) >= limit:
+                    truncated = True
+                    break
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                rows.append((entry.name, info))
+        return rows, truncated
+
+    @staticmethod
+    def _open_directory_no_symlinks(target: Path) -> int:
+        try:
+            parent_fd, name = OperationExecutor._open_parent_no_symlinks(target)
+        except PolicyDenied as exc:
+            raise PolicyDenied("unsafe directory target") from exc
+        flags = (
+            os.O_RDONLY
+            | os.O_DIRECTORY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        try:
+            try:
+                fd = os.open(name, flags, dir_fd=parent_fd)
+            except OSError as exc:
+                raise PolicyDenied("unsafe directory target") from exc
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                os.close(fd)
+                raise PolicyDenied("read target must be a directory")
+            return fd
+        finally:
+            os.close(parent_fd)
+
+    @staticmethod
+    def _open_relative_directory_no_symlinks(
+        root_fd: int, parts: tuple[str, ...]
+    ) -> int:
+        flags = (
+            os.O_RDONLY
+            | os.O_DIRECTORY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.dup(root_fd)
+        try:
+            for component in parts:
+                if component in {"", ".", ".."} or "/" in component:
+                    raise PolicyDenied("unsafe directory traversal")
+                try:
+                    next_fd = os.open(component, flags, dir_fd=fd)
+                except OSError as exc:
+                    raise PolicyDenied("unsafe directory traversal") from exc
+                os.close(fd)
+                fd = next_fd
+            return fd
+        except Exception:
+            os.close(fd)
+            raise
+
+    @classmethod
+    def _stat_metadata(
+        cls, info: os.stat_result, display_path: str
+    ) -> dict[str, object]:
+        return {
+            "path": display_path,
+            "kind": cls._path_kind(info.st_mode),
+            "size": info.st_size,
+            "mode": f"{stat.S_IMODE(info.st_mode):04o}",
+            "mtime_ns": info.st_mtime_ns,
+        }
 
     @staticmethod
     def _path_kind(mode: int) -> str:
