@@ -38,6 +38,18 @@ class _RecordingWebSocket:
         self.sent.append(value)
 
 
+class _BlockingSuccessfulWebSocket:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.sent: list[str] = []
+
+    async def send_text(self, value: str) -> None:
+        self.started.set()
+        await self.release.wait()
+        self.sent.append(value)
+
+
 class FakeSessions:
     def __init__(self) -> None:
         self.connected = set()
@@ -307,6 +319,78 @@ async def test_stale_send_failure_does_not_invalidate_replacement_session(tmp_pa
     assert len(jobs) == 1
     assert jobs[0].status is JobStatus.FAILED
     assert new_ws.sent == []
+
+@pytest.mark.asyncio
+async def test_idempotent_send_success_after_session_replacement_is_terminal_unknown(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    from sentinel_bs_hub.enrollment import EnrollmentService
+
+    enrollment = EnrollmentService(storage)
+    identity = enrollment.enroll(enrollment.create_token(), "os1.blackserv.eu", "0.1.0")
+    registry = HostRegistry(storage)
+    sessions = AgentSessionRegistry()
+    broker = JobBroker(storage, sessions, registry=registry)
+
+    def on_remove(host_id, _handle) -> None:
+        registry.mark_reconnecting(host_id)
+        job_ids = broker.active_disconnect_sensitive_job_ids(host_id)
+        if job_ids:
+            broker.fail_disconnect_sensitive_jobs(host_id, job_ids=job_ids)
+
+    sessions.set_on_remove(on_remove)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    old_ws = _BlockingSuccessfulWebSocket()
+    new_ws = _RecordingWebSocket()
+    old_handle = sessions.connect(identity.host_id, old_ws)
+
+    submit = asyncio.create_task(
+        broker.submit(
+            identity.host_id,
+            "edit",
+            {"path": "/tmp/example", "operation": "write", "content": "new"},
+            actor="mcp:oauth:user:chatgpt",
+            timeout_seconds=10,
+            idempotency_key="queued-send-race-1",
+        )
+    )
+    await old_ws.started.wait()
+    queued = broker.list_recent(host_id=identity.host_id)
+    assert len(queued) == 1
+    assert queued[0].status is JobStatus.DISPATCHED
+
+    assert sessions.disconnect(identity.host_id, old_handle) is True
+    replacement = sessions.connect(identity.host_id, new_ws)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    old_ws.release.set()
+
+    result = await submit
+    assert result.status is JobStatus.FAILED
+    assert result.error_code == "agent_disconnected_outcome_unknown"
+
+    failed = broker.get(queued[0].job_id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_code == "agent_disconnected_outcome_unknown"
+    assert sessions.is_current(identity.host_id, replacement) is True
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+    assert len(old_ws.sent) == 1
+    assert new_ws.sent == []
+
+    duplicate = await broker.submit(
+        identity.host_id,
+        "edit",
+        {"path": "/tmp/example", "operation": "write", "content": "new"},
+        actor="mcp:oauth:user:chatgpt",
+        timeout_seconds=10,
+        idempotency_key="queued-send-race-1",
+    )
+    assert duplicate.job_id == failed.job_id
+    assert duplicate.status is JobStatus.FAILED
+    assert duplicate.error_code == "agent_disconnected_outcome_unknown"
+    assert len(old_ws.sent) == 1
+    assert new_ws.sent == []
+
 
 def test_broker_startup_resolves_nonfinal_jobs_only_when_explicitly_requested(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)

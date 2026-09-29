@@ -671,20 +671,31 @@ class JobBroker:
                 timeout_seconds=timeout_seconds,
             ).model_dump(),
         )
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            job, _changed = self.store.transition_in_transaction(
+                connection, job.job_id, JobStatus.DISPATCHED
+            )
         try:
             await self.sessions.send(host_id, dispatch)
         except Exception as exc:
-            if isinstance(exc, SessionUnavailable) and exc.invalidated_current:
-                try:
-                    if self.registry is not None:
-                        self.registry.mark_reconnecting(host_id)
-                    else:
-                        self.storage.set_host_status(host_id, HostStatus.OFFLINE)
-                except (sqlite3.Error, OSError):
-                    pass
+            if isinstance(exc, SessionUnavailable):
+                if exc.invalidated_current:
+                    try:
+                        if self.registry is not None:
+                            self.registry.mark_reconnecting(host_id)
+                        else:
+                            self.storage.set_host_status(host_id, HostStatus.OFFLINE)
+                    except (sqlite3.Error, OSError):
+                        pass
+                current = self.store.get(job.job_id)
+                if current is not None and current.status in FINAL_JOB_STATUSES:
+                    return current
             self._finalize_dispatch_failure(job)
             raise JobDispatchError("dispatch_failed") from exc
-        return self.store.transition(job.job_id, JobStatus.DISPATCHED)
+        current = self.store.get(job.job_id)
+        assert current is not None
+        return current
 
     def handle_ack(self, message: Envelope) -> JobRecord:
         job = self._job_for_message(message, MessageType.JOB_ACK)
