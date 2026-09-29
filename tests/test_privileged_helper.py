@@ -913,3 +913,41 @@ def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch
         ["systemctl", "stop", "--no-block", "sentinel-bs-privileged.service"],
     ]
     assert all(kwargs == {"check": True, "timeout": 30} for _argv, kwargs in calls)
+
+
+def test_lifecycle_service_handoff_clears_matching_bootstrap_marker_last(tmp_path, monkeypatch) -> None:
+    release_id = "f" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+    calls = []
+
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+    monkeypatch.setattr(
+        privileged_module,
+        "_run_systemctl",
+        lambda *args: calls.append(args),
+    )
+
+    privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
+
+    assert calls == [
+        ("restart", "--no-block", "sentinel-bs-agent.service"),
+        ("stop", "--no-block", "sentinel-bs-privileged.service"),
+    ]
+    assert not marker.exists()
+def test_lifecycle_service_handoff_queue_failure_preserves_bootstrap_marker(tmp_path, monkeypatch) -> None:
+    release_id = "c" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+
+    def fail_restart(*_args):
+        raise privileged_module.subprocess.CalledProcessError(1, ["systemctl", "restart"])
+
+    monkeypatch.setattr(privileged_module, "_run_systemctl", fail_restart)
+
+    with pytest.raises(privileged_module.subprocess.CalledProcessError):
+        privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
+
+    assert marker.read_text(encoding="utf-8") == release_id + "\n"

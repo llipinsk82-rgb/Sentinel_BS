@@ -67,6 +67,7 @@ from .runtime import (
     CredentialRecoveryResult,
     TrustedEnrollmentResult,
     TrustMigrationResult,
+    _complete_pending_lifecycle_handoff,
     abort_attestation_rotation_once,
     abort_authority_rotation_once,
     activate_attestation_rotation_once,
@@ -1098,6 +1099,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 async def _run_agent(args: argparse.Namespace) -> None:
+    await _complete_pending_lifecycle_handoff()
     identity = resolve_run_identity(args.identity_path)
     runtime = AgentRuntime(
         identity=identity,

@@ -957,3 +957,65 @@ async def test_default_lifecycle_restart_requests_privileged_systemd_handoff(mon
     assert len(calls) == 1
     assert calls[0].operation == "lifecycle_handoff"
     assert calls[0].args == {"release_id": release_id}
+
+
+@pytest.mark.asyncio
+async def test_pending_lifecycle_handoff_bootstraps_from_new_agent_startup(tmp_path, monkeypatch) -> None:
+    release_id = "e" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+    calls = []
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            calls.append(request)
+            marker.unlink()
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + release_id + '","handoff_queued":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    await runtime_module._complete_pending_lifecycle_handoff(
+        marker_path=marker,
+        privileged_client=FakePrivilegedClient(),
+    )
+
+    assert len(calls) == 1
+    assert calls[0].operation == "lifecycle_handoff"
+    assert calls[0].args == {"release_id": release_id}
+    assert not marker.exists()
+@pytest.mark.asyncio
+async def test_pending_lifecycle_handoff_does_not_accept_success_until_marker_clears(tmp_path, monkeypatch) -> None:
+    release_id = "d" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+
+    class FakePrivilegedClient:
+        async def execute(self, _request):
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"release_id":"' + release_id + '","handoff_queued":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    async def no_wait(_delay):
+        return None
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    monkeypatch.setattr(runtime_module.asyncio, "sleep", no_wait)
+
+    with pytest.raises(RuntimeError, match="lifecycle handoff marker not cleared"):
+        await runtime_module._complete_pending_lifecycle_handoff(
+            marker_path=marker,
+            privileged_client=FakePrivilegedClient(),
+        )
+
+    assert marker.read_text(encoding="utf-8") == release_id + "\n"

@@ -37,6 +37,7 @@ TrustedEnrollmentRunner = Callable[[Path, Path, str, str, Path], None]
 DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
 DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
 DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS = "127.0.0.0/8,::1/128"
+LIFECYCLE_HANDOFF_MARKER = "/etc/sentinel-bs/.lifecycle-handoff.pending"
 
 
 def _canonical_owner_subjects(subjects: Sequence[str]) -> str:
@@ -400,6 +401,47 @@ def _write_bytes_atomic(path: Path, content: bytes, mode: int) -> None:
 
 def _copy_atomic(source: Path, destination: Path, mode: int) -> None:
     _write_atomic(destination, source.read_text(encoding="utf-8"), mode)
+
+
+def _fsync_directory(path: Path) -> None:
+    try:
+        directory_fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        raise InstallError("directory durability failed") from exc
+
+
+def _write_lifecycle_handoff_marker(root: Path, release_id: str) -> Path:
+    validate_release_id(release_id)
+    marker = _under(root, LIFECYCLE_HANDOFF_MARKER)
+    _write_bytes_atomic(marker, (release_id + "\n").encode("ascii"), 0o640)
+    if _live_root(root):
+        _chown(marker, "root", "sentinel-bs-agent")
+    _fsync_directory(marker.parent)
+    return marker
+
+
+def _remove_lifecycle_handoff_marker(root: Path, release_id: str) -> None:
+    marker = _under(root, LIFECYCLE_HANDOFF_MARKER)
+    try:
+        content = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("lifecycle handoff marker unreadable") from exc
+    if content != release_id + "\n":
+        raise InstallError("lifecycle handoff marker mismatch")
+    try:
+        marker.unlink()
+    except OSError as exc:
+        raise InstallError("lifecycle handoff marker cleanup failed") from exc
+    _fsync_directory(marker.parent)
 
 
 def _validate_agent_config(release_dir: Path, config_path: Path, *, existing: bool) -> None:
@@ -963,6 +1005,7 @@ def install_release(
     defer_enrollment: bool = False,
     policy_trust_bootstrap: bool = False,
     no_systemctl: bool = False,
+    lifecycle_handoff_required: bool = False,
     venv_builder: VenvBuilder = _default_venv_builder,
     enrollment_runner: EnrollmentRunner = _default_enrollment_runner,
     trusted_enrollment_runner: TrustedEnrollmentRunner = _default_trusted_enrollment_runner,
@@ -1051,6 +1094,8 @@ def install_release(
             enrollment_runner=enrollment_runner,
             trusted_enrollment_runner=trusted_enrollment_runner,
         )
+        if role == "agent" and lifecycle_handoff_required:
+            _write_lifecycle_handoff_marker(root, release_id)
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
         if _live_root(root) and not no_systemctl:
             identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
@@ -1067,6 +1112,11 @@ def install_release(
             selected = None
         if selected != release_dir:
             restore_error: Exception | None = None
+            if role == "agent" and lifecycle_handoff_required:
+                try:
+                    _remove_lifecycle_handoff_marker(root, release_id)
+                except Exception as exc:  # unit restoration must still run
+                    restore_error = exc
             try:
                 _restore_units(root, unit_snapshot)
             except Exception as exc:  # fail closed after best-effort release cleanup
@@ -1174,6 +1224,7 @@ def upgrade_release(
             defer_enrollment=True,
             policy_trust_bootstrap=False,
             no_systemctl=no_systemctl,
+            lifecycle_handoff_required=no_systemctl,
             venv_builder=venv_builder,
         )
 

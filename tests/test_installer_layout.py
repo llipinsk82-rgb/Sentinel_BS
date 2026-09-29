@@ -2378,3 +2378,89 @@ def test_agent_rollback_reinstalls_verified_target_release_units(tmp_path) -> No
 
     assert (root / "opt/sentinel-bs/current").resolve().name == "5" * 40
     assert installed_unit.read_bytes() == target_unit.read_bytes()
+
+
+def test_agent_no_systemctl_upgrade_writes_lifecycle_handoff_marker(tmp_path) -> None:
+    root = tmp_path / "root-lifecycle-bootstrap-marker"
+    first_id = "a" * 40
+    second_id = "b" * 40
+    first = _release(tmp_path, first_id)
+    second = _release(tmp_path, second_id)
+    config = tmp_path / "lifecycle-bootstrap-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    marker = root / "etc/sentinel-bs/.lifecycle-handoff.pending"
+    assert not marker.exists()
+
+    upgrade_release(
+        second,
+        target_root=root,
+        role="agent",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == second_id
+    assert marker.read_text(encoding="utf-8") == second_id + "\n"
+    assert marker.stat().st_mode & 0o777 == 0o640
+
+
+def test_agent_upgrade_restores_units_even_if_handoff_marker_cleanup_fails(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-handoff-cleanup-restore"
+    first = _release(tmp_path, "1" * 40)
+    second = _release(tmp_path, "2" * 40)
+    config = tmp_path / "handoff-cleanup-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    restored = []
+    real_restore = install_module._restore_units
+    real_atomic_current = install_module._atomic_current
+
+    def fail_second_cutover(current, release_dir):
+        if release_dir.name == "2" * 40:
+            raise OSError("simulated cutover failure")
+        return real_atomic_current(current, release_dir)
+
+    def fail_marker_cleanup(_root, _release_id):
+        raise InstallError("simulated marker cleanup failure")
+
+    def record_restore(restore_root, snapshot):
+        restored.append(True)
+        return real_restore(restore_root, snapshot)
+
+    monkeypatch.setattr(install_module, "_atomic_current", fail_second_cutover)
+    monkeypatch.setattr(install_module, "_remove_lifecycle_handoff_marker", fail_marker_cleanup)
+    monkeypatch.setattr(install_module, "_restore_units", record_restore)
+
+    with pytest.raises(InstallError, match="failed to restore systemd units after aborted install"):
+        upgrade_release(
+            second,
+            target_root=root,
+            role="agent",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert restored == [True]

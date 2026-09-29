@@ -42,6 +42,7 @@ from .telemetry import collect_host_telemetry, collect_service_health
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
 ExecvFunc = Callable[[str, list[str]], object]
 LifecycleRestartCallback = Callable[[], Awaitable[None]]
+DEFAULT_LIFECYCLE_HANDOFF_MARKER = Path("/etc/sentinel-bs/.lifecycle-handoff.pending")
 
 
 def exec_current_agent(
@@ -66,6 +67,46 @@ def exec_current_agent(
         raise RuntimeError("current release unavailable") from exc
     arguments = list(sys.argv[1:] if argv is None else argv)
     execv(str(resolved_binary), [str(resolved_binary), *arguments])
+
+
+async def _complete_pending_lifecycle_handoff(
+    *,
+    marker_path: str | Path = DEFAULT_LIFECYCLE_HANDOFF_MARKER,
+    privileged_client: UnixPrivilegedClient | None = None,
+) -> None:
+    marker = Path(marker_path)
+    try:
+        content = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError("lifecycle handoff marker unreadable") from exc
+    release_id = content[:-1] if content.endswith("\n") else ""
+    if (
+        content != release_id + "\n"
+        or len(release_id) != 40
+        or any(char not in "0123456789abcdef" for char in release_id)
+        or current_release_id(Path("/")) != release_id
+    ):
+        raise RuntimeError("lifecycle handoff marker mismatch")
+    client = privileged_client or UnixPrivilegedClient()
+    result = await client.execute(
+        OperationRequest(
+            operation="lifecycle_handoff",
+            args={"release_id": release_id},
+            timeout_seconds=30,
+        )
+    )
+    if result.status is not ExecutionStatus.SUCCESS:
+        raise RuntimeError(result.error_code or "lifecycle handoff failed")
+    # The helper clears the root-owned marker only after both service handoff
+    # commands have been accepted.  If that post-response step fails, fail the
+    # startup so systemd retries rather than leaving stale unit state forever.
+    for _ in range(20):
+        if not marker.exists():
+            return
+        await asyncio.sleep(0.05)
+    raise RuntimeError("lifecycle handoff marker not cleared")
 
 
 async def _default_lifecycle_restart(

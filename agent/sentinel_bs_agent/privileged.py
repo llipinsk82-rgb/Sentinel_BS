@@ -39,6 +39,7 @@ DEFAULT_SOCKET_PATH = Path("/run/sentinel-bs/privileged.sock")
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
+DEFAULT_LIFECYCLE_HANDOFF_MARKER = Path("/etc/sentinel-bs/.lifecycle-handoff.pending")
 
 
 def _result_payload(result: ExecutionResult) -> dict[str, Any]:
@@ -100,9 +101,35 @@ def _prepare_lifecycle_handoff(release_id: str) -> None:
     _run_systemctl("enable", "sentinel-bs-agent.service")
 
 
-def _queue_lifecycle_service_handoff() -> None:
+def _queue_lifecycle_service_handoff(
+    *, marker_path: str | Path = DEFAULT_LIFECYCLE_HANDOFF_MARKER
+) -> None:
+    release_id = current_release_id(Path("/"))
+    if release_id is None:
+        raise LifecycleUpdateError("lifecycle_release_not_current")
     _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
     _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
+    marker = Path(marker_path)
+    try:
+        content = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError) as exc:
+        raise LifecycleUpdateError("lifecycle_handoff_marker_unreadable") from exc
+    if content != release_id + "\n":
+        raise LifecycleUpdateError("lifecycle_handoff_marker_mismatch")
+    try:
+        marker.unlink()
+        directory_fd = os.open(
+            marker.parent,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_handoff_marker_cleanup_failed") from exc
 
 
 class UnixPrivilegedClient:
