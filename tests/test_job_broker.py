@@ -837,6 +837,63 @@ async def test_terminal_intent_insert_failure_retries_without_losing_lifecycle_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "args", "timeout_seconds"),
+    [
+        ("exec", {"argv": ["echo", "ok"]}, 10),
+        (
+            "lifecycle_update",
+            {"release_id": "a" * 40, "archive_sha256": "b" * 64},
+            420,
+        ),
+    ],
+)
+async def test_pre_send_transition_failure_finalizes_idempotent_job(
+    tmp_path, monkeypatch, operation, args, timeout_seconds
+) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    original_transition = broker.store.transition_in_transaction
+
+    def fail_predispatch(connection, job_id, status, **kwargs):
+        if status is JobStatus.DISPATCHED:
+            raise sqlite3.OperationalError("simulated pre-send transition failure")
+        return original_transition(connection, job_id, status, **kwargs)
+
+    monkeypatch.setattr(broker.store, "transition_in_transaction", fail_predispatch)
+    with pytest.raises(JobDispatchError) as exc_info:
+        await broker.submit(
+            identity.host_id,
+            operation,
+            args,
+            actor="operator:test",
+            timeout_seconds=timeout_seconds,
+            idempotency_key="pre-send-transition-failure",
+        )
+
+    assert exc_info.value.code == "dispatch_failed"
+    assert sessions.sent == []
+    jobs = broker.list_recent(host_id=identity.host_id)
+    assert len(jobs) == 1
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error_code == "dispatch_not_sent"
+    assert storage.get_host(identity.host_id).status is HostStatus.ONLINE
+
+    retry = await broker.submit(
+        identity.host_id,
+        operation,
+        args,
+        actor="operator:test",
+        timeout_seconds=timeout_seconds,
+        idempotency_key="pre-send-transition-failure",
+    )
+    assert retry.job_id == jobs[0].job_id
+    assert retry.status is JobStatus.FAILED
+    assert sessions.sent == []
+
+
+@pytest.mark.asyncio
 async def test_dispatch_failure_audit_failure_retries_live_without_stranding_job(tmp_path, monkeypatch) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)

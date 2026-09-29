@@ -49,6 +49,7 @@ _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
         "archive_hash_mismatch",
         "running_release_unknown",
         "installer_unavailable",
+        "dispatch_not_sent",
     }
 )
 
@@ -239,12 +240,14 @@ class JobBroker:
                 recovered += 1
         return recovered
 
-    def _finalize_dispatch_failure(self, job: JobRecord) -> None:
+    def _finalize_dispatch_failure(
+        self, job: JobRecord, *, error_code: str = "dispatch_failed"
+    ) -> None:
         try:
             failed = self._transition_with_audit(
                 job.job_id,
                 JobStatus.FAILED,
-                error_code="dispatch_failed",
+                error_code=error_code,
                 duration_ms=0,
             )
             self._restore_online_after_failed_lifecycle(failed)
@@ -252,7 +255,7 @@ class JobBroker:
             if not self._schedule_terminal_retry(
                 job.job_id,
                 JobStatus.FAILED,
-                error_code="dispatch_failed",
+                error_code=error_code,
                 duration_ms=0,
             ):
                 raise
@@ -671,11 +674,15 @@ class JobBroker:
                 timeout_seconds=timeout_seconds,
             ).model_dump(),
         )
-        with self.storage.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            job, _changed = self.store.transition_in_transaction(
-                connection, job.job_id, JobStatus.DISPATCHED
-            )
+        try:
+            with self.storage.connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                job, _changed = self.store.transition_in_transaction(
+                    connection, job.job_id, JobStatus.DISPATCHED
+                )
+        except (sqlite3.Error, OSError) as exc:
+            self._finalize_dispatch_failure(job, error_code="dispatch_not_sent")
+            raise JobDispatchError("dispatch_failed") from exc
         try:
             await self.sessions.send(host_id, dispatch)
         except Exception as exc:
