@@ -203,13 +203,22 @@ def issue_csrf_token(settings: PolicyManagerSecuritySettings, subject: str, *, n
     raw=json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     return _b64u(raw)+"."+_b64u(hmac.new(settings.csrf_secret,raw,hashlib.sha256).digest())
 
+def verify_origin_request(settings: PolicyManagerSecuritySettings, *, origins: list[bytes]) -> None:
+    if settings.mode != "enabled" or len(origins) != 1:
+        raise PolicySecurityError(_FORBIDDEN)
+    try:
+        origin = origins[0].decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise PolicySecurityError(_FORBIDDEN) from exc
+    if not hmac.compare_digest(origin, settings.public_origin or ""):
+        raise PolicySecurityError(_FORBIDDEN)
+
+
 def verify_csrf_request(settings: PolicyManagerSecuritySettings, *, subject: str, origins: list[bytes], tokens: list[str], now: int|None=None) -> None:
     if settings.mode != "enabled": raise PolicySecurityError(_FORBIDDEN)
     settings.require_owner(subject)
-    if len(origins)!=1 or len(tokens)!=1: raise PolicySecurityError(_FORBIDDEN)
-    try: origin=origins[0].decode("ascii")
-    except UnicodeDecodeError as exc: raise PolicySecurityError(_FORBIDDEN) from exc
-    if not hmac.compare_digest(origin, settings.public_origin or ""): raise PolicySecurityError(_FORBIDDEN)
+    verify_origin_request(settings, origins=origins)
+    if len(tokens)!=1: raise PolicySecurityError(_FORBIDDEN)
     parts=tokens[0].split(".")
     if len(parts)!=2: raise PolicySecurityError(_FORBIDDEN)
     raw=_unb64u(parts[0]); sig=_unb64u(parts[1]); expected=hmac.new(settings.csrf_secret,raw,hashlib.sha256).digest()

@@ -2128,6 +2128,93 @@ def test_install_failure_after_release_promotion_removes_unselected_partial_for_
     assert (root / "opt/sentinel-bs/current").resolve() == partial.resolve()
 
 
+def test_agent_upgrade_unit_snapshot_failure_removes_unselected_candidate(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-upgrade-unit-snapshot-failure"
+    first = _release(tmp_path, "3" * 40)
+    second = _release(tmp_path, "4" * 40)
+    config = tmp_path / "upgrade-unit-snapshot-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    def fail_snapshot(*_args, **_kwargs):
+        raise InstallError("simulated unit snapshot failure")
+
+    monkeypatch.setattr(install_module, "_snapshot_units", fail_snapshot)
+    with pytest.raises(InstallError, match="simulated unit snapshot failure"):
+        upgrade_release(
+            second,
+            target_root=root,
+            role="agent",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "3" * 40
+    assert not (root / "opt/sentinel-bs/releases" / ("4" * 40)).exists()
+
+
+def test_agent_upgrade_failure_after_unit_install_restores_previous_units(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-upgrade-unit-rollback"
+    first = _release(tmp_path, "1" * 40)
+    second = _release(tmp_path, "2" * 40)
+    config = tmp_path / "upgrade-unit-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    unit = root / "etc/systemd/system/sentinel-bs-privileged.service"
+    baseline = unit.read_bytes()
+
+    candidate_unit = second / "systemd/sentinel-bs-privileged.service"
+    candidate_unit.write_text(
+        candidate_unit.read_text(encoding="utf-8") + "\n# candidate-relaxed-unit\n",
+        encoding="utf-8",
+    )
+    write_manifest(second, release_id="2" * 40)
+
+    original_prepare = install_module._prepare_persistent_layout
+
+    def fail_after_units(*_args, **_kwargs) -> None:
+        raise InstallError("simulated post-unit pre-cutover failure")
+
+    monkeypatch.setattr(install_module, "_prepare_persistent_layout", fail_after_units)
+    with pytest.raises(InstallError, match="simulated post-unit pre-cutover failure"):
+        upgrade_release(
+            second,
+            target_root=root,
+            role="agent",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert unit.read_bytes() == baseline
+    assert (root / "opt/sentinel-bs/current").resolve().name == "1" * 40
+    assert not (root / "opt/sentinel-bs/releases" / ("2" * 40)).exists()
+
+    monkeypatch.setattr(install_module, "_prepare_persistent_layout", original_prepare)
+
+
 def test_agent_upgrade_holds_policy_lock_through_current_cutover(tmp_path, monkeypatch) -> None:
     import tools.install as install_module
     from sentinel_bs_agent.policy_trust import policy_transaction_lock

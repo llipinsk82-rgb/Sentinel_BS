@@ -603,19 +603,96 @@ def _install_breakglass_tools(source_release: Path, root: Path) -> None:
     os.replace(temp, command)
 
 
-def _install_units(source_release: Path, root: Path, role: str) -> None:
-    units = (
-        ["sentinel-bs-hub.service"]
-        if role == "hub"
-        else [
-            "sentinel-bs-agent.service",
-            "sentinel-bs-privileged.socket",
-            "sentinel-bs-privileged.service",
-        ]
+def _unit_names(role: str) -> tuple[str, ...]:
+    if role == "hub":
+        return ("sentinel-bs-hub.service",)
+    return (
+        "sentinel-bs-agent.service",
+        "sentinel-bs-privileged.socket",
+        "sentinel-bs-privileged.service",
     )
+
+
+def _snapshot_units(
+    root: Path, role: str
+) -> dict[str, tuple[str, bytes | str | None, int | None]]:
+    unit_dir = _under(root, "/etc/systemd/system")
+    snapshot: dict[str, tuple[str, bytes | str | None, int | None]] = {}
+    for name in _unit_names(role):
+        path = unit_dir / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            snapshot[name] = ("missing", None, None)
+            continue
+        except OSError as exc:
+            raise InstallError("systemd unit snapshot failed") from exc
+        if stat.S_ISLNK(info.st_mode):
+            try:
+                target = os.readlink(path)
+            except OSError as exc:
+                raise InstallError("systemd unit snapshot failed") from exc
+            snapshot[name] = ("symlink", target, None)
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise InstallError("invalid existing systemd unit")
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise InstallError("systemd unit snapshot failed") from exc
+        snapshot[name] = ("regular", content, stat.S_IMODE(info.st_mode))
+    return snapshot
+
+
+def _restore_units(
+    root: Path, snapshot: dict[str, tuple[str, bytes | str | None, int | None]]
+) -> None:
     unit_dir = _under(root, "/etc/systemd/system")
     unit_dir.mkdir(parents=True, exist_ok=True)
-    for name in units:
+    for name, (kind, payload, mode) in snapshot.items():
+        path = unit_dir / name
+        if kind == "missing":
+            if path.exists() or path.is_symlink():
+                if path.is_dir() and not path.is_symlink():
+                    raise InstallError("cannot restore systemd unit")
+                path.unlink()
+            continue
+        if kind == "regular":
+            if not isinstance(payload, bytes) or mode is None:
+                raise InstallError("invalid systemd unit snapshot")
+            _write_bytes_atomic(path, payload, mode)
+            continue
+        if kind == "symlink":
+            if not isinstance(payload, str):
+                raise InstallError("invalid systemd unit snapshot")
+            temp = unit_dir / f".{name}.restore-{os.getpid()}"
+            if temp.exists() or temp.is_symlink():
+                temp.unlink()
+            temp.symlink_to(payload)
+            try:
+                os.replace(temp, path)
+            finally:
+                if temp.exists() or temp.is_symlink():
+                    temp.unlink()
+            continue
+        raise InstallError("invalid systemd unit snapshot")
+    try:
+        directory_fd = os.open(
+            unit_dir,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        raise InstallError("systemd unit restore durability failed") from exc
+
+
+def _install_units(source_release: Path, root: Path, role: str) -> None:
+    unit_dir = _under(root, "/etc/systemd/system")
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for name in _unit_names(role):
         source = source_release / "systemd" / name
         if not source.is_file():
             raise InstallError(f"missing systemd unit: {name}")
@@ -927,6 +1004,12 @@ def install_release(
 
     cutover_locks = ExitStack()
     try:
+        unit_snapshot = _snapshot_units(root, role)
+    except Exception:
+        if release_dir.exists():
+            shutil.rmtree(release_dir)
+        raise
+    try:
         if role == "agent" and _under(root, "/etc/sentinel-bs/config.yaml").is_file():
             cutover_locks.enter_context(_agent_policy_transaction_lock(root))
         _install_breakglass_tools(release_dir, root)
@@ -982,8 +1065,16 @@ def install_release(
             selected = current.resolve(strict=True)
         except OSError:
             selected = None
-        if selected != release_dir and release_dir.exists():
-            shutil.rmtree(release_dir)
+        if selected != release_dir:
+            restore_error: Exception | None = None
+            try:
+                _restore_units(root, unit_snapshot)
+            except Exception as exc:  # fail closed after best-effort release cleanup
+                restore_error = exc
+            if release_dir.exists():
+                shutil.rmtree(release_dir)
+            if restore_error is not None:
+                raise InstallError("failed to restore systemd units after aborted install") from restore_error
         raise
     finally:
         cutover_locks.close()

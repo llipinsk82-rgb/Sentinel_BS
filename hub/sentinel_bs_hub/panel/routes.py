@@ -26,6 +26,7 @@ from .policy_security import (
     PolicySecurityError,
     issue_csrf_token,
     verify_csrf_request,
+    verify_origin_request,
 )
 from .operations import (
     MUTATING_OPERATIONS,
@@ -243,6 +244,17 @@ def _mutation_actor(
         raise HTTPException(status_code=403, detail="forbidden") from exc
 
 
+def _owner_mutation_actor(
+    request: Request, security: PolicyManagerSecuritySettings
+) -> str:
+    subject = _request_subject(request)
+    try:
+        verify_origin_request(security, origins=_origin_headers(request))
+        return security.require_owner(subject)
+    except PolicySecurityError as exc:
+        raise HTTPException(status_code=403, detail="forbidden") from exc
+
+
 def _clamped_limit(request: Request, *, default: int = 100) -> int:
     raw = request.query_params.get("limit")
     if raw is None:
@@ -428,10 +440,7 @@ def build_panel_app(
         subject = _request_subject(request)
         if not subject:
             raise HTTPException(status_code=403, detail="forbidden")
-        try:
-            actor = app.state.policy_security.require_owner(subject)
-        except PolicySecurityError as exc:
-            raise HTTPException(status_code=403, detail="forbidden") from exc
+        actor = _owner_mutation_actor(request, app.state.policy_security)
         fields = await _urlencoded_fields(request)
         token = _one_field(fields, "lifecycle_csrf_token")
         try:
@@ -458,10 +467,7 @@ def build_panel_app(
         subject = _request_subject(request)
         if not subject:
             raise HTTPException(status_code=403, detail="forbidden")
-        try:
-            actor = app.state.policy_security.require_owner(subject)
-        except PolicySecurityError as exc:
-            raise HTTPException(status_code=403, detail="forbidden") from exc
+        actor = _owner_mutation_actor(request, app.state.policy_security)
         fields = await _urlencoded_fields(request)
         token = _one_field(fields, "lifecycle_csrf_token")
         try:
@@ -597,10 +603,7 @@ def build_panel_app(
         except PanelOperationsError as exc:
             raise HTTPException(status_code=400, detail="invalid operation") from exc
         if is_mutating_operation(operation, payload):
-            try:
-                app.state.policy_security.require_owner(subject)
-            except PolicySecurityError as exc:
-                raise HTTPException(status_code=403, detail="forbidden") from exc
+            _owner_mutation_actor(request, app.state.policy_security)
             confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
             if confirmation != "CONFIRM":
                 raise HTTPException(status_code=400, detail="confirmation required")

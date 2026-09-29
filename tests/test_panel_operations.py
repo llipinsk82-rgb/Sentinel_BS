@@ -119,7 +119,7 @@ class SubjectMiddleware:
         await self.app(scope, receive, send)
 
 
-def _client(*, subject: str | None, operations=None, owners=("owner-sub",)):
+def _client(*, subject: str | None, operations=None, owners=("owner-sub",), default_origin: bool = True):
     policy_security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -137,7 +137,7 @@ def _client(*, subject: str | None, operations=None, owners=("owner-sub",)):
     )
     if subject is not None:
         app = SubjectMiddleware(app, subject)
-    return TestClient(app)
+    return TestClient(app, headers={"Origin": "https://hub.example"} if default_origin else {})
 
 
 def _csrf(html: str) -> str:
@@ -178,6 +178,43 @@ def test_operations_mutation_requires_valid_csrf_and_explicit_confirmation():
     missing_confirmation = client.post("/operations/run", data={**common, "csrf_token": token})
     assert missing_confirmation.status_code == 400
     assert operations.calls == []
+
+
+def test_operations_mutation_requires_exact_single_configured_origin():
+    common = {
+        "host_id": "host-alpha",
+        "operation": "host_exec",
+        "payload_json": '{"argv":["hostname"]}',
+        "confirmation": "CONFIRM",
+    }
+
+    for headers in (
+        None,
+        {"Origin": "https://evil.example"},
+        [("Origin", "https://hub.example"), ("Origin", "https://hub.example")],
+    ):
+        operations = RecordingOperations()
+        client = _client(subject="owner-sub", operations=operations, default_origin=False)
+        token = _csrf(client.get("/operations").text)
+        response = client.request(
+            "POST",
+            "/operations/run",
+            data={**common, "csrf_token": token},
+            headers=headers,
+        )
+        assert response.status_code == 403
+        assert operations.calls == []
+
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    token = _csrf(client.get("/operations").text)
+    accepted = client.post(
+        "/operations/run",
+        data={**common, "csrf_token": token},
+        headers={"Origin": "https://hub.example"},
+    )
+    assert accepted.status_code == 200
+    assert [call[1] for call in operations.calls] == ["host_exec"]
 
 
 def test_operations_mutation_requires_owner_but_read_only_operations_do_not():

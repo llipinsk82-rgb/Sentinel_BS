@@ -99,13 +99,14 @@ def _client(
     subject: str | None = "owner-sub",
     status: str = "online",
     capabilities: list[str] | None = None,
+    default_origin: bool = True,
 ):
     lifecycle = _Lifecycle()
     security = PolicyManagerSecuritySettings(
-        mode="off",
-        public_origin=None,
+        mode="enabled",
+        public_origin="https://hub.example",
         owner_subjects=frozenset({"owner-sub"}),
-        csrf_secret=b"",
+        csrf_secret=b"c" * 32,
         signing_key_file=None,
     )
     app = build_panel_app(
@@ -116,7 +117,13 @@ def _client(
         policy_security=security,
         lifecycle_service=lifecycle,
     )
-    return TestClient(_SubjectMiddleware(app, subject)), lifecycle
+    return (
+        TestClient(
+            _SubjectMiddleware(app, subject),
+            headers={"Origin": "https://hub.example"} if default_origin else {},
+        ),
+        lifecycle,
+    )
 
 
 def _csrf(text: str) -> str:
@@ -190,6 +197,56 @@ def test_revoke_requires_owner_csrf_and_exact_confirmation() -> None:
     )
     assert blocked.status_code == 403
     assert non_owner_lifecycle.calls == []
+
+
+def test_lifecycle_mutations_require_exact_single_configured_origin(monkeypatch) -> None:
+    release_id = "b" * 40
+    archive_sha256 = "c" * 64
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
+
+    for path, confirmation, extra in (
+        (f"/hosts/{HOST_ID}/revoke", f"REVOKE {HOST_ID}", {}),
+        (
+            f"/hosts/{HOST_ID}/update",
+            f"UPDATE {HOST_ID}",
+            {"archive_sha256": archive_sha256},
+        ),
+    ):
+        for headers in (
+            None,
+            {"Origin": "https://evil.example"},
+            [("Origin", "https://hub.example"), ("Origin", "https://hub.example")],
+        ):
+            client, lifecycle = _client(default_origin=False)
+            token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
+            response = client.request(
+                "POST",
+                path,
+                data={
+                    "lifecycle_csrf_token": token,
+                    "confirmation": confirmation,
+                    **extra,
+                },
+                headers=headers,
+                follow_redirects=False,
+            )
+            assert response.status_code == 403
+            assert lifecycle.calls == []
+            assert lifecycle.update_calls == []
+
+        client, lifecycle = _client()
+        token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
+        accepted = client.post(
+            path,
+            data={
+                "lifecycle_csrf_token": token,
+                "confirmation": confirmation,
+                **extra,
+            },
+            headers={"Origin": "https://hub.example"},
+            follow_redirects=False,
+        )
+        assert accepted.status_code == 303
 
 
 def test_host_revoke_is_allowed_as_audit_filter() -> None:
