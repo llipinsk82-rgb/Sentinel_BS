@@ -442,14 +442,21 @@ class JobBroker:
                 recovered += 1
         return recovered
 
-    def active_lifecycle_job_ids(self, host_id: str) -> tuple[str, ...]:
+    def _active_disconnect_job_ids(
+        self, host_id: str, *, include_idempotent: bool
+    ) -> tuple[str, ...]:
         active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
+        scope = (
+            "(operation = 'lifecycle_update' OR idempotency_key IS NOT NULL)"
+            if include_idempotent
+            else "operation = 'lifecycle_update'"
+        )
         with self.storage.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT job_id
                 FROM jobs
-                WHERE host_id = ? AND operation = 'lifecycle_update'
+                WHERE host_id = ? AND {scope}
                   AND status IN (?, ?)
                 ORDER BY created_at, job_id
                 """,
@@ -457,26 +464,38 @@ class JobBroker:
             ).fetchall()
         return tuple(str(row["job_id"]) for row in rows)
 
-    def fail_lifecycle_jobs_for_disconnect(
+    def active_lifecycle_job_ids(self, host_id: str) -> tuple[str, ...]:
+        return self._active_disconnect_job_ids(host_id, include_idempotent=False)
+
+    def active_disconnect_sensitive_job_ids(self, host_id: str) -> tuple[str, ...]:
+        return self._active_disconnect_job_ids(host_id, include_idempotent=True)
+
+    def _fail_jobs_for_disconnect(
         self,
         host_id: str,
         *,
+        include_idempotent: bool,
         job_ids: tuple[str, ...] | None = None,
         created_before: datetime | None = None,
     ) -> int:
         now = datetime.now(UTC).isoformat()
         active = (JobStatus.DISPATCHED.value, JobStatus.RUNNING.value)
+        scope = (
+            "(operation = 'lifecycle_update' OR idempotency_key IS NOT NULL)"
+            if include_idempotent
+            else "operation = 'lifecycle_update'"
+        )
         failed = 0
         with self.storage.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if job_ids is None:
                 if created_before is None:
                     rows = connection.execute(
-                        """
+                        f"""
                         SELECT job_id, host_id, operation, args_summary_json, actor,
                                correlation_id
                         FROM jobs
-                        WHERE host_id = ? AND operation = 'lifecycle_update'
+                        WHERE host_id = ? AND {scope}
                           AND status IN (?, ?)
                         ORDER BY created_at, job_id
                         """,
@@ -484,11 +503,11 @@ class JobBroker:
                     ).fetchall()
                 else:
                     rows = connection.execute(
-                        """
+                        f"""
                         SELECT job_id, host_id, operation, args_summary_json, actor,
                                correlation_id
                         FROM jobs
-                        WHERE host_id = ? AND operation = 'lifecycle_update'
+                        WHERE host_id = ? AND {scope}
                           AND status IN (?, ?)
                           AND created_at <= ?
                         ORDER BY created_at, job_id
@@ -499,12 +518,11 @@ class JobBroker:
                 rows = []
                 for job_id in job_ids:
                     row = connection.execute(
-                        """
+                        f"""
                         SELECT job_id, host_id, operation, args_summary_json, actor,
                                correlation_id
                         FROM jobs
-                        WHERE job_id = ? AND host_id = ?
-                          AND operation = 'lifecycle_update'
+                        WHERE job_id = ? AND host_id = ? AND {scope}
                           AND status IN (?, ?)
                         """,
                         (job_id, host_id, *active),
@@ -548,6 +566,34 @@ class JobBroker:
                 )
                 failed += 1
         return failed
+
+    def fail_lifecycle_jobs_for_disconnect(
+        self,
+        host_id: str,
+        *,
+        job_ids: tuple[str, ...] | None = None,
+        created_before: datetime | None = None,
+    ) -> int:
+        return self._fail_jobs_for_disconnect(
+            host_id,
+            include_idempotent=False,
+            job_ids=job_ids,
+            created_before=created_before,
+        )
+
+    def fail_disconnect_sensitive_jobs(
+        self,
+        host_id: str,
+        *,
+        job_ids: tuple[str, ...] | None = None,
+        created_before: datetime | None = None,
+    ) -> int:
+        return self._fail_jobs_for_disconnect(
+            host_id,
+            include_idempotent=True,
+            job_ids=job_ids,
+            created_before=created_before,
+        )
 
     async def submit(
         self,

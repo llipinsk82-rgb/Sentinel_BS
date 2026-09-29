@@ -379,6 +379,48 @@ def test_credential_recovery_fences_old_session_and_only_new_credential_reconnec
     assert storage.get_host_trust(enrolled.host_id) == original_trust
 
 
+def test_disconnect_finalizes_active_idempotent_non_lifecycle_job_as_unknown(tmp_path) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    storage.set_host_status(host_a.host_id, HostStatus.ONLINE)
+    handle = app.state.sessions.connect(host_a.host_id, object())
+    job, created = app.state.jobs.store.create_idempotent(
+        host_id=host_a.host_id,
+        operation="edit",
+        args_summary={"path": "/tmp/example", "operation": "write"},
+        actor="cf-access:owner-sub",
+        timeout_seconds=30,
+        correlation_id="disconnect-idempotent-mutation",
+        idempotency_key="mutation-disconnect-1",
+        request_digest="a" * 64,
+    )
+    assert created is True
+    app.state.jobs.store.transition(job.job_id, JobStatus.DISPATCHED)
+    app.state.jobs.store.transition(job.job_id, JobStatus.RUNNING)
+
+    assert app.state.sessions.disconnect(host_a.host_id, handle) is True
+
+    failed = app.state.jobs.get(job.job_id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_code == "agent_disconnected_outcome_unknown"
+    events = [
+        event
+        for event in app.state.jobs.audit.recent(host_id=host_a.host_id)
+        if event.job_id == job.job_id
+    ]
+    assert len(events) == 1
+    assert events[0].result == JobStatus.FAILED.value
+    ledger = app.state.jobs.store.lookup_idempotent(
+        host_id=host_a.host_id,
+        operation="edit",
+        actor="cf-access:owner-sub",
+        idempotency_key="mutation-disconnect-1",
+        request_digest="a" * 64,
+    )
+    assert ledger is not None
+    assert ledger.job_id == job.job_id
+    assert ledger.status is JobStatus.FAILED
+
 
 @pytest.mark.asyncio
 async def test_lifecycle_disconnect_audit_failure_retries_without_stranding_job(tmp_path, monkeypatch) -> None:

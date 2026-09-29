@@ -348,11 +348,11 @@ def create_app(
             finalization_ok = True
             try:
                 if job_ids is None:
-                    jobs.fail_lifecycle_jobs_for_disconnect(
+                    jobs.fail_disconnect_sensitive_jobs(
                         host_id, created_before=created_before
                     )
                 else:
-                    jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
+                    jobs.fail_disconnect_sensitive_jobs(host_id, job_ids=job_ids)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -377,14 +377,14 @@ def create_app(
             retry_needed = True
 
         try:
-            job_ids = jobs.active_lifecycle_job_ids(host_id)
+            job_ids = jobs.active_disconnect_sensitive_job_ids(host_id)
         except Exception:
             job_ids = None
             retry_needed = True
         else:
             if job_ids:
                 try:
-                    jobs.fail_lifecycle_jobs_for_disconnect(host_id, job_ids=job_ids)
+                    jobs.fail_disconnect_sensitive_jobs(host_id, job_ids=job_ids)
                 except Exception:
                     retry_needed = True
 
