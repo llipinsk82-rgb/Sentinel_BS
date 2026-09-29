@@ -1,3 +1,11 @@
+## 2026-09-29 source/release checkpoint — 4a039eb idempotent-disconnect fix ready; live remains a819254
+
+- Exact source candidate: `4a039eb03403c19580d71e7b982880a4dec20b51`. Exact live production remains `a819254cbd6ab8e1b9e5833127a33e790d6ad363` on Hub + four Agents; rollback `c82802ccfefd84acc4d6d4934286895525c2b707` remains strict-verified. No production mutation occurred in this source slice.
+- Current P1 closure: active non-lifecycle jobs with an idempotency key are now disconnect-sensitive and atomically finalize as `FAILED/agent_disconnected_outcome_unknown` + audit on exact session loss instead of remaining active forever. No blind redispatch of uncertain mutations. Focused `8/8 PASS` x2; affected `139/139 PASS` x2; full `992/992 PASS` x2; pip/compileall/systemd/diff hygiene PASS. P1 thread resolved.
+- Deterministic A/B RC `/opt/bs-sandbox/sentinel-bs-4a039eb03403-linux-x86_64.tar.gz`: SHA-256 `c6cd76ae7413ebcc507ba135541efa3564929daa0e4cfd98bd639fe9a39a08f0`; size `49,507,267`; manifest SHA-256 `1ac190eda28cf73c7aa94246886223ad97cc6074a5a755d5a36ed62c83ed1864`; 4,775 entries; 1,048 safe symlinks; bytecode 0; fresh final-archive package/offline-install gate PASS.
+- OPEN release gate: exactly one fresh whole-branch review of the final docs/source HEAD. A clean result opens backup/stage -> controlled `4a039eb` binary rollout -> current+rollback break-glass and 4/4 reconnect acceptance. Config migrations remain frozen until that rollout is accepted.
+- Prepared post-rollout config migration plan: each host currently has exactly 5 live->source semantic changes and classifies `high_risk`; use genuine owner browser only, one host at a time with fresh attestation, never direct config overwrite or auth bypass. Recalculate digests/diffs after `4a039eb` is live.
+
 ## 2026-09-29 live acceptance — a819254 aligned; policy pilot + fresh-review rollback PASS
 
 - Exact source/live release: `a819254cbd6ab8e1b9e5833127a33e790d6ad363` on CT103 Hub + Proxmox + os1 + os2 + Franek. Immediate strict-verified rollback: `c82802ccfefd84acc4d6d4934286895525c2b707` on all five nodes.
