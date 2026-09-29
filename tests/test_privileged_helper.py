@@ -951,3 +951,28 @@ def test_lifecycle_service_handoff_queue_failure_preserves_bootstrap_marker(tmp_
         privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
 
     assert marker.read_text(encoding="utf-8") == release_id + "\n"
+
+
+
+def test_lifecycle_service_handoff_cleans_marker_before_helper_self_stop(tmp_path, monkeypatch) -> None:
+    release_id = "a" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+    calls = []
+
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+
+    def observe_systemctl(*args):
+        calls.append(args)
+        if args == ("stop", "--no-block", "sentinel-bs-privileged.service"):
+            assert not marker.exists(), "self-stop can kill helper before marker cleanup"
+
+    monkeypatch.setattr(privileged_module, "_run_systemctl", observe_systemctl)
+
+    privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
+
+    assert calls == [
+        ("restart", "--no-block", "sentinel-bs-agent.service"),
+        ("stop", "--no-block", "sentinel-bs-privileged.service"),
+    ]
+    assert not marker.exists()

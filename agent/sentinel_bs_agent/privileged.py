@@ -108,28 +108,32 @@ def _queue_lifecycle_service_handoff(
     if release_id is None:
         raise LifecycleUpdateError("lifecycle_release_not_current")
     _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
-    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
     marker = Path(marker_path)
     try:
         content = marker.read_text(encoding="ascii")
     except FileNotFoundError:
-        return
+        content = None
     except (OSError, UnicodeError) as exc:
         raise LifecycleUpdateError("lifecycle_handoff_marker_unreadable") from exc
-    if content != release_id + "\n":
-        raise LifecycleUpdateError("lifecycle_handoff_marker_mismatch")
-    try:
-        marker.unlink()
-        directory_fd = os.open(
-            marker.parent,
-            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
-        )
+    if content is not None:
+        if content != release_id + "\n":
+            raise LifecycleUpdateError("lifecycle_handoff_marker_mismatch")
         try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    except OSError as exc:
-        raise LifecycleUpdateError("lifecycle_handoff_marker_cleanup_failed") from exc
+            marker.unlink()
+            directory_fd = os.open(
+                marker.parent,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+            )
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            raise LifecycleUpdateError("lifecycle_handoff_marker_cleanup_failed") from exc
+    # Self-stop must be the final action: systemd may terminate this helper as
+    # soon as the non-blocking stop job is accepted. A present bootstrap marker
+    # therefore has to be durably gone before this call can preempt us.
+    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
 
 
 class UnixPrivilegedClient:
