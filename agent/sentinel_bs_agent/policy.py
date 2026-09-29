@@ -125,6 +125,8 @@ class LocalPolicy:
         for rule in self.command_rules:
             if rule.command != command or rule.allowed_subcommands is not None:
                 continue
+            if interpreter != rule.command:
+                raise PolicyDenied("interpreter path denied")
             if rule.privileged:
                 raise PolicyDenied("privileged script_run denied")
             return

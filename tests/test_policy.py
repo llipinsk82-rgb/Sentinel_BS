@@ -198,3 +198,21 @@ features:
         policy.authorize_exec(["/home/debian/hostname"])
     with pytest.raises(PolicyDenied, match="command path denied"):
         policy.authorize_exec(["./hostname"])
+
+
+def test_script_run_requires_configured_interpreter_name_not_caller_path(tmp_path) -> None:
+    manager = _write(
+        tmp_path / "config.yaml",
+        """
+allowed_commands: [python3]
+features:
+  script_run: true
+""",
+    )
+    policy = manager.load().policy
+
+    policy.authorize_script("python3")
+    with pytest.raises(PolicyDenied, match="interpreter path denied"):
+        policy.authorize_script("/home/debian/python3")
+    with pytest.raises(PolicyDenied, match="interpreter path denied"):
+        policy.authorize_script("./python3")

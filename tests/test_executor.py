@@ -102,16 +102,35 @@ async def test_output_is_bounded_and_truncated(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_script_run_uses_authorized_interpreter(tmp_path) -> None:
+async def test_script_run_uses_authorized_interpreter(tmp_path, monkeypatch) -> None:
     policy, _ = _policy(tmp_path)
+    interpreter = Path(sys.executable).name
+    test_bin = tmp_path / "bin"
+    test_bin.mkdir()
+    (test_bin / interpreter).symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", f"{test_bin}:{os.environ.get('PATH', '')}")
     result = await OperationExecutor(policy).execute(
         OperationRequest(
             "script_run",
-            {"interpreter": sys.executable, "content": "print('script-ok')\n"},
+            {"interpreter": interpreter, "content": "print('script-ok')\n"},
         )
     )
     assert result.status is ExecutionStatus.SUCCESS
     assert result.stdout == "script-ok\n"
+
+
+@pytest.mark.asyncio
+async def test_script_run_rejects_caller_selected_interpreter_path(tmp_path) -> None:
+    policy, _ = _policy(tmp_path)
+    interpreter = Path(sys.executable).name
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "script_run",
+            {"interpreter": f"/home/debian/{interpreter}", "content": "print('nope')\n"},
+        )
+    )
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
 
 
 @pytest.mark.asyncio
