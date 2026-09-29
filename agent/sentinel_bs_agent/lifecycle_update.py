@@ -23,6 +23,12 @@ _MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
 _MAX_MEMBERS = 20_000
 _INSTALL_TIMEOUT_SECONDS = LIFECYCLE_INSTALL_TIMEOUT_SECONDS
 _RELEASES_DIR = Path("/opt/sentinel-bs/releases")
+_SYSTEMD_UNIT_DIR = Path("/etc/systemd/system")
+_AGENT_UNIT_NAMES = (
+    "sentinel-bs-agent.service",
+    "sentinel-bs-privileged.socket",
+    "sentinel-bs-privileged.service",
+)
 
 
 class LifecycleUpdateError(RuntimeError):
@@ -156,7 +162,7 @@ def _source_release_id(source: Path) -> str:
     return _lower_hex(document.get("release_id"), 40)
 
 
-def _cleanup_unselected_timed_out_release(release_id: str) -> None:
+def _cleanup_unselected_failed_release(release_id: str) -> None:
     if current_release_id() == release_id:
         return
     candidate = _RELEASES_DIR / release_id
@@ -179,6 +185,99 @@ def _cleanup_unselected_timed_out_release(release_id: str) -> None:
     except OSError:
         return
 
+
+
+def _snapshot_agent_units() -> dict[str, tuple[str, bytes | str | None, int | None]]:
+    snapshot: dict[str, tuple[str, bytes | str | None, int | None]] = {}
+    for name in _AGENT_UNIT_NAMES:
+        path = _SYSTEMD_UNIT_DIR / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            snapshot[name] = ("missing", None, None)
+            continue
+        except OSError as exc:
+            raise LifecycleUpdateError("installer_unavailable") from exc
+        if stat.S_ISLNK(info.st_mode):
+            try:
+                snapshot[name] = ("symlink", os.readlink(path), None)
+            except OSError as exc:
+                raise LifecycleUpdateError("installer_unavailable") from exc
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise LifecycleUpdateError("installer_unavailable")
+        try:
+            snapshot[name] = ("regular", path.read_bytes(), stat.S_IMODE(info.st_mode))
+        except OSError as exc:
+            raise LifecycleUpdateError("installer_unavailable") from exc
+    return snapshot
+
+
+def _write_unit_atomic(path: Path, content: bytes, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_temp = tempfile.mkstemp(prefix=f".{path.name}.restore-", dir=path.parent)
+    temp = Path(raw_temp)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.fchmod(handle.fileno(), mode)
+        os.replace(temp, path)
+    finally:
+        if temp.exists() or temp.is_symlink():
+            temp.unlink()
+
+
+def _restore_agent_units(snapshot: dict[str, tuple[str, bytes | str | None, int | None]]) -> None:
+    _SYSTEMD_UNIT_DIR.mkdir(parents=True, exist_ok=True)
+    for name, (kind, payload, mode) in snapshot.items():
+        path = _SYSTEMD_UNIT_DIR / name
+        if kind == "missing":
+            if path.exists() or path.is_symlink():
+                if path.is_dir() and not path.is_symlink():
+                    raise LifecycleUpdateError("installer_result_unknown")
+                path.unlink()
+            continue
+        if kind == "regular":
+            if not isinstance(payload, bytes) or mode is None:
+                raise LifecycleUpdateError("installer_result_unknown")
+            _write_unit_atomic(path, payload, mode)
+            continue
+        if kind == "symlink":
+            if not isinstance(payload, str):
+                raise LifecycleUpdateError("installer_result_unknown")
+            temp = _SYSTEMD_UNIT_DIR / f".{name}.restore-{os.getpid()}"
+            if temp.exists() or temp.is_symlink():
+                temp.unlink()
+            temp.symlink_to(payload)
+            try:
+                os.replace(temp, path)
+            finally:
+                if temp.exists() or temp.is_symlink():
+                    temp.unlink()
+            continue
+        raise LifecycleUpdateError("installer_result_unknown")
+    try:
+        directory_fd = os.open(
+            _SYSTEMD_UNIT_DIR,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        raise LifecycleUpdateError("installer_result_unknown") from exc
+
+
+def _restore_agent_units_if_unselected(
+    requested_release: str,
+    snapshot: dict[str, tuple[str, bytes | str | None, int | None]],
+) -> None:
+    if current_release_id() == requested_release:
+        return
+    _restore_agent_units(snapshot)
 
 def _run_installer(command: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     process = subprocess.Popen(
@@ -206,14 +305,14 @@ def _default_installer_runner(source: Path) -> Path:
     running = running_release_id()
     if running is None:
         raise LifecycleUpdateError("running_release_unknown")
-    running_root = _RELEASES_DIR / running
-    installer = running_root / "install.py"
+    installer = source / "install.py"
     try:
         info = installer.lstat()
     except OSError as exc:
         raise LifecycleUpdateError("installer_unavailable") from exc
     if not stat.S_ISREG(info.st_mode) or installer.is_symlink():
         raise LifecycleUpdateError("installer_unavailable")
+    unit_snapshot = _snapshot_agent_units()
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
@@ -232,11 +331,24 @@ def _default_installer_runner(source: Path) -> Path:
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        _cleanup_unselected_timed_out_release(requested_release)
+        try:
+            _restore_agent_units_if_unselected(requested_release, unit_snapshot)
+        except LifecycleUpdateError as restore_exc:
+            raise LifecycleUpdateError("installer_result_unknown") from restore_exc
+        _cleanup_unselected_failed_release(requested_release)
         raise LifecycleUpdateError("installer_failed") from exc
     except OSError as exc:
+        try:
+            _restore_agent_units_if_unselected(requested_release, unit_snapshot)
+        except LifecycleUpdateError as restore_exc:
+            raise LifecycleUpdateError("installer_result_unknown") from restore_exc
         raise LifecycleUpdateError("installer_failed") from exc
     if completed.returncode != 0:
+        try:
+            _restore_agent_units_if_unselected(requested_release, unit_snapshot)
+        except LifecycleUpdateError as restore_exc:
+            raise LifecycleUpdateError("installer_result_unknown") from restore_exc
+        _cleanup_unselected_failed_release(requested_release)
         raise LifecycleUpdateError("installer_failed")
     selected = current_release_id()
     if selected is None:

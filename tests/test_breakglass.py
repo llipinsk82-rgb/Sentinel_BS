@@ -14,6 +14,12 @@ def _release(root: Path, release_id: str) -> Path:
     release = root / "opt/sentinel-bs/releases" / release_id
     release.mkdir(parents=True)
     (release / "README.txt").write_text("known release\n", encoding="utf-8")
+    source_units = Path(__file__).resolve().parents[1] / "deploy/systemd"
+    target_units = release / "systemd"
+    target_units.mkdir()
+    for source in sorted(source_units.iterdir()):
+        if source.is_file():
+            (target_units / source.name).write_bytes(source.read_bytes())
     write_manifest(release, release_id=release_id)
     return release
 

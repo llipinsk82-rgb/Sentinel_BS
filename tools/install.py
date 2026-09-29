@@ -1381,28 +1381,46 @@ def rollback_release(
     except ReleaseVerificationError as exc:
         raise InstallError("release verification failed") from exc
     current = _under(root, "/opt/sentinel-bs/current")
-    if role == "agent":
-        config_path = _under(root, "/etc/sentinel-bs/config.yaml")
-        if current.exists() and config_path.is_file():
-            with _agent_policy_transaction_lock(root):
-                try:
-                    _validate_agent_config(release_dir, config_path, existing=True)
-                except InstallError as exc:
-                    raise InstallError("agent config incompatible with rollback target") from exc
-                _validate_agent_rollback_file_paths(current.resolve(), config_path)
-                _atomic_current(current, release_dir)
-                if _live_root(root) and not no_systemctl:
-                    _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
-                    _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
-        else:
-            _atomic_current(current, release_dir)
-            if _live_root(root) and not no_systemctl:
-                _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
-                _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
-    else:
+    unit_snapshot = _snapshot_units(root, role)
+
+    def activate_target_units_and_release() -> None:
+        _install_units(release_dir, root, role)
         _atomic_current(current, release_dir)
         if _live_root(root) and not no_systemctl:
-            _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+            _run(["systemctl", "daemon-reload"])
+            if role == "agent":
+                _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
+                _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
+            else:
+                _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+
+    try:
+        if role == "agent":
+            config_path = _under(root, "/etc/sentinel-bs/config.yaml")
+            if current.exists() and config_path.is_file():
+                with _agent_policy_transaction_lock(root):
+                    try:
+                        _validate_agent_config(release_dir, config_path, existing=True)
+                    except InstallError as exc:
+                        raise InstallError("agent config incompatible with rollback target") from exc
+                    _validate_agent_rollback_file_paths(current.resolve(), config_path)
+                    activate_target_units_and_release()
+            else:
+                activate_target_units_and_release()
+        else:
+            activate_target_units_and_release()
+    except Exception:
+        selected: Path | None = None
+        try:
+            selected = current.resolve(strict=True)
+        except OSError:
+            selected = None
+        if selected != release_dir:
+            try:
+                _restore_units(root, unit_snapshot)
+            except Exception as restore_exc:
+                raise InstallError("failed to restore systemd units after aborted rollback") from restore_exc
+        raise
     return release_dir
 
 

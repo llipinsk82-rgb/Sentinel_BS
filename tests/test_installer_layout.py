@@ -2329,3 +2329,52 @@ def test_agent_upgrade_lock_acquisition_failure_cleans_unselected_release(tmp_pa
 
     assert (root / "opt/sentinel-bs/current").resolve().name == first_id
     assert not (root / "opt/sentinel-bs/releases" / second_id).exists()
+
+
+
+def test_agent_rollback_reinstalls_verified_target_release_units(tmp_path) -> None:
+    root = tmp_path / "root-rollback-target-units"
+    first = _release(tmp_path, "5" * 40)
+    second = _release(tmp_path, "6" * 40)
+    config = tmp_path / "rollback-target-units-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+
+    target_unit = first / "systemd/sentinel-bs-privileged.service"
+    target_unit.write_text(
+        target_unit.read_text(encoding="utf-8") + "\n# rollback-target-unit\n",
+        encoding="utf-8",
+    )
+    write_manifest(first, release_id="5" * 40)
+
+    live_unit = second / "systemd/sentinel-bs-privileged.service"
+    live_unit.write_text(
+        live_unit.read_text(encoding="utf-8") + "\n# current-newer-unit\n",
+        encoding="utf-8",
+    )
+    write_manifest(second, release_id="6" * 40)
+
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    upgrade_release(
+        second,
+        target_root=root,
+        role="agent",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    installed_unit = root / "etc/systemd/system/sentinel-bs-privileged.service"
+    assert b"# current-newer-unit" in installed_unit.read_bytes()
+
+    rollback_release(root, "5" * 40, role="agent", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == "5" * 40
+    assert installed_unit.read_bytes() == target_unit.read_bytes()
