@@ -47,7 +47,7 @@ from .policy_views import (
     PolicyPanelSnapshot,
     PolicyReviewView,
 )
-from .views import build_activity_rows, build_audit_rows, build_dashboard_view, build_host_view, build_job_rows
+from .views import build_activity_rows, build_audit_rows, build_dashboard_view, build_host_view, build_job_rows, build_settings_view
 
 _PANEL_DIR = Path(__file__).resolve().parent
 
@@ -348,6 +348,7 @@ def build_panel_app(
     policy_backend: PolicyPanelBackend | None = None,
     operations_service=None,
     lifecycle_service: HostLifecycle | None = None,
+    panel_auth_mode: str = "off",
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -358,6 +359,7 @@ def build_panel_app(
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
+    app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
     app.state.lifecycle_csrf_secret = secrets.token_bytes(32) if lifecycle_service is not None else b""
     app.mount("/static", StaticFiles(directory=_PANEL_DIR / "static"), name="static")
@@ -536,6 +538,16 @@ def build_panel_app(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,
         )
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request):
+        view = build_settings_view(
+            policy_manager_mode=app.state.policy_security.mode,
+            operations_enabled=app.state.operations_service is not None,
+            lifecycle_enabled=app.state.lifecycle_service is not None,
+            panel_auth_mode=app.state.panel_auth_mode,
+        )
+        return _TEMPLATES.TemplateResponse(request, "settings.html", {"view": view})
 
     @app.get("/activity", response_class=HTMLResponse)
     async def activity_page(request: Request):

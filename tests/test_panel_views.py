@@ -13,6 +13,7 @@ from sentinel_bs_hub.panel.views import (
     build_dashboard_view,
     build_host_view,
     build_job_rows,
+    build_settings_view,
     format_duration,
     format_timestamp,
 )
@@ -525,3 +526,20 @@ def test_activity_failures_only_filters_success_without_fabricating_unpaired_lin
     assert [row.job_id for row in rows] == ["audit-fail", "j-fail"]
     assert all(row.status in {"failed", "timed_out", "cancelled"} for row in rows)
     assert all(row.source != "job+audit" for row in rows)
+
+
+def test_settings_view_contains_only_safe_runtime_modes() -> None:
+    view = build_settings_view(
+        policy_manager_mode="enabled",
+        operations_enabled=True,
+        lifecycle_enabled=True,
+        panel_auth_mode="cloudflare-access",
+    )
+    assert view.hub_version == panel_views.HUB_VERSION
+    assert view.hub_release == (panel_views.HUB_RELEASE_ID[:12] if panel_views.HUB_RELEASE_ID else "—")
+    assert view.policy_manager_mode == "enabled"
+    assert view.operations_state == "available"
+    assert view.lifecycle_state == "available"
+    assert view.panel_auth_mode == "cloudflare-access"
+    assert "aud" not in repr(view).lower()
+    assert "secret" not in repr(view).lower()

@@ -450,6 +450,7 @@ def create_app(
         lifecycle_service=(
             lifecycle if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
+        panel_auth_mode=resolved_panel_auth_settings.mode,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(

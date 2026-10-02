@@ -274,3 +274,15 @@ def test_activity_fragment_is_partial_and_rejects_invalid_failures_filter(panel_
 
     invalid = client.get("/activity?failures=maybe")
     assert invalid.status_code == 400
+
+
+def test_settings_route_exposes_safe_system_facts_only(panel_fixture):
+    client, _ = panel_fixture
+    response = client.get("/settings")
+    assert response.status_code == 200
+    assert "Settings" in response.text
+    assert "Policy Manager" in response.text
+    assert "Panel auth" in response.text
+    assert "off" in response.text
+    for forbidden in ("panel-aud", "Cf-Access-Jwt-Assertion", "csrf_secret", "signing_key", "owner_subject"):
+        assert forbidden not in response.text

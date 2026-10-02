@@ -137,6 +137,16 @@ class ActivityRowView:
 
 
 @dataclass(frozen=True, slots=True)
+class SettingsView:
+    hub_version: str
+    hub_release: str
+    policy_manager_mode: str
+    operations_state: str
+    lifecycle_state: str
+    panel_auth_mode: str
+
+
+@dataclass(frozen=True, slots=True)
 class DashboardView:
     total_hosts: int
     online_hosts: int
@@ -479,6 +489,23 @@ def _host_sort_key(row: HostRowView) -> tuple[int, str, str]:
         _STATUS_PRIORITY.get(row.status, 99),
         row.display_name.casefold(),
         row.hostname.casefold(),
+    )
+
+
+def build_settings_view(
+    *,
+    policy_manager_mode: str,
+    operations_enabled: bool,
+    lifecycle_enabled: bool,
+    panel_auth_mode: str,
+) -> SettingsView:
+    return SettingsView(
+        hub_version=HUB_VERSION,
+        hub_release=HUB_RELEASE_ID[:12] if HUB_RELEASE_ID else "—",
+        policy_manager_mode=policy_manager_mode,
+        operations_state="available" if operations_enabled else "unavailable",
+        lifecycle_state="available" if lifecycle_enabled else "unavailable",
+        panel_auth_mode=panel_auth_mode,
     )
 
 
