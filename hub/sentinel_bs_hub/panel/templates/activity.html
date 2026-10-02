@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{% if scoped_host %}Activity: {{ scoped_host.label or scoped_host.hostname }}{% else %}Activity{% endif %} · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><p class="eyebrow">Operator history</p><h1>Activity{% if scoped_host %} · {{ scoped_host.label or scoped_host.hostname }}{% endif %}</h1></div>
+</header>
+<form class="filters" method="get" action="{% if scoped_host %}{{ panel_base }}/hosts/{{ selected_host }}/activity{% else %}{{ panel_base }}/activity{% endif %}">
+  {% if not scoped_host %}
+  <label>Host<select name="host_id"><option value="">All</option>{% for host in hosts %}<option value="{{ host.host_id }}"{% if selected_host == host.host_id %} selected{% endif %}>{{ host.label or host.hostname }}</option>{% endfor %}</select></label>
+  {% endif %}
+  <label>View<select name="failures"><option value="0"{% if not failures_only %} selected{% endif %}>All</option><option value="1"{% if failures_only %} selected{% endif %}>Failures only</option></select></label>
+  <label>Limit<input type="number" name="limit" min="1" max="500" value="{{ limit }}"></label>
+  <button type="submit">Filter</button>
+</form>
+<div id="activity-live" hx-get="{{ panel_base }}/fragments/activity?{% if selected_host %}host_id={{ selected_host|urlencode }}&{% endif %}failures={{ 1 if failures_only else 0 }}&limit={{ limit }}" hx-trigger="every 10s" hx-swap="innerHTML">
+  {% include "partials/activity_list.html" %}
+</div>
+{% endblock %}

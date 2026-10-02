@@ -47,7 +47,7 @@ from .policy_views import (
     PolicyPanelSnapshot,
     PolicyReviewView,
 )
-from .views import build_audit_rows, build_dashboard_view, build_host_view, build_job_rows
+from .views import build_activity_rows, build_audit_rows, build_dashboard_view, build_host_view, build_job_rows
 
 _PANEL_DIR = Path(__file__).resolve().parent
 
@@ -310,6 +310,34 @@ def _audit_rows(
     return build_audit_rows(events, _host_names(hosts))
 
 
+def _activity_failures_only(request: Request) -> bool:
+    raw = request.query_params.get("failures")
+    if raw in {None, "", "0"}:
+        return False
+    if raw == "1":
+        return True
+    raise HTTPException(status_code=400, detail="invalid failures filter")
+
+
+def _activity_rows(
+    jobs: JobReader,
+    audit: AuditReader,
+    hosts: Sequence[dict[str, object]],
+    *,
+    host_id: str | None,
+    failures_only: bool,
+    limit: int,
+):
+    records = jobs.list_recent(host_id=host_id, limit=limit)
+    events = audit.recent(host_id=host_id, operation=None, limit=limit)
+    return build_activity_rows(
+        records,
+        events,
+        _host_names(hosts),
+        failures_only=failures_only,
+    )[:limit]
+
+
 def build_panel_app(
     *,
     registry: RegistryReader,
@@ -507,6 +535,64 @@ def build_panel_app(
         return RedirectResponse(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,
+        )
+
+    @app.get("/activity", response_class=HTMLResponse)
+    async def activity_page(request: Request):
+        hosts = registry.public_hosts()
+        host_id = request.query_params.get("host_id") or None
+        if host_id is not None and _find_host(hosts, host_id) is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        failures_only = _activity_failures_only(request)
+        limit = _clamped_limit(request)
+        rows = _activity_rows(
+            jobs,
+            audit,
+            hosts,
+            host_id=host_id,
+            failures_only=failures_only,
+            limit=limit,
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "activity.html",
+            {
+                "rows": rows,
+                "hosts": hosts,
+                "selected_host": host_id,
+                "failures_only": failures_only,
+                "limit": limit,
+                "scoped_host": None,
+            },
+        )
+
+    @app.get("/hosts/{host_id}/activity", response_class=HTMLResponse)
+    async def host_activity_page(request: Request, host_id: str):
+        hosts = registry.public_hosts()
+        host = _find_host(hosts, host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        failures_only = _activity_failures_only(request)
+        limit = _clamped_limit(request)
+        rows = _activity_rows(
+            jobs,
+            audit,
+            hosts,
+            host_id=host_id,
+            failures_only=failures_only,
+            limit=limit,
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "activity.html",
+            {
+                "rows": rows,
+                "hosts": hosts,
+                "selected_host": host_id,
+                "failures_only": failures_only,
+                "limit": limit,
+                "scoped_host": host,
+            },
         )
 
     @app.get("/jobs", response_class=HTMLResponse)
@@ -968,6 +1054,22 @@ def build_panel_app(
             audit.recent(host_id=host_id, limit=20),
         )
         return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {"view": view})
+
+    @app.get("/fragments/activity", response_class=HTMLResponse)
+    async def activity_fragment(request: Request):
+        hosts = registry.public_hosts()
+        host_id = request.query_params.get("host_id") or None
+        if host_id is not None and _find_host(hosts, host_id) is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        rows = _activity_rows(
+            jobs,
+            audit,
+            hosts,
+            host_id=host_id,
+            failures_only=_activity_failures_only(request),
+            limit=_clamped_limit(request),
+        )
+        return _TEMPLATES.TemplateResponse(request, "partials/activity_list.html", {"rows": rows})
 
     @app.get("/fragments/audit", response_class=HTMLResponse)
     async def audit_fragment(request: Request):

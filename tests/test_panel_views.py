@@ -8,6 +8,7 @@ import sentinel_bs_shared.release_runtime as release_runtime
 from sentinel_bs_hub.audit import AuditEvent
 from sentinel_bs_hub.jobs import JobRecord, JobStatus
 from sentinel_bs_hub.panel.views import (
+    build_activity_rows,
     build_audit_rows,
     build_dashboard_view,
     build_host_view,
@@ -450,3 +451,77 @@ def test_host_card_resource_usage_is_unknown_when_totals_are_missing_or_zero() -
     assert row.policy_summary == "—"
     assert row.memory_used_percent is None
     assert row.storage_used_percent is None
+
+
+
+def test_activity_pairs_job_and_audit_only_by_real_job_id_and_sorts_newest_first() -> None:
+    older = job("j1", "h1", JobStatus.SUCCESS, duration_ms=15, stdout="ok")
+    newer_time = datetime(2026, 9, 14, 20, 2, tzinfo=UTC)
+    newer = JobRecord(
+        job_id="j2",
+        host_id="h1",
+        operation="exec",
+        args_summary={"command": "hostname"},
+        status=JobStatus.FAILED,
+        created_at=newer_time,
+        updated_at=newer_time,
+        timeout_seconds=30,
+        actor="mcp:test",
+        correlation_id="corr-j2",
+        stderr="boom",
+        duration_ms=25,
+        error_code="failed",
+    )
+    paired_audit = audit("j1", "h1")
+    unpaired_audit = AuditEvent(
+        timestamp="2026-09-14T20:03:00+00:00",
+        actor="panel:owner",
+        host_id="h1",
+        operation="policy_apply",
+        args_summary={"risk": "high_risk"},
+        job_id="policy-1",
+        result="success",
+        duration_ms=50,
+        correlation_id="corr-policy-1",
+    )
+
+    rows = build_activity_rows(
+        [older, newer],
+        [paired_audit, unpaired_audit],
+        {"h1": "os1"},
+    )
+
+    assert [row.job_id for row in rows] == ["policy-1", "j2", "j1"]
+    assert rows[0].source == "audit"
+    assert rows[1].source == "job"
+    assert rows[2].source == "job+audit"
+    assert rows[2].actor == "mcp:test"
+    assert rows[2].stdout == "ok"
+    assert rows[2].args_summary["command"] == "hostname"
+
+
+def test_activity_failures_only_filters_success_without_fabricating_unpaired_links() -> None:
+    failed = job("j-fail", "h1", JobStatus.FAILED, error_code="boom")
+    success_audit = audit("audit-only", "h1", result="success")
+    failed_audit = AuditEvent(
+        timestamp="2026-09-14T20:04:00+00:00",
+        actor="panel:owner",
+        host_id="h1",
+        operation="service",
+        args_summary={"service": "nginx"},
+        job_id="audit-fail",
+        result="failed",
+        duration_ms=10,
+        correlation_id="different-correlation",
+    )
+
+    rows = build_activity_rows(
+        [failed],
+        [success_audit, failed_audit],
+        {"h1": "os1"},
+        failures_only=True,
+    )
+
+    assert [row.job_id for row in rows] == ["audit-fail", "j-fail"]
+    assert all(row.status in {"failed", "timed_out", "cancelled"} for row in rows)
+    assert all(row.source != "job+audit" for row in rows)

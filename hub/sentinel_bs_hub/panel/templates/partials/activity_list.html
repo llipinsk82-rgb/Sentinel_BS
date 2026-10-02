@@ -1,0 +1,24 @@
+<section class="activity-list" aria-label="Activity">
+{% for row in rows %}
+  <article class="activity-row">
+    <div class="activity-main">
+      <span class="status-pill {{ row.status_class }}">{{ row.status }}</span>
+      <strong>{{ row.operation }}</strong>
+      <span>{{ row.host_name }}</span>
+      <span class="muted">{{ row.timestamp }}</span>
+      <span class="muted">{{ row.duration }}</span>
+    </div>
+    <div class="activity-meta mono"><span>{{ row.source }}</span><span>{{ row.job_id or '—' }}</span><span>{{ row.correlation_id or '—' }}</span><span>{{ row.actor }}</span></div>
+    {% if row.args_summary or row.stdout or row.stderr %}
+    <details>
+      <summary>Details</summary>
+      {% if row.args_summary %}<pre>{{ row.args_summary | tojson(indent=2) }}</pre>{% endif %}
+      {% if row.stdout %}<pre>{{ row.stdout }}</pre>{% endif %}
+      {% if row.stderr %}<pre>{{ row.stderr }}</pre>{% endif %}
+    </details>
+    {% endif %}
+  </article>
+{% else %}
+  <p class="empty">No activity in this view.</p>
+{% endfor %}
+</section>

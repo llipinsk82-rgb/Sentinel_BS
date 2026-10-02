@@ -238,3 +238,39 @@ def test_data_exception_is_generic_logged_and_keeps_security_headers(caplog):
     assert "panel request failed" in caplog.text
     assert response.headers["content-security-policy"].startswith("default-src 'self'")
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_activity_routes_merge_job_and_audit_and_escape_output(panel_fixture):
+    client, host_id = panel_fixture
+
+    response = client.get("/activity")
+    assert response.status_code == 200
+    assert "Activity" in response.text
+    assert "job-1" in response.text
+    assert "exec" in response.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
+    assert "<script>alert(1)</script>" not in response.text
+
+    failures = client.get("/activity?failures=1")
+    assert failures.status_code == 200
+    assert "job-1" in failures.text
+
+    scoped = client.get(f"/hosts/{host_id}/activity")
+    assert scoped.status_code == 200
+    assert "Alpha" in scoped.text
+    assert "job-1" in scoped.text
+
+    missing = client.get("/hosts/missing-host/activity")
+    assert missing.status_code == 404
+
+
+def test_activity_fragment_is_partial_and_rejects_invalid_failures_filter(panel_fixture):
+    client, host_id = panel_fixture
+
+    fragment = client.get(f"/fragments/activity?host_id={host_id}&failures=1")
+    assert fragment.status_code == 200
+    assert "<html" not in fragment.text.lower()
+    assert "job-1" in fragment.text
+
+    invalid = client.get("/activity?failures=maybe")
+    assert invalid.status_code == 400

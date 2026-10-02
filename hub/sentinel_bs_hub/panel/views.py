@@ -118,6 +118,25 @@ class AuditRowView:
 
 
 @dataclass(frozen=True, slots=True)
+class ActivityRowView:
+    timestamp: str
+    source: str
+    actor: str
+    host_id: str
+    host_name: str
+    operation: str
+    status: str
+    status_class: str
+    duration: str
+    job_id: str
+    correlation_id: str
+    args_summary: dict[str, Any]
+    stdout: str
+    stderr: str
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
 class DashboardView:
     total_hosts: int
     online_hosts: int
@@ -539,6 +558,109 @@ def build_audit_rows(
         )
         for event in events
     ]
+
+
+def build_activity_rows(
+    jobs: Sequence[JobRecord],
+    events: Sequence[AuditEvent],
+    host_names: Mapping[str, str],
+    *,
+    failures_only: bool = False,
+) -> list[ActivityRowView]:
+    events_by_job: dict[str, list[AuditEvent]] = {}
+    for event in events:
+        if event.job_id:
+            events_by_job.setdefault(event.job_id, []).append(event)
+
+    paired_event_ids: set[int] = set()
+    rows: list[tuple[datetime, ActivityRowView]] = []
+
+    for job in jobs:
+        candidates = events_by_job.get(job.job_id, [])
+        matching = [
+            event
+            for event in candidates
+            if event.host_id == job.host_id
+            and event.operation == job.operation
+            and event.correlation_id == job.correlation_id
+            and event.actor == job.actor
+        ]
+        event = matching[0] if len(matching) == 1 else None
+        if event is not None:
+            paired_event_ids.add(id(event))
+            event_time = _as_utc_datetime(event.timestamp) or job.created_at
+            sort_time = max(job.created_at.astimezone(UTC), event_time)
+            row = ActivityRowView(
+                timestamp=format_timestamp(sort_time),
+                source="job+audit",
+                actor=job.actor,
+                host_id=job.host_id,
+                host_name=host_names.get(job.host_id, job.host_id),
+                operation=job.operation,
+                status=job.status.value,
+                status_class=_status_class(job.status.value),
+                duration=format_duration(job.duration_ms),
+                job_id=job.job_id,
+                correlation_id=job.correlation_id,
+                args_summary=dict(event.args_summary),
+                stdout=job.stdout,
+                stderr=job.stderr,
+                truncated=job.truncated,
+            )
+        else:
+            sort_time = job.created_at.astimezone(UTC)
+            row = ActivityRowView(
+                timestamp=format_timestamp(sort_time),
+                source="job",
+                actor=job.actor,
+                host_id=job.host_id,
+                host_name=host_names.get(job.host_id, job.host_id),
+                operation=job.operation,
+                status=job.status.value,
+                status_class=_status_class(job.status.value),
+                duration=format_duration(job.duration_ms),
+                job_id=job.job_id,
+                correlation_id=job.correlation_id,
+                args_summary=dict(job.args_summary),
+                stdout=job.stdout,
+                stderr=job.stderr,
+                truncated=job.truncated,
+            )
+        rows.append((sort_time, row))
+
+    for event in events:
+        if id(event) in paired_event_ids:
+            continue
+        sort_time = _as_utc_datetime(event.timestamp) or datetime.min.replace(tzinfo=UTC)
+        rows.append(
+            (
+                sort_time,
+                ActivityRowView(
+                    timestamp=format_timestamp(event.timestamp),
+                    source="audit",
+                    actor=event.actor,
+                    host_id=event.host_id,
+                    host_name=host_names.get(event.host_id, event.host_id),
+                    operation=event.operation,
+                    status=event.result,
+                    status_class=_status_class(event.result),
+                    duration=format_duration(event.duration_ms),
+                    job_id=event.job_id,
+                    correlation_id=event.correlation_id,
+                    args_summary=dict(event.args_summary),
+                    stdout="",
+                    stderr="",
+                    truncated=False,
+                ),
+            )
+        )
+
+    if failures_only:
+        failure_states = {"failed", "timed_out", "cancelled", "error", "denied", "forbidden", "conflict"}
+        rows = [(when, row) for when, row in rows if row.status in failure_states]
+
+    rows.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in rows]
 
 
 def build_host_view(
