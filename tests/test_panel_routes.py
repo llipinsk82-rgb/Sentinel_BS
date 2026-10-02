@@ -286,3 +286,22 @@ def test_settings_route_exposes_safe_system_facts_only(panel_fixture):
     assert "off" in response.text
     for forbidden in ("panel-aud", "Cf-Access-Jwt-Assertion", "csrf_secret", "signing_key", "owner_subject"):
         assert forbidden not in response.text
+
+
+def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
+    client, host_id = panel_fixture
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Hosts" in response.text
+    assert "Activity" in response.text
+    assert "Settings" in response.text
+    assert "Dashboard" not in response.text
+    assert 'class="host-card' in response.text
+    assert "Open host" in response.text
+    assert f"/hosts/{host_id}/activity" in response.text
+    assert f"/policy/{host_id}/commands" in response.text
+    assert "View config" in response.text
+    assert "Edit config" not in response.text
+    assert "3.0 GiB" in response.text
+    assert "40.0 GiB" in response.text
+    assert "abababababab" in response.text

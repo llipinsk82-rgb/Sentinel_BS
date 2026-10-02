@@ -9,16 +9,17 @@
   <script src="{{ panel_base }}/static/panel.js" defer></script>
 </head>
 <body>
-  <aside class="sidebar">
-    <a class="brand" href="{{ panel_base }}/">Sentinel_BS</a>
-    <nav aria-label="Panel">
-      <a href="{{ panel_base }}/">Dashboard</a>
-      <a href="{{ panel_base }}/">Hosts</a>
-      <a href="{{ panel_base }}/jobs">Jobs</a>
-      <a href="{{ panel_base }}/audit">Audit</a>
-      {% if operations_enabled %}<a href="{{ panel_base }}/operations">Operations</a>{% endif %}
-    </nav>
-  </aside>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="{{ panel_base }}/" aria-label="Sentinel_BS hosts">Sentinel_BS</a>
+      <nav class="top-nav" aria-label="Panel">
+        <a href="{{ panel_base }}/">Hosts</a>
+        <a href="{{ panel_base }}/activity">Activity</a>
+        <a href="{{ panel_base }}/settings">Settings</a>
+      </nav>
+      <div class="topbar-state" aria-label="Hub status"><span class="status-dot status-dot-online"></span><span>Hub</span></div>
+    </div>
+  </header>
   <main class="content">
     <div class="refresh-warning" role="status" aria-live="polite" hidden>Odświeżenie danych nie powiodło się. Pokazuję ostatni poprawny stan.</div>
     {% block content %}{% endblock %}

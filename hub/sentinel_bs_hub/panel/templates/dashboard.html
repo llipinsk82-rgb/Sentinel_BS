@@ -1,6 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Dashboard · Sentinel_BS{% endblock %}
+{% block title %}Hosts · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header"><div><p class="eyebrow">Fleet overview</p><h1>Dashboard</h1></div><p class="muted">Read-only live state</p></header>
+<header class="page-header fleet-header">
+  <div><p class="eyebrow">Sentinel_BS fleet</p><h1>Hosts</h1><p class="muted page-lead">Enrolled hosts and their last verified operating state.</p></div>
+  <div class="fleet-counts"><strong>{{ view.online_hosts }} online</strong><span>{{ view.attention_hosts }} attention</span><span>{{ view.total_hosts }} total</span></div>
+</header>
 {% include "partials/dashboard.html" %}
 {% endblock %}

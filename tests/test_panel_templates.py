@@ -113,3 +113,29 @@ def test_policy_page_has_app_owned_unsaved_changes_guard() -> None:
     assert "Discard changes" in page
     assert "data-policy-dirty-dialog" in script
     assert "data-policy-discard" in script
+
+
+def test_global_shell_is_host_centric_top_navigation() -> None:
+    base = (PANEL_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    assert 'class="topbar"' in base
+    assert 'class="top-nav"' in base
+    assert '>Hosts<' in base
+    assert '>Activity<' in base
+    assert '>Settings<' in base
+    assert 'class="sidebar"' not in base
+    assert '>Dashboard<' not in base
+    assert '>Jobs<' not in base
+    assert '>Audit<' not in base
+    assert '>Operations<' not in base
+
+
+def test_hosts_template_uses_compact_truthful_host_cards() -> None:
+    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    assert 'class="host-card' in dashboard
+    assert "memory_used_percent" in dashboard
+    assert "storage_used_percent" in dashboard
+    assert "release_short" in dashboard
+    assert "policy_digest" in dashboard
+    assert "cpu_percent" not in dashboard
+    for label in ("Open host", "Activity", "View config"):
+        assert label in dashboard
