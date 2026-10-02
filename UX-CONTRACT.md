@@ -36,7 +36,11 @@ This contract records UI consequences only. Security and policy behavior remains
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
-| Policy domain navigation | route-backed policy navigation | this contract + M5B spec | Commands / Paths / Services / Capabilities / Limits | route + keyboard + mobile |
+| Global navigation | route-backed top navigation | this contract + host-centric panel spec | Hosts / Activity / Settings | route + keyboard + mobile |
+| Host navigation | route-backed selected-host navigation | this contract + host-centric panel spec | Overview / Operations / Files / Services / Git / Policy / Activity | capability + route + keyboard |
+| Policy domain navigation | route-backed policy navigation | this contract + M5B spec | Commands / Paths / Services / Capabilities / Limits / Playbooks / Security / Advanced | route + keyboard + mobile |
+| Host card | truthful small-fleet status surface | this contract + host-centric panel spec | online / stale / attention / offline | view-model + rendering |
+| Activity row | unified job/audit operator evidence | this contract + host-centric panel spec | paired / job-only / audit-only | provenance + escaping |
 | Select/Listbox | native select where platform popup is acceptable; otherwise future shared authored primitive | this contract | native / authored | keyboard + popup when authored |
 | Form | shared Policy Editor behavior defined here | this contract + M5B spec | domain editor / review | validation + failure recovery |
 | Scrollbar | global panel stylesheet | `DESIGN.md` | geometry exceptions only | computed style/browser QA |
@@ -71,6 +75,14 @@ No table multi-selection, date input, bulk mutation, drag/reorder, or auto-save 
 - Empty state differentiates “no rules configured” from loading/error. Example: `No service rules configured for this host.`
 - Filter/search is intentionally omitted in M5B unless real fleet policies prove lists are large enough to justify it.
 
+## Host-centric operator contract
+
+- The normal flow is `Hosts -> choose host -> inspect / operate / configure / review activity`. Host selection is not repeated inside host-scoped Operations/Files/Services/Git surfaces.
+- `Activity` is the primary operator history and composes Jobs + Audit without changing their backend stores. Evidence may be associated only by real job/correlation IDs; unpaired evidence remains independent.
+- Host-card primary actions are safe navigation actions: Open host, Activity, View config, Edit config when actually available. Raw exec/script/delete/revoke/update are not peer-level card actions.
+- Existing Policy Manager review, semantic diff, risk classification, explicit confirmation, root attestation, conflict handling, and rollback remain authoritative after the shell redesign.
+- Settings/System contains only real non-secret Hub/panel state; no fake accounts, billing, themes, or integrations.
+
 ## Flow ledger
 
 | Operation | Trigger | Pending | Success destination | Success feedback | Failure recovery | Focus outcome | Source ref |
@@ -93,8 +105,10 @@ No table multi-selection, date input, bulk mutation, drag/reorder, or auto-save 
 - **Route errors:** 404 means host/resource missing; 403 means operator is not allowed; 5xx shows generic retryable panel error. Existing shell navigation remains available.
 - **Host selection:** host identity is part of Policy Manager context and must remain visible while editing. Deep-link strategy is implementation-owned but must preserve selected host and active policy domain across refresh/back when architecture permits.
 - **Local policy domains:** route-backed links/tabs, not ephemeral JS-only tabs. Back/forward must be understandable.
-- **Desktop:** persistent existing sidebar; local policy nav and editor remain compact.
-- **Mobile:** existing global nav transformation; local policy navigation becomes horizontally scrollable or another accessible canonical compact control. All domains/actions remain reachable.
+- **Desktop:** compact top navigation with `Hosts`, `Activity`, `Settings`; selected-host pages add route-backed local navigation while keeping the current host visible.
+- **Small-fleet target:** 4 active hosts with practical headroom for a fifth; cards use real registry/telemetry data only and avoid hyperscale pagination/dashboard patterns.
+- **Truthful telemetry:** CPU is count-only with current data; RAM/disk percentages may be derived from current totals; missing/stale values stay unknown/stale instead of being synthesized.
+- **Mobile:** global and local route navigation remains accessible and compact; all host, policy, revision, risk, and mutation actions remain reachable.
 - **Responsive rule lists:** stack independent records on narrow screens; keep horizontal table scrolling when column comparison is materially useful. Never silently hide privileged/access/subcommand/action information.
 - **Truncation:** primary paths/commands/units must remain obtainable without hover. Prefer wrap or explicit full-value disclosure/copy.
 - **Sticky action bar:** allowed for dirty desktop editors; must not obscure focus and must become non-obstructive on mobile keyboard/short viewport.

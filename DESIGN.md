@@ -36,7 +36,9 @@ spacing:
   controlGap: "0.625rem"
   compactCellY: "0.625rem"
 components:
-  sidebar: {}
+  topNav: {}
+  hostCard: {}
+  activityRow: {}
   statusPill: {}
   dataTable: {}
   field: {}
@@ -93,9 +95,11 @@ Body and control text use the existing sans stack. Technical values use the mono
 
 ## Layout
 
-Desktop keeps the existing persistent narrow sidebar and content offset. Policy Manager adds one top-level route and does not widen the global shell.
+Desktop uses a compact persistent top navigation with `Hosts`, `Activity`, and `Settings`. The landing surface is the small-fleet Hosts view; choosing a host establishes context for `Overview`, `Operations`, `Files`, `Services`, `Git`, `Policy`, and `Activity`. The shell must remain practical for 4-5 hosts at 1920x1080 without pretending to be a hyperscale console.
 
-The Policy Manager page uses three vertical bands:
+Host cards expose only truthful current/last-known registry and telemetry facts. CPU is a count unless a real utilization source is added; RAM/disk usage bars may be derived from current total/free values. Missing or stale telemetry is explicit and never synthesized.
+
+The Policy Manager page uses three vertical bands inside the selected-host shell:
 
 1. **Context bar** — host identity, connectivity/state, current config revision, last refresh, and page-level actions.
 2. **Policy navigation** — Commands, Paths, Services, Capabilities, Limits. On desktop this is a compact horizontal segmented/tab-like route navigation or narrow local rail; implementation should choose the smallest option that preserves deep links and route state.
@@ -103,7 +107,7 @@ The Policy Manager page uses three vertical bands:
 
 Desktop content width should stay compatible with existing M5A tables. Use natural document scrolling; do not introduce page-level `100vh`/`overflow:hidden` just to contain a table.
 
-Mobile transforms local policy navigation into a horizontally scrollable route row or compact select only if authored consistently. The global sidebar continues using the M5A narrow-screen pattern. Policy rows become stacked records when comparison is not essential; command/service/action matrices may keep horizontal scroll where relationships matter. No field or action may disappear on mobile.
+Mobile transforms the global top navigation into an accessible compact navigation pattern and local host/policy navigation into a horizontally scrollable route row or compact select only if authored consistently. Host cards and policy rows stack when comparison is not essential; command/service/action matrices may keep horizontal scroll where relationships matter. No field, action, revision, scope, or risk signal may disappear on mobile.
 
 The apply/review action area may be sticky on desktop while the active editor is dirty, but it must not obscure focused content and must become flow-based/static when the mobile virtual keyboard is open.
 
@@ -147,8 +151,9 @@ All interactive components support default, hover, focus-visible, active, disabl
 
 ### Navigation and data display
 
-- Global navigation remains Dashboard, Hosts, Jobs, Audit, plus Policy when M5B is implemented.
-- Current route is visibly marked.
+- Global navigation is `Hosts`, `Activity`, `Settings`; legacy Jobs/Audit/Operations routes may remain only as compatibility/deep-link surfaces.
+- Host-local navigation is capability-derived: `Overview`, `Operations`, `Files`, `Services`, `Git`, `Policy`, `Activity`.
+- Current global and local routes are visibly marked.
 - Policy domain navigation is deep-linkable and preserves the selected host.
 - Tables use semantic HTML and visible horizontal overflow where needed.
 - `config revision` is first-class metadata: always visible near host identity and again in the review/apply surface.

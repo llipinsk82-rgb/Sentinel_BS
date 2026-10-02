@@ -397,3 +397,56 @@ def test_hub_release_identity_uses_running_process_release(monkeypatch) -> None:
             assert reloaded.HUB_RELEASE_ID == "a" * 40
     finally:
         importlib.reload(panel_views)
+
+
+def test_host_card_view_exposes_truthful_release_policy_and_resource_usage() -> None:
+    now = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    h = host("h1", "os1.blackserv.eu", "online", label="os1")
+    h["telemetry"] = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 2 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 40 * 1024**3,
+        "release_id": "a" * 40,
+        "config": {
+            "config_digest": "ab" * 32,
+            "allowed_command_count": 7,
+            "allowed_path_count": 4,
+            "allowed_service_count": 3,
+            "policy_manager_compatible": True,
+        },
+    }
+    h["telemetry_updated_at"] = now
+
+    row = build_dashboard_view(
+        [h], [], now=now, expected_release_id="a" * 40
+    ).hosts[0]
+
+    assert row.release_short == "aaaaaaaaaaaa"
+    assert row.policy_digest == "abababababab"
+    assert row.policy_summary == "7 commands · 4 paths · 3 services"
+    assert row.memory_used_percent == 75
+    assert row.storage_used_percent == 60
+    assert not hasattr(row, "cpu_percent")
+
+
+def test_host_card_resource_usage_is_unknown_when_totals_are_missing_or_zero() -> None:
+    h = host("legacy", "legacy.blackserv.eu", "online")
+    h["telemetry"] = {
+        "memory_total_bytes": 0,
+        "memory_available_bytes": 0,
+        "storage_free_bytes": 10,
+        "config": {},
+    }
+
+    row = build_dashboard_view([h], []).hosts[0]
+
+    assert row.release_short == "—"
+    assert row.policy_digest == "—"
+    assert row.policy_summary == "—"
+    assert row.memory_used_percent is None
+    assert row.storage_used_percent is None

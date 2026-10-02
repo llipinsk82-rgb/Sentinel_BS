@@ -48,6 +48,11 @@ class HostRowView:
     config_revision: int
     os_summary: str
     resource_summary: str
+    release_short: str
+    policy_digest: str
+    policy_summary: str
+    memory_used_percent: int | None
+    storage_used_percent: int | None
     warning_count: int
     warning_summary: str
 
@@ -190,6 +195,20 @@ def _gib(value: object) -> str:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return "—"
     return f"{value / 1024**3:.1f} GiB"
+
+
+def _used_percent(total: object, available: object) -> int | None:
+    if (
+        not isinstance(total, int)
+        or isinstance(total, bool)
+        or total <= 0
+        or not isinstance(available, int)
+        or isinstance(available, bool)
+        or available < 0
+        or available > total
+    ):
+        return None
+    return int(round((total - available) * 100 / total))
 
 
 def _uptime(value: object) -> str:
@@ -392,6 +411,21 @@ def _host_row(
         if telemetry
         else "—"
     )
+    config = _config_mapping(host)
+    release_id = telemetry.get("release_id")
+    release_short = release_id[:12] if isinstance(release_id, str) and release_id else "—"
+    config_digest = config.get("config_digest")
+    policy_digest = config_digest[:12] if isinstance(config_digest, str) and config_digest else "—"
+    policy_values = (
+        config.get("allowed_command_count"),
+        config.get("allowed_path_count"),
+        config.get("allowed_service_count"),
+    )
+    policy_summary = (
+        f"{policy_values[0]} commands · {policy_values[1]} paths · {policy_values[2]} services"
+        if all(isinstance(value, int) and not isinstance(value, bool) for value in policy_values)
+        else "—"
+    )
     warnings = _host_warnings(
         host,
         now=now,
@@ -411,6 +445,11 @@ def _host_row(
         config_revision=int(config_revision) if isinstance(config_revision, int) else 1,
         os_summary=os_summary,
         resource_summary=resource_summary,
+        release_short=release_short,
+        policy_digest=policy_digest,
+        policy_summary=policy_summary,
+        memory_used_percent=_used_percent(telemetry.get("memory_total_bytes"), telemetry.get("memory_available_bytes")),
+        storage_used_percent=_used_percent(telemetry.get("storage_total_bytes"), telemetry.get("storage_free_bytes")),
         warning_count=len(warnings),
         warning_summary=("No warnings" if not warnings else ("1 warning" if len(warnings) == 1 else f"{len(warnings)} warnings")),
     )
