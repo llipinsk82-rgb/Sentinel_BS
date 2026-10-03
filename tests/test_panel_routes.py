@@ -310,3 +310,11 @@ def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
     assert "3.0 GiB" in response.text
     assert "40.0 GiB" in response.text
     assert "abababababab" in response.text
+
+
+def test_host_detail_marks_retained_telemetry_as_stale(panel_fixture):
+    client, host_id = panel_fixture
+    response = client.get(f"/hosts/{host_id}")
+    assert response.status_code == 200
+    assert "Telemetry stale" in response.text
+    assert "telemetry-stale" in response.text

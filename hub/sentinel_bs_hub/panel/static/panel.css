@@ -15,3 +15,5 @@
 .telemetry-state{font-weight:700}.telemetry-fresh{color:#83cdaa}.telemetry-stale{color:#d9bd76}.telemetry-last-known,.telemetry-unavailable{color:#a1acb9}
 
 .policy-scope-summary{display:grid;gap:8px;margin:12px 0;padding:10px 12px;border:1px solid #2b3541;border-radius:8px;background:#10171e}.policy-scope-summary>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.policy-scope-summary>div>strong{min-width:110px;font-size:.74rem}.policy-scope-item{padding:4px 7px;border:1px solid #2a3542;border-radius:6px;background:#151d26;color:#aeb9c7;font-size:.7rem}
+
+.telemetry-context{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid #2b3541;border-radius:8px;background:#111820;font-size:.72rem}.telemetry-context span{color:#8f9baa}.telemetry-context.telemetry-stale{border-color:#6a572c}.telemetry-context.telemetry-last-known,.telemetry-context.telemetry-unavailable{border-color:#48515d}

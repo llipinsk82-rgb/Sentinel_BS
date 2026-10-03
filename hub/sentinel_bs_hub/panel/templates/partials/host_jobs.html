@@ -6,6 +6,11 @@
     <div><span class="muted">Last seen</span><strong>{{ view.host.last_seen }}</strong></div>
     <div><span class="muted">Config rev</span><strong>{{ view.host.config_revision }}</strong></div>
   </div>
+  <div class="telemetry-context telemetry-state telemetry-{{ view.host.telemetry_state }}" role="status">
+    <strong>{{ view.host.telemetry_label }}</strong>
+    <span>Updated {{ view.telemetry.updated_at }}</span>
+    {% if view.host.telemetry_state != 'fresh' %}<span>System and control values below are retained from the last reported telemetry.</span>{% endif %}
+  </div>
   <section>
     <h2>System</h2>
     <div class="host-meta">
