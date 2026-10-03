@@ -1,42 +1,52 @@
 <section id="dashboard-live" class="host-list" hx-get="{{ panel_base }}/fragments/dashboard" hx-trigger="every 5s" hx-swap="outerHTML" aria-label="Hosts">
 {% for host in view.hosts %}
   <article class="host-card {{ host.status_class }}">
-    <div class="host-card-main">
+    <div class="host-card-main fleet-row">
       <div class="host-card-identity">
         <div class="host-title-row">
-          <span class="status-pill {{ host.status_class }}">{{ host.status }}</span>
-          <h2><a href="{{ panel_base }}/hosts/{{ host.host_id }}">{{ host.display_name }}</a></h2>
-          {% if host.warning_count %}<span class="warning-count">{{ host.warning_summary }}</span>{% endif %}
+          <span class="status-dot {{ host.status_class }}" aria-hidden="true"></span>
+          <div class="host-title-copy">
+            <h2><a href="{{ panel_base }}/hosts/{{ host.host_id }}">{{ host.display_name }}</a></h2>
+            <p class="host-system">{{ host.os_summary }}</p>
+          </div>
         </div>
-        <p class="host-subtitle">{{ host.hostname }} <span aria-hidden="true">·</span> <span class="mono">{{ host.host_id }}</span></p>
-        <p class="host-system">{{ host.os_summary }}</p>
-        <p class="host-facts"><span>Agent {{ host.agent_version }}</span><span>Release <code>{{ host.release_short }}</code></span><span>Last seen {{ host.last_seen }}</span><span class="telemetry-state telemetry-{{ host.telemetry_state }}">{{ host.telemetry_label }}</span></p>
+        <p class="host-subtitle mono">{{ host.host_id }}</p>
       </div>
 
-      <div class="host-card-resources" aria-label="Resource posture">
-        <div class="resource-line"><span>CPU</span><strong>{{ host.resource_summary.split(' · ')[0] if host.resource_summary != '—' else '—' }}</strong></div>
-        <div class="resource-meter">
-          <div><span>RAM</span><strong>{% if host.memory_used_percent is not none %}{{ host.memory_used_percent }}% used{% else %}—{% endif %}</strong></div>
-          {% if host.memory_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ host.memory_used_percent }}">{{ host.memory_used_percent }}%</progress>{% endif %}
-        </div>
-        <div class="resource-meter">
-          <div><span>Disk</span><strong>{% if host.storage_used_percent is not none %}{{ host.storage_used_percent }}% used{% else %}—{% endif %}</strong></div>
-          {% if host.storage_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ host.storage_used_percent }}">{{ host.storage_used_percent }}%</progress>{% endif %}
-        </div>
-        <p class="resource-detail">{{ host.resource_summary }}</p>
+      <div class="fleet-state">
+        <div class="fleet-state-line"><span>Agent {{ host.agent_version }}</span>{% if host.warning_count %}<span class="warning-count">{{ host.warning_summary }}</span>{% endif %}</div>
+        <strong class="fleet-release">Release <code>{{ host.release_short }}</code></strong>
+        <span>Last seen {{ host.last_seen }}</span>
+        <span class="telemetry-state telemetry-{{ host.telemetry_state }}">{{ host.telemetry_label }}</span>
       </div>
 
-      <div class="host-card-control">
-        <div><span class="meta-label">Reported config digest</span><strong class="mono">{{ host.policy_digest }}</strong></div>
-        <div><span class="meta-label">Policy scope</span><strong>{{ host.policy_summary }}</strong></div>
-        <div><span class="meta-label">Capabilities</span><strong>{{ host.capability_count }}</strong></div>
-        <div><span class="meta-label">Config rev</span><strong>{{ host.config_revision }}</strong></div>
+      <div class="fleet-metric fleet-metric-cpu">
+        <span>CPU</span>
+        <strong>{{ host.resource_summary.split(' · ')[0] if host.resource_summary != '—' else '—' }}</strong>
+      </div>
+
+      <div class="fleet-metric fleet-metric-ram">
+        <div><span>RAM</span><strong>{% if host.memory_used_percent is not none %}{{ host.memory_used_percent }}%{% else %}—{% endif %}</strong></div>
+        {% if host.memory_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ host.memory_used_percent }}">{{ host.memory_used_percent }}%</progress>{% endif %}
+      </div>
+
+      <div class="fleet-metric fleet-metric-disk">
+        <div><span>Disk</span><strong>{% if host.storage_used_percent is not none %}{{ host.storage_used_percent }}%{% else %}—{% endif %}</strong></div>
+        {% if host.storage_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ host.storage_used_percent }}">{{ host.storage_used_percent }}%</progress>{% endif %}
+      </div>
+
+      <div class="fleet-policy">
+        <span>Policy</span>
+        <strong>{{ host.policy_summary }}</strong>
+        <small><span class="fleet-policy-digest-label">Reported config digest</span> <span class="mono">{{ host.policy_digest }}</span> · {{ host.capability_count }} caps · rev {{ host.config_revision }}</small>
       </div>
     </div>
+
     <div class="host-card-actions">
       <a class="button-link" href="{{ panel_base }}/hosts/{{ host.host_id }}">Open host</a>
       <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">Activity</a>
       {% if policy_available %}<a class="button-link button-link-muted" href="{{ panel_base }}/policy/{{ host.host_id }}/commands">View config</a>{% endif %}
+      <span class="host-card-foot-meta">{{ host.hostname }}{% if host.resource_summary != '—' %} · {{ host.resource_summary }}{% endif %}</span>
     </div>
   </article>
 {% else %}

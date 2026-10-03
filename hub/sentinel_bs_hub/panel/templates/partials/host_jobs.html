@@ -1,57 +1,96 @@
-<section class="stack">
-  <div class="host-meta">
-    <div><span class="muted">Status</span><strong class="status-pill {{ view.host.status_class }}">{{ view.host.status }}</strong></div>
-    <div><span class="muted">Hostname</span><strong>{{ view.host.hostname }}</strong></div>
-    <div><span class="muted">Agent</span><strong>{{ view.host.agent_version }}</strong></div>
-    <div><span class="muted">Last seen</span><strong>{{ view.host.last_seen }}</strong></div>
-    <div><span class="muted">Config rev</span><strong>{{ view.host.config_revision }}</strong></div>
+<section class="host-overview">
+  <div class="host-overview-metrics" aria-label="Host posture">
+    <article class="overview-metric">
+      <span>CPU</span>
+      <strong>{{ view.telemetry.cpu }}</strong>
+      <small>{{ view.telemetry.architecture }}</small>
+    </article>
+    <article class="overview-metric">
+      <span>RAM</span>
+      <strong>{{ view.telemetry.memory }}</strong>
+      {% if view.host.memory_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ view.host.memory_used_percent }}">{{ view.host.memory_used_percent }}%</progress>{% endif %}
+    </article>
+    <article class="overview-metric">
+      <span>Disk</span>
+      <strong>{{ view.telemetry.storage }}</strong>
+      {% if view.host.storage_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ view.host.storage_used_percent }}">{{ view.host.storage_used_percent }}%</progress>{% endif %}
+    </article>
+    <article class="overview-metric">
+      <span>Policy</span>
+      <strong>{{ view.control.policy_counts }}</strong>
+      <small class="mono">{{ view.control.config_digest }}</small>
+    </article>
+    <article class="overview-metric">
+      <span>Services</span>
+      <strong>{{ view.control.service_health }}</strong>
+      <small>{{ view.control.release_state }}</small>
+    </article>
   </div>
+
   <div class="telemetry-context telemetry-state telemetry-{{ view.host.telemetry_state }}" role="status">
     <strong>{{ view.host.telemetry_label }}</strong>
     <span>Updated {{ view.telemetry.updated_at }}</span>
-    {% if view.host.telemetry_state != 'fresh' %}<span>System and control values below are retained from the last reported telemetry.</span>{% endif %}
+    {% if view.host.telemetry_state != 'fresh' %}<span>Values below are retained from the last reported telemetry.</span>{% endif %}
   </div>
-  <section>
-    <h2>System</h2>
-    <div class="host-meta">
-      <div><span class="muted">OS</span><strong>{{ view.telemetry.os_name }}</strong></div>
-      <div><span class="muted">Kernel</span><strong>{{ view.telemetry.kernel }}</strong></div>
-      <div><span class="muted">Arch</span><strong>{{ view.telemetry.architecture }}</strong></div>
-      <div><span class="muted">CPU</span><strong>{{ view.telemetry.cpu }}</strong></div>
-      <div><span class="muted">RAM</span><strong>{{ view.telemetry.memory }}</strong></div>
-      <div><span class="muted">Storage</span><strong>{{ view.telemetry.storage }}</strong></div>
-      <div><span class="muted">Uptime</span><strong>{{ view.telemetry.uptime }}</strong></div>
-      <div><span class="muted">Telemetry</span><strong>{{ view.telemetry.updated_at }}</strong></div>
+
+  {% if view.warnings %}
+  <div class="notice warning compact-warning"><strong>Attention</strong><ul>{% for warning in view.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>
+  {% endif %}
+
+  <div class="host-overview-grid">
+    <article class="overview-panel system-panel">
+      <h2>System information</h2>
+      <dl class="system-kv">
+        <div><dt>OS</dt><dd>{{ view.telemetry.os_name }}</dd></div>
+        <div><dt>Kernel</dt><dd>{{ view.telemetry.kernel }}</dd></div>
+        <div><dt>CPU</dt><dd>{{ view.telemetry.cpu }}</dd></div>
+        <div><dt>RAM</dt><dd>{{ view.telemetry.memory }}</dd></div>
+        <div><dt>Disk</dt><dd>{{ view.telemetry.storage }}</dd></div>
+        <div><dt>Uptime</dt><dd>{{ view.telemetry.uptime }}</dd></div>
+        <div><dt>Agent</dt><dd>{{ view.host.agent_version }}</dd></div>
+        <div><dt>Release</dt><dd class="mono">{{ view.host.release_short }}</dd></div>
+      </dl>
+    </article>
+
+    <article class="overview-panel capability-panel">
+      <h2>Capabilities</h2>
+      <div class="capability-list">
+      {% for cap in view.capabilities %}
+        <div><span>{{ cap }}</span><strong>enabled</strong></div>
+      {% else %}
+        <p class="muted">No reported capabilities.</p>
+      {% endfor %}
+      </div>
+    </article>
+
+    <article class="overview-panel policy-summary-panel">
+      <h2>Policy summary</h2>
+      <dl class="system-kv compact-kv">
+        <div><dt>Scope</dt><dd>{{ view.control.policy_counts }}</dd></div>
+        <div><dt>Reported digest</dt><dd class="mono">{{ view.control.config_digest }}</dd></div>
+        <div><dt>Policy Manager</dt><dd>{{ view.control.policy_manager }}</dd></div>
+        <div><dt>Config rev</dt><dd>{{ view.host.config_revision }}</dd></div>
+        <div><dt>Release state</dt><dd>{{ view.control.release_state }}</dd></div>
+      </dl>
+      {% if view.services %}<div class="service-mini-list">{% for service in view.services %}<span>{{ service.name }}: {{ service.state }}</span>{% endfor %}</div>{% endif %}
+    </article>
+  </div>
+
+  <article class="recent-activity-card">
+    <div class="section-heading"><h2>Recent activity</h2><a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ view.host.host_id }}/activity">View all activity</a></div>
+    <div class="recent-activity-table" role="table" aria-label="Recent activity">
+      <div class="recent-activity-head" role="row"><span>Time</span><span>Operation</span><span>Result</span><span>Duration</span><span>Actor</span></div>
+      {% for row in view.activity %}
+      <div class="recent-activity-row" role="row">
+        <span>{{ row.timestamp }}</span>
+        <strong>{{ row.operation }}</strong>
+        <span><span class="status-pill {{ row.status_class }}">{{ row.status }}</span></span>
+        <span>{{ row.duration }}</span>
+        <span class="mono">{{ row.actor }}</span>
+      </div>
+      {% else %}
+      <p class="empty">No recent activity.</p>
+      {% endfor %}
     </div>
-  </section>
-  <section>
-    <h2>Control</h2>
-    <div class="host-meta">
-      <div><span class="muted">Reported config</span><strong class="mono">{{ view.control.config_digest }}</strong></div>
-      <div><span class="muted">Policy</span><strong>{{ view.control.policy_counts }}</strong></div>
-      <div><span class="muted">Policy Manager</span><strong>{{ view.control.policy_manager }}</strong></div>
-      <div><span class="muted">Release</span><strong>{{ view.control.release_state }}</strong></div>
-      <div><span class="muted">Services</span><strong>{{ view.control.service_health }}</strong></div>
-    </div>
-    {% if view.services %}
-      <div class="chips">{% for service in view.services %}<span>{{ service.name }}: {{ service.state }}</span>{% endfor %}</div>
-    {% endif %}
-    {% if view.warnings %}
-      <div class="notice warning"><strong>Warnings</strong><ul>{% for warning in view.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>
-    {% endif %}
-  </section>
-  <section>
-    <h2>Capabilities</h2>
-    <div class="chips">{% for cap in view.capabilities %}<span>{{ cap }}</span>{% else %}<span class="muted">Brak</span>{% endfor %}</div>
-  </section>
-  <section>
-    <h2>Recent jobs</h2>
-    {% set rows = view.jobs %}
-    {% include "partials/jobs_table.html" %}
-  </section>
-  <section>
-    <h2>Recent audit</h2>
-    {% set rows = view.audit_events %}
-    {% include "partials/audit_table.html" %}
-  </section>
+  </article>
 </section>

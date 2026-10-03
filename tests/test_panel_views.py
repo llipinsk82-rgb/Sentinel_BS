@@ -191,6 +191,8 @@ def test_host_detail_contains_capabilities_jobs_and_audit():
     assert view.capabilities == ("exec", "files", "git")
     assert view.jobs[0].job_id == "j1"
     assert view.audit_events[0].job_id == "j1"
+    assert view.activity[0].job_id == "j1"
+    assert view.activity[0].source == "job+audit"
 
 
 def test_host_telemetry_is_compact_and_operator_safe() -> None:

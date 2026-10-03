@@ -168,6 +168,7 @@ class HostDetailView:
     capabilities: tuple[str, ...]
     jobs: tuple[JobRowView, ...]
     audit_events: tuple[AuditRowView, ...]
+    activity: tuple[ActivityRowView, ...]
 
 
 def format_timestamp(value: datetime | str | None) -> str:
@@ -766,4 +767,5 @@ def build_host_view(
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),
         audit_events=tuple(build_audit_rows(audit_events, names)),
+        activity=tuple(build_activity_rows(jobs, audit_events, names)[:8]),
     )

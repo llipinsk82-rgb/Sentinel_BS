@@ -74,3 +74,11 @@ def test_release_constraints_pin_panel_rendering_dependencies() -> None:
     constraints = (ROOT / "deploy" / "release-constraints.txt").read_text(encoding="utf-8")
     assert "Jinja2==3.1.6\n" in constraints
     assert "MarkupSafe==3.0.3\n" in constraints
+
+
+def test_panel_css_scopes_semantic_status_backgrounds_to_status_components() -> None:
+    css = (ROOT / "hub" / "sentinel_bs_hub" / "panel" / "static" / "panel.css").read_text(encoding="utf-8")
+
+    assert ".status-online,.status-success{" not in css
+    assert ".status-pill.status-online" in css
+    assert ".status-dot.status-online" in css

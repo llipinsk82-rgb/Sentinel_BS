@@ -1,7 +1,18 @@
 {% extends "base.html" %}
 {% block title %}{{ view.host.display_name }} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header"><div><p class="eyebrow">Host</p><h1>{{ view.host.display_name }}</h1><p class="muted mono">{{ view.host.host_id }}</p></div><div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div></header>
+<header class="host-workspace-header">
+  <div class="host-workspace-identity">
+    <div class="host-workspace-title">
+      <span class="status-dot {{ view.host.status_class }}" aria-hidden="true"></span>
+      <h1>{{ view.host.display_name }}</h1>
+      <span class="status-label">{{ view.host.status }}</span>
+    </div>
+    <p class="muted mono">{{ view.host.host_id }}</p>
+    <p class="host-workspace-meta"><span>{{ view.host.hostname }}</span><span>Agent {{ view.host.agent_version }}</span><span>Release <code>{{ view.host.release_short }}</code></span><span>Last seen {{ view.host.last_seen }}</span></p>
+  </div>
+  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div>
+</header>
 {% set nav_host_id = view.host.host_id %}
 {% set nav_capabilities = view.capabilities %}
 {% set nav_current = 'overview' %}
@@ -10,7 +21,7 @@
   {% include "partials/host_jobs.html" %}
 </div>
 {% if lifecycle_can_update %}
-<section class="stack">
+<section class="stack lifecycle-stack">
   <div class="notice warning">
     <strong>Update Agent release</strong>
     <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. The deterministic archive must already be staged on the host.</p>
@@ -28,7 +39,7 @@
 </section>
 {% endif %}
 {% if lifecycle_can_revoke %}
-<section class="stack">
+<section class="stack lifecycle-stack">
   <div class="notice warning">
     <strong>Decommission host</strong>
     <p>Revocation is permanent for the current Agent credential. Re-enrollment requires a new enrollment flow.</p>

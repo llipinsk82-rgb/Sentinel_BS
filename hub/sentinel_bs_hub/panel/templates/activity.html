@@ -1,14 +1,26 @@
 {% extends "base.html" %}
 {% block title %}{% if scoped_host %}Activity: {{ scoped_host.label or scoped_host.hostname }}{% else %}Activity{% endif %} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header">
-  <div><p class="eyebrow">Operator history</p><h1>Activity{% if scoped_host %} · {{ scoped_host.label or scoped_host.hostname }}{% endif %}</h1></div>
-</header>
 {% if scoped_host %}
+<header class="host-workspace-header">
+  <div class="host-workspace-identity">
+    <div class="host-workspace-title">
+      <h1>{{ scoped_host.label or scoped_host.hostname }}</h1>
+      <span class="status-label">Activity</span>
+    </div>
+    <p class="muted mono">{{ scoped_host.host_id }}</p>
+    <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
+  </div>
+  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div>
+</header>
   {% set nav_host_id = scoped_host.host_id %}
   {% set nav_capabilities = scoped_host.capabilities if scoped_host.capabilities is defined else [] %}
   {% set nav_current = 'activity' %}
   {% include "partials/host_nav.html" %}
+{% else %}
+<header class="page-header">
+  <div><p class="eyebrow">Operator history</p><h1>Activity</h1></div>
+</header>
 {% endif %}
 <form class="filters" method="get" action="{% if scoped_host %}{{ panel_base }}/hosts/{{ selected_host }}/activity{% else %}{{ panel_base }}/activity{% endif %}">
   {% if not scoped_host %}

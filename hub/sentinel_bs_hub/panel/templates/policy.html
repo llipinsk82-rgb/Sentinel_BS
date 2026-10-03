@@ -1,13 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Policy: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header">
-  <div>
-    <p class="eyebrow">Policy Manager</p>
-    <h1>{{ snapshot.display_name }}</h1>
+<header class="host-workspace-header">
+  <div class="host-workspace-identity">
+    <div class="host-workspace-title">
+      <h1>{{ snapshot.display_name }}</h1>
+      <span class="status-label">Policy</span>
+    </div>
     <p class="muted mono">{{ snapshot.host_id }}</p>
   </div>
-  <a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}">Host</a>
+  <div class="header-actions">
+    <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}">Overview</a>
+    <a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a>
+  </div>
 </header>
 {% set nav_host_id = snapshot.host_id %}
 {% set nav_capabilities = host.capabilities if host.capabilities is defined else [] %}

@@ -320,3 +320,23 @@ def test_host_detail_marks_retained_telemetry_as_stale(panel_fixture):
     assert response.status_code == 200
     assert "Telemetry stale" in response.text
     assert "telemetry-stale" in response.text
+
+
+def test_mockup_visual_contract_uses_compact_fleet_rows_and_host_workspace(panel_fixture):
+    client, host_id = panel_fixture
+
+    hosts = client.get("/")
+    assert hosts.status_code == 200
+    assert 'class="host-card-main fleet-row"' in hosts.text
+    assert 'class="status-dot ' in hosts.text
+    assert 'class="fleet-metric fleet-metric-cpu"' in hosts.text
+    assert 'class="fleet-metric fleet-metric-ram"' in hosts.text
+    assert 'class="fleet-metric fleet-metric-disk"' in hosts.text
+    assert 'class="fleet-policy"' in hosts.text
+
+    detail = client.get(f"/hosts/{host_id}")
+    assert detail.status_code == 200
+    assert 'class="host-workspace-header"' in detail.text
+    assert 'class="host-overview-metrics"' in detail.text
+    assert 'class="host-overview-grid"' in detail.text
+    assert 'class="recent-activity-card"' in detail.text

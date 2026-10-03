@@ -174,3 +174,14 @@ def test_host_card_labels_reported_config_digest_without_claiming_attested_polic
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert "Reported config digest" in dashboard
     assert "Policy version" not in dashboard
+
+
+def test_host_scoped_surfaces_share_workspace_header_contract() -> None:
+    templates = (
+        PANEL_DIR / "templates" / "policy.html",
+        PANEL_DIR / "templates" / "operations.html",
+        PANEL_DIR / "templates" / "activity.html",
+    )
+    for template in templates:
+        source = template.read_text(encoding="utf-8")
+        assert "host-workspace-header" in source, template.name

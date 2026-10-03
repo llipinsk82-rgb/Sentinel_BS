@@ -1,14 +1,26 @@
 {% extends "base.html" %}
 {% block title %}{% if scoped_host %}{{ section_title }}: {{ scoped_host.label or scoped_host.hostname }}{% else %}Operations{% endif %} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header">
-  <div><p class="eyebrow">{% if scoped_host %}Host control{% else %}Chat Control{% endif %}</p><h1>{% if scoped_host %}{{ section_title }} · {{ scoped_host.label or scoped_host.hostname }}{% else %}Operations{% endif %}</h1></div>
-</header>
 {% if scoped_host %}
+<header class="host-workspace-header" aria-label="{{ section_title }} · {{ scoped_host.label or scoped_host.hostname }}">
+  <div class="host-workspace-identity">
+    <div class="host-workspace-title">
+      <h1>{{ scoped_host.label or scoped_host.hostname }}</h1>
+      <span class="status-label">{{ section_title }}</span>
+    </div>
+    <p class="muted mono">{{ scoped_host.host_id }}</p>
+    <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
+  </div>
+  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div>
+</header>
   {% set nav_host_id = scoped_host.host_id %}
   {% set nav_capabilities = scoped_host.capabilities %}
   {% set nav_current = host_context %}
   {% include "partials/host_nav.html" %}
+{% else %}
+<header class="page-header">
+  <div><p class="eyebrow">Chat Control</p><h1>Operations</h1></div>
+</header>
 {% endif %}
 {% if section_unavailable %}
 <section class="panel-card notice warning"><strong>{{ section_title }} unavailable for this host</strong><p>{{ section_unavailable_reason or 'The host does not advertise the capability required for this surface.' }}</p></section>
