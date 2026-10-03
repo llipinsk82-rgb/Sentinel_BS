@@ -10,7 +10,7 @@
         </div>
         <p class="host-subtitle">{{ host.hostname }} <span aria-hidden="true">·</span> <span class="mono">{{ host.host_id }}</span></p>
         <p class="host-system">{{ host.os_summary }}</p>
-        <p class="host-facts"><span>Agent {{ host.agent_version }}</span><span>Release <code>{{ host.release_short }}</code></span><span>Last seen {{ host.last_seen }}</span></p>
+        <p class="host-facts"><span>Agent {{ host.agent_version }}</span><span>Release <code>{{ host.release_short }}</code></span><span>Last seen {{ host.last_seen }}</span><span class="telemetry-state telemetry-{{ host.telemetry_state }}">{{ host.telemetry_label }}</span></p>
       </div>
 
       <div class="host-card-resources" aria-label="Resource posture">
@@ -37,7 +37,6 @@
       <a class="button-link" href="{{ panel_base }}/hosts/{{ host.host_id }}">Open host</a>
       <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">Activity</a>
       {% if policy_available %}<a class="button-link button-link-muted" href="{{ panel_base }}/policy/{{ host.host_id }}/commands">View config</a>{% endif %}
-      {% if policy_can_edit %}<a class="button-link button-link-muted" href="{{ panel_base }}/policy/{{ host.host_id }}/commands">Edit config</a>{% endif %}
     </div>
   </article>
 {% else %}

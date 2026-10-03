@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
-from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path
 from sentinel_bs_shared.release_runtime import running_release_id
 
 from ..audit import AuditEvent
@@ -94,6 +94,19 @@ _HOST_OPERATION_TITLES = {
     "services": "Services",
     "git": "Git",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedPolicyConstraints:
+    available: bool
+    reason: str | None = None
+    file_paths: tuple[tuple[str, str], ...] = ()
+    service_rules: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    git_actions: tuple[str, ...] = ()
+
+    @property
+    def service_actions(self) -> tuple[str, ...]:
+        return tuple(sorted({action for _, _, actions in self.service_rules for action in actions}))
 
 
 _ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
@@ -378,17 +391,142 @@ def _host_capabilities(host: dict[str, object]) -> frozenset[str]:
     return frozenset(value for value in raw if isinstance(value, str))
 
 
-def _host_section_operations(host: dict[str, object], section: str) -> tuple[str, ...]:
+def _policy_constraints(snapshot: PolicyPanelSnapshot | None, section: str) -> ScopedPolicyConstraints | None:
+    if section == "operations":
+        return None
+    if snapshot is None or snapshot.policy is None:
+        reason = (
+            snapshot.read_only_reason
+            if snapshot is not None and snapshot.read_only_reason
+            else "Trusted policy state unavailable"
+        )
+        return ScopedPolicyConstraints(available=False, reason=reason)
+    policy = snapshot.policy
+    paths = tuple((rule.path, rule.access) for rule in policy.file_ops.paths)
+    services = tuple(
+        (name, rule.unit, tuple(rule.actions))
+        for name, rule in sorted(policy.services.items())
+    )
+    git_actions = ("status", "diff", "log", "rev-parse")
+    if any(access == "rw" for _, access in paths):
+        git_actions += ("add", "commit", "apply-patch")
+    return ScopedPolicyConstraints(
+        available=True,
+        file_paths=paths,
+        service_rules=services,
+        git_actions=git_actions,
+    )
+
+
+def _host_section_operations(
+    host: dict[str, object],
+    section: str,
+    *,
+    constraints: ScopedPolicyConstraints | None = None,
+) -> tuple[str, ...]:
     candidates = _HOST_OPERATION_SECTIONS.get(section)
     if candidates is None:
         raise HTTPException(status_code=404, detail="unknown host section")
     capabilities = _host_capabilities(host)
-    return tuple(
+    operations = tuple(
         operation
         for operation in candidates
         if OPERATION_CAPABILITIES.get(operation) is None
         or OPERATION_CAPABILITIES[operation] in capabilities
     )
+    if section == "operations":
+        return operations
+    if constraints is None or not constraints.available:
+        return ()
+    if section == "files":
+        has_paths = bool(constraints.file_paths)
+        has_write = any(access == "rw" for _, access in constraints.file_paths)
+        return tuple(
+            operation
+            for operation in operations
+            if (operation == "host_read" and has_paths)
+            or (operation == "host_edit" and has_write)
+        )
+    if section == "services":
+        return operations if constraints.service_rules else ()
+    if section == "git":
+        return operations if constraints.git_actions and constraints.file_paths else ()
+    return operations
+
+
+def _path_matches_policy(
+    value: object,
+    paths: tuple[tuple[str, str], ...],
+    *,
+    write: bool,
+) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        candidate = normalize_posix_path(value)
+    except ValueError:
+        return False
+    for root, access in paths:
+        if write and access != "rw":
+            continue
+        prefix = root.rstrip("/")
+        if root == "/" or candidate == root or candidate.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _validate_scoped_payload(
+    *,
+    section: str,
+    operation: str,
+    payload: dict[str, object],
+    constraints: ScopedPolicyConstraints | None,
+) -> None:
+    if section == "operations":
+        return
+    if constraints is None or not constraints.available:
+        raise HTTPException(status_code=400, detail="trusted policy state unavailable")
+    if section == "files":
+        path = payload.get("path")
+        if operation == "host_read":
+            if not _path_matches_policy(path, constraints.file_paths, write=False):
+                raise HTTPException(status_code=400, detail="operation outside trusted policy")
+            return
+        if operation == "host_edit":
+            edit_mode = payload.get("operation")
+            source_requires_write = edit_mode != "copy"
+            if not _path_matches_policy(
+                path, constraints.file_paths, write=source_requires_write
+            ):
+                raise HTTPException(status_code=400, detail="operation outside trusted policy")
+            if edit_mode in {"copy", "move"}:
+                if not _path_matches_policy(
+                    payload.get("destination"), constraints.file_paths, write=True
+                ):
+                    raise HTTPException(status_code=400, detail="operation outside trusted policy")
+            if edit_mode == "delete":
+                if not _path_matches_policy(
+                    payload.get("backup_path"), constraints.file_paths, write=True
+                ):
+                    raise HTTPException(status_code=400, detail="operation outside trusted policy")
+            return
+        raise HTTPException(status_code=400, detail="operation outside trusted policy")
+    if section == "services":
+        service = payload.get("service")
+        action = payload.get("action")
+        allowed = {name: set(actions) for name, _, actions in constraints.service_rules}
+        if not isinstance(service, str) or not isinstance(action, str) or action not in allowed.get(service, set()):
+            raise HTTPException(status_code=400, detail="operation outside trusted policy")
+        return
+    if section == "git":
+        action = payload.get("operation")
+        if not isinstance(action, str) or action not in constraints.git_actions:
+            raise HTTPException(status_code=400, detail="operation outside trusted policy")
+        read_only = action in {"status", "diff", "log", "rev-parse"}
+        if not _path_matches_policy(
+            payload.get("path"), constraints.file_paths, write=not read_only
+        ):
+            raise HTTPException(status_code=400, detail="operation outside trusted policy")
 
 
 def build_panel_app(
@@ -698,8 +836,11 @@ def build_panel_app(
         payload_mode: str = "typed",
         form_values: dict[str, str] | None = None,
         payload_json: str = "{}",
+        policy_constraints: ScopedPolicyConstraints | None = None,
     ):
-        scoped_operations = _host_section_operations(host, section)
+        scoped_operations = _host_section_operations(
+            host, section, constraints=policy_constraints
+        )
         default_operation = selected_operation or (scoped_operations[0] if scoped_operations else "")
         host_id = str(host.get("host_id") or "")
         values = dict(form_values or {})
@@ -724,8 +865,32 @@ def build_panel_app(
                 "host_context": section,
                 "section_title": _HOST_OPERATION_TITLES[section],
                 "section_unavailable": not scoped_operations,
+                "section_unavailable_reason": (
+                    policy_constraints.reason
+                    if policy_constraints is not None and not policy_constraints.available
+                    else None
+                ),
+                "policy_constraints": policy_constraints,
             },
         )
+
+    async def _trusted_scoped_constraints(
+        host_id: str, section: str
+    ) -> ScopedPolicyConstraints | None:
+        if section == "operations":
+            return None
+        backend = app.state.policy_backend
+        if backend is None:
+            return ScopedPolicyConstraints(
+                available=False, reason="Trusted policy state unavailable"
+            )
+        try:
+            snapshot = await backend.snapshot(host_id)
+        except PolicyControlUnavailable:
+            return ScopedPolicyConstraints(
+                available=False, reason="Trusted policy state unavailable"
+            )
+        return _policy_constraints(snapshot, section)
 
     async def _host_operations_page(request: Request, host_id: str, section: str):
         service = app.state.operations_service
@@ -737,11 +902,13 @@ def build_panel_app(
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
+        constraints = await _trusted_scoped_constraints(host_id, section)
         return _scoped_operations_response(
             request,
             host=host,
             section=section,
             subject=subject,
+            policy_constraints=constraints,
         )
 
     @app.get("/hosts/{host_id}/operations", response_class=HTMLResponse)
@@ -791,6 +958,8 @@ def build_panel_app(
                 "host_context": None,
                 "section_title": "Operations",
                 "section_unavailable": False,
+                "section_unavailable_reason": None,
+                "policy_constraints": None,
             },
         )
 
@@ -817,13 +986,17 @@ def build_panel_app(
             else ""
         )
         scoped_host = None
+        scoped_constraints = None
         if host_context or context_host_id:
             if host_context not in _HOST_OPERATION_SECTIONS or not host_id or context_host_id != host_id:
                 raise HTTPException(status_code=400, detail="invalid host context")
             scoped_host = _find_host(registry.public_hosts(), host_id)
             if scoped_host is None:
                 raise HTTPException(status_code=404, detail="unknown host")
-            if operation not in _host_section_operations(scoped_host, host_context):
+            scoped_constraints = await _trusted_scoped_constraints(host_id, host_context)
+            if operation not in _host_section_operations(
+                scoped_host, host_context, constraints=scoped_constraints
+            ):
                 raise HTTPException(status_code=400, detail="operation outside host context")
         mode_values = fields.get("payload_mode", [])
         if not mode_values:
@@ -845,6 +1018,13 @@ def build_panel_app(
                 payload = parse_payload(raw_payload)
         except PanelOperationsError as exc:
             raise HTTPException(status_code=400, detail="invalid operation") from exc
+        if scoped_host is not None:
+            _validate_scoped_payload(
+                section=host_context,
+                operation=operation,
+                payload=payload,
+                constraints=scoped_constraints,
+            )
         if is_mutating_operation(operation, payload):
             _owner_mutation_actor(request, app.state.policy_security)
             confirmation = _one_field(fields, "confirmation", required=False) if "confirmation" in fields else ""
@@ -877,6 +1057,7 @@ def build_panel_app(
                 payload_mode=payload_mode,
                 form_values=form_values,
                 payload_json=raw_payload,
+                policy_constraints=scoped_constraints,
             )
         return _TEMPLATES.TemplateResponse(
             request,
@@ -898,6 +1079,8 @@ def build_panel_app(
                 "host_context": None,
                 "section_title": "Operations",
                 "section_unavailable": False,
+                "section_unavailable_reason": None,
+                "policy_constraints": None,
             },
         )
 

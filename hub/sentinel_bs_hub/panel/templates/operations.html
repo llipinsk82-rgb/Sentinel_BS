@@ -11,10 +11,23 @@
   {% include "partials/host_nav.html" %}
 {% endif %}
 {% if section_unavailable %}
-<section class="panel-card notice warning"><strong>{{ section_title }} unavailable for this host</strong><p>The host does not advertise the capability required for this surface.</p></section>
+<section class="panel-card notice warning"><strong>{{ section_title }} unavailable for this host</strong><p>{{ section_unavailable_reason or 'The host does not advertise the capability required for this surface.' }}</p></section>
 {% else %}
 <section class="panel-card">
   <p>Typed controls use the same broker, policy checks, validation and audit path as MCP. Mutations still require <code>CONFIRM</code>.</p>
+  {% if scoped_host and policy_constraints %}
+  <div class="policy-scope-summary" aria-label="Trusted policy scope">
+    {% if host_context in ('files', 'git') %}
+      <div><strong>Allowed paths</strong>{% for path, access in policy_constraints.file_paths %}<span class="policy-scope-item"><code>{{ path }}</code> · {{ 'Read & write' if access == 'rw' else 'Read only' }}</span>{% endfor %}</div>
+    {% endif %}
+    {% if host_context == 'services' %}
+      <div><strong>Allowed services</strong>{% for name, unit, actions in policy_constraints.service_rules %}<span class="policy-scope-item"><code>{{ name }}</code> · {{ unit }} · {{ actions|join(', ') }}</span>{% endfor %}</div>
+    {% endif %}
+    {% if host_context == 'git' %}
+      <div><strong>Git actions</strong><span class="policy-scope-item">{{ policy_constraints.git_actions|join(', ') }}</span></div>
+    {% endif %}
+  </div>
+  {% endif %}
   <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="operations-form" data-operations-form{% if scoped_host %} data-host-capabilities="{{ scoped_host.capabilities|sort|join(',') }}"{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if scoped_host %}
@@ -81,12 +94,17 @@
         <label class="operations-check"><input type="checkbox" name="typed_edit_overwrite" value="on"{% if form_values.get('typed_edit_overwrite') %} checked{% endif %}><span>Overwrite destination</span></label>
       </section>
       <section class="operations-fields" data-operation-fields="host_service" hidden>
+        {% if scoped_host and policy_constraints %}
+        <label><span>Service</span><select name="typed_service_name" data-policy-service-select>{% for name, unit, actions in policy_constraints.service_rules %}<option value="{{ name }}" data-actions="{{ actions|join(',') }}"{% if form_values.get('typed_service_name', policy_constraints.service_rules[0][0] if policy_constraints.service_rules else '') == name %} selected{% endif %}>{{ name }} · {{ unit }}</option>{% endfor %}</select></label>
+        <label><span>Action</span><select name="typed_service_action" data-policy-service-actions>{% for value in policy_constraints.service_actions %}<option value="{{ value }}" data-policy-service-action="{{ value }}"{% if form_values.get('typed_service_action','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        {% else %}
         <label><span>Service</span><input name="typed_service_name" value="{{ form_values.get('typed_service_name','') }}" placeholder="sentinel-agent"></label>
         <label><span>Action</span><select name="typed_service_action">{% for value in ('status','is-active','is-enabled','start','stop','restart','reload') %}<option value="{{ value }}"{% if form_values.get('typed_service_action','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        {% endif %}
       </section>
       <section class="operations-fields" data-operation-fields="host_git" hidden>
         <label><span>Repository</span><input name="typed_git_path" value="{{ form_values.get('typed_git_path','') }}" placeholder="/opt/repo"></label>
-        <label><span>Git operation</span><select name="typed_git_operation">{% for value in ('status','diff','log','rev-parse','add','commit','apply-patch') %}<option value="{{ value }}"{% if form_values.get('typed_git_operation','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label><span>Git operation</span><select name="typed_git_operation">{% set git_values = policy_constraints.git_actions if scoped_host and policy_constraints else ('status','diff','log','rev-parse','add','commit','apply-patch') %}{% for value in git_values %}<option value="{{ value }}"{% if scoped_host and policy_constraints %} data-policy-git-action="{{ value }}"{% endif %}{% if form_values.get('typed_git_operation','status') == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
         <label class="operations-wide"><span>Paths · one per line</span><textarea name="typed_git_paths" rows="4">{{ form_values.get('typed_git_paths','') }}</textarea></label>
         <label><span>Commit message</span><input name="typed_git_message" value="{{ form_values.get('typed_git_message','') }}"></label>
         <label><span>Log limit</span><input type="number" min="1" max="100" name="typed_git_limit" value="{{ form_values.get('typed_git_limit','') }}"></label>

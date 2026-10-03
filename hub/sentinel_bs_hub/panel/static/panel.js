@@ -194,6 +194,25 @@
       form.reportValidity();
     }
   }, true);
+  const syncPolicyServiceActions = (form) => {
+    const service = form.querySelector('[data-policy-service-select]');
+    const actions = form.querySelector('[data-policy-service-actions]');
+    if (!service || !actions) return;
+    const selected = service.options[service.selectedIndex];
+    const allowed = new Set(
+      ((selected && selected.getAttribute('data-actions')) || '').split(',').filter(Boolean)
+    );
+    const group = actions.closest('[data-operation-fields]');
+    let firstAllowed = null;
+    Array.from(actions.options).forEach((option) => {
+      const enabled = allowed.has(option.value);
+      option.hidden = !enabled;
+      option.disabled = !enabled || Boolean(group && group.hidden);
+      if (enabled && firstAllowed === null) firstAllowed = option;
+    });
+    if (!allowed.has(actions.value) && firstAllowed) actions.value = firstAllowed.value;
+  };
+
   const syncOperationsForm = () => {
     const form = document.querySelector('[data-operations-form]');
     if (!form) return;
@@ -219,6 +238,8 @@
     form.querySelectorAll('[data-operation-common] input, [data-operation-common] select, [data-operation-common] textarea').forEach((control) => {
       control.disabled = !typed;
     });
+
+    syncPolicyServiceActions(form);
 
     const selectedHost = host ? host.options[host.selectedIndex] : null;
     const capabilityText = host

@@ -147,3 +147,24 @@ def test_activity_marks_truncated_output_explicitly() -> None:
     activity = (PANEL_DIR / "templates" / "partials" / "activity_list.html").read_text(encoding="utf-8")
     assert "row.truncated" in activity
     assert "Output truncated" in activity
+
+
+def test_shell_does_not_invent_hub_health_and_uses_english_language() -> None:
+    base = (PANEL_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    assert '<html lang="en">' in base
+    assert "status-dot-online" not in base
+    assert 'aria-label="Hub status"' not in base
+
+
+def test_host_cards_label_telemetry_freshness_and_do_not_offer_direct_edit_config() -> None:
+    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    assert "telemetry_label" in dashboard
+    assert "telemetry_state" in dashboard
+    assert "Edit config" not in dashboard
+
+
+def test_operations_js_filters_attested_service_actions() -> None:
+    script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
+    assert "syncPolicyServiceActions" in script
+    assert "data-policy-service-select" in script
+    assert "data-policy-service-actions" in script

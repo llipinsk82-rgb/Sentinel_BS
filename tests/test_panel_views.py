@@ -543,3 +543,28 @@ def test_settings_view_contains_only_safe_runtime_modes() -> None:
     assert view.panel_auth_mode == "cloudflare-access"
     assert "aud" not in repr(view).lower()
     assert "secret" not in repr(view).lower()
+
+
+def test_host_card_marks_fresh_stale_and_last_known_telemetry() -> None:
+    now = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    fresh = host("fresh", "fresh", "online")
+    fresh["telemetry"] = {"cpu_count": 2}
+    fresh["telemetry_updated_at"] = now
+    stale = host("stale", "stale", "online")
+    stale["telemetry"] = {"cpu_count": 2}
+    stale["telemetry_updated_at"] = now - timedelta(seconds=45)
+    offline = host("offline", "offline", "offline")
+    offline["telemetry"] = {"cpu_count": 2}
+    offline["telemetry_updated_at"] = now - timedelta(minutes=5)
+    missing = host("missing", "missing", "online")
+
+    rows = {row.host_id: row for row in build_dashboard_view([fresh, stale, offline, missing], [], now=now).hosts}
+
+    assert rows["fresh"].telemetry_state == "fresh"
+    assert rows["fresh"].telemetry_label == "Telemetry fresh"
+    assert rows["stale"].telemetry_state == "stale"
+    assert rows["stale"].telemetry_label == "Telemetry stale"
+    assert rows["offline"].telemetry_state == "last-known"
+    assert rows["offline"].telemetry_label == "Last known telemetry"
+    assert rows["missing"].telemetry_state == "unavailable"
+    assert rows["missing"].telemetry_label == "Telemetry unavailable"

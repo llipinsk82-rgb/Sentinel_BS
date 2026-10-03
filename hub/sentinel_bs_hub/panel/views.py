@@ -53,6 +53,8 @@ class HostRowView:
     policy_summary: str
     memory_used_percent: int | None
     storage_used_percent: int | None
+    telemetry_state: str
+    telemetry_label: str
     warning_count: int
     warning_summary: str
 
@@ -405,6 +407,21 @@ def _telemetry_view(host: Mapping[str, object]) -> HostTelemetryView:
     )
 
 
+def _telemetry_freshness(host: Mapping[str, object], *, now: datetime) -> tuple[str, str]:
+    telemetry = _telemetry_mapping(host)
+    if not telemetry:
+        return "unavailable", "Telemetry unavailable"
+    status = str(host.get("status") or "unknown")
+    updated_at = _as_utc_datetime(host.get("telemetry_updated_at"))
+    if status != "online":
+        return "last-known", "Last known telemetry"
+    if updated_at is None:
+        return "unavailable", "Telemetry unavailable"
+    if (now - updated_at).total_seconds() > 30:
+        return "stale", "Telemetry stale"
+    return "fresh", "Telemetry fresh"
+
+
 def _host_row(
     host: Mapping[str, object],
     *,
@@ -455,6 +472,7 @@ def _host_row(
         if all(isinstance(value, int) and not isinstance(value, bool) for value in policy_values)
         else "—"
     )
+    telemetry_state, telemetry_label = _telemetry_freshness(host, now=now)
     warnings = _host_warnings(
         host,
         now=now,
@@ -479,6 +497,8 @@ def _host_row(
         policy_summary=policy_summary,
         memory_used_percent=_used_percent(telemetry.get("memory_total_bytes"), telemetry.get("memory_available_bytes")),
         storage_used_percent=_used_percent(telemetry.get("storage_total_bytes"), telemetry.get("storage_free_bytes")),
+        telemetry_state=telemetry_state,
+        telemetry_label=telemetry_label,
         warning_count=len(warnings),
         warning_summary=("No warnings" if not warnings else ("1 warning" if len(warnings) == 1 else f"{len(warnings)} warnings")),
     )

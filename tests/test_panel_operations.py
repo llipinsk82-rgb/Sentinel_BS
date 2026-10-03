@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from sentinel_bs_hub.panel.operations import build_typed_payload
 from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+from sentinel_bs_hub.panel.policy_views import PolicyPanelSnapshot
 from sentinel_bs_hub.panel.routes import build_panel_app
+from sentinel_bs_shared.policy_control import AgentConfigV1
 
 
 class EmptyRegistry:
@@ -108,6 +110,52 @@ class RecordingOperations:
         return [{"actor": self.actor, "operation": "host_exec"}]
 
 
+
+
+class SnapshotPolicyBackend:
+    def __init__(self, config: AgentConfigV1 | None, *, editable: bool = True):
+        self.config = config
+        self.editable = editable
+
+    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+        config = self.config
+        return PolicyPanelSnapshot(
+            host_id=host_id,
+            display_name="Alpha",
+            policy=config.policy_document() if config is not None else None,
+            config_digest="a" * 64 if config is not None else None,
+            config_revision=1,
+            editable=self.editable and config is not None,
+            read_only_reason=None if config is not None else "Root-attested policy state is unavailable",
+            state="ready" if config is not None else "read_only",
+            config=config,
+        )
+
+
+def _policy_backend(*, rw: bool = True, service_actions=("status", "restart")) -> SnapshotPolicyBackend:
+    paths = [{"path": "/etc", "access": "r"}]
+    if rw:
+        paths.append({"path": "/opt", "access": "rw"})
+    config = AgentConfigV1.model_validate({
+        "file_ops": {"paths": paths},
+        "services": {
+            "sentinel-agent": {
+                "unit": "sentinel-bs-agent.service",
+                "actions": list(service_actions),
+                "privileged": False,
+            }
+        },
+        "features": {
+            "exec": True,
+            "script_run": True,
+            "files": True,
+            "services": True,
+            "git": True,
+        },
+    })
+    return SnapshotPolicyBackend(config)
+
+
 class SubjectMiddleware:
     def __init__(self, app, subject):
         self.app = app
@@ -119,7 +167,7 @@ class SubjectMiddleware:
         await self.app(scope, receive, send)
 
 
-def _client(*, subject: str | None, operations=None, owners=("owner-sub",), default_origin: bool = True, registry=None):
+def _client(*, subject: str | None, operations=None, owners=("owner-sub",), default_origin: bool = True, registry=None, policy_backend=None):
     policy_security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -134,6 +182,7 @@ def _client(*, subject: str | None, operations=None, owners=("owner-sub",), defa
         storage=None,
         operations_service=operations,
         policy_security=policy_security,
+        policy_backend=policy_backend,
     )
     if subject is not None:
         app = SubjectMiddleware(app, subject)
@@ -770,7 +819,7 @@ def test_operations_page_is_browser_automation_ready():
 
 
 def test_host_scoped_operation_routes_fix_host_and_filter_operation_family():
-    client = _client(subject="owner-sub", operations=RecordingOperations())
+    client = _client(subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend())
     expected = {
         "operations": ("host_capabilities", "host_exec", "host_script_run"),
         "files": ("host_read", "host_edit"),
@@ -878,3 +927,215 @@ def test_host_detail_exposes_capability_derived_local_navigation():
         assert path in response.text
         assert f">{label}<" in response.text
     assert "/policy/host-alpha/commands" not in response.text
+
+
+def test_host_nav_omits_general_operations_when_host_has_no_exec_or_script_capability():
+    class FilesOnlyRegistry:
+        def public_hosts(self):
+            host = EmptyRegistry().public_hosts()[0]
+            host["capabilities"] = ["files"]
+            return [host]
+
+    client = _client(subject="owner-sub", operations=RecordingOperations(), registry=FilesOnlyRegistry())
+    response = client.get("/hosts/host-alpha")
+    assert response.status_code == 200
+    assert "/hosts/host-alpha/operations" not in response.text
+    assert "/hosts/host-alpha/files" in response.text
+
+
+def test_scoped_files_use_attested_policy_to_hide_write_when_no_rw_path():
+    client = _client(
+        subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend(rw=False)
+    )
+    response = client.get("/hosts/host-alpha/files")
+    assert response.status_code == 200
+    assert 'value="host_read"' in response.text
+    assert 'value="host_edit"' not in response.text
+    assert "/etc" in response.text
+    assert "Read only" in response.text
+    assert '<code>/opt</code>' not in response.text
+
+
+def test_scoped_services_render_only_attested_service_actions():
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=_policy_backend(service_actions=("status", "is-active")),
+    )
+    response = client.get("/hosts/host-alpha/services")
+    assert response.status_code == 200
+    assert 'value="sentinel-agent"' in response.text
+    assert 'data-actions="is-active,status"' in response.text or 'data-actions="status,is-active"' in response.text
+    assert 'data-policy-service-action="restart"' not in response.text
+    assert "sentinel-bs-agent.service" in response.text
+
+
+def test_scoped_git_hides_mutating_actions_when_policy_has_no_rw_path():
+    client = _client(
+        subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend(rw=False)
+    )
+    response = client.get("/hosts/host-alpha/git")
+    assert response.status_code == 200
+    for action in ("status", "diff", "log", "rev-parse"):
+        assert f'data-policy-git-action="{action}"' in response.text
+    for action in ("add", "commit", "apply-patch"):
+        assert f'data-policy-git-action="{action}"' not in response.text
+
+
+def test_scoped_policy_surface_fails_closed_when_attested_policy_is_unavailable():
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=SnapshotPolicyBackend(None),
+    )
+    response = client.get("/hosts/host-alpha/files")
+    assert response.status_code == 200
+    assert "Root-attested policy state is unavailable" in response.text
+    assert 'id="operations-form"' not in response.text
+
+
+def test_scoped_service_post_rejects_action_outside_attested_policy_before_dispatch():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub",
+        operations=operations,
+        policy_backend=_policy_backend(service_actions=("status",)),
+    )
+    page = client.get("/hosts/host-alpha/services")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "services",
+            "operation": "host_service",
+            "payload_mode": "advanced",
+            "payload_json": '{"service":"sentinel-agent","action":"restart"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_scoped_git_post_rejects_mutation_without_attested_rw_path_before_dispatch():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub", operations=operations, policy_backend=_policy_backend(rw=False)
+    )
+    page = client.get("/hosts/host-alpha/git")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "git",
+            "operation": "host_git",
+            "payload_mode": "advanced",
+            "payload_json": '{"path":"/etc/repo","operation":"commit","message":"x"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_scoped_file_post_rejects_path_outside_attested_roots_before_dispatch():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub", operations=operations, policy_backend=_policy_backend(rw=True)
+    )
+    page = client.get("/hosts/host-alpha/files")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "files",
+            "operation": "host_edit",
+            "payload_mode": "advanced",
+            "payload_json": '{"path":"/root/outside.txt","operation":"write","content":"x"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_scoped_file_post_rejects_copy_destination_outside_attested_rw_roots():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub", operations=operations, policy_backend=_policy_backend(rw=True)
+    )
+    page = client.get("/hosts/host-alpha/files")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "files",
+            "operation": "host_edit",
+            "payload_mode": "advanced",
+            "payload_json": '{"path":"/opt/source","operation":"copy","destination":"/root/dest"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_scoped_git_read_rejects_repo_outside_attested_read_roots():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub", operations=operations, policy_backend=_policy_backend(rw=False)
+    )
+    page = client.get("/hosts/host-alpha/git")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "git",
+            "operation": "host_git",
+            "payload_mode": "advanced",
+            "payload_json": '{"path":"/opt/not-readable","operation":"status"}',
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_scoped_file_copy_allows_read_only_source_to_rw_destination() -> None:
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub", operations=operations, policy_backend=_policy_backend(rw=True)
+    )
+    page = client.get("/hosts/host-alpha/files")
+    token = _csrf(page.text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "files",
+            "operation": "host_edit",
+            "payload_mode": "advanced",
+            "payload_json": '{"path":"/etc/source","operation":"copy","destination":"/opt/dest"}',
+            "confirmation": "CONFIRM",
+        },
+    )
+    assert response.status_code == 200
+    assert [call[1] for call in operations.calls] == ["host_edit"]
+    assert operations.calls[0][2]["path"] == "/etc/source"
+    assert operations.calls[0][2]["destination"] == "/opt/dest"
