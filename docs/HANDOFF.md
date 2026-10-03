@@ -1,3 +1,10 @@
+## 2026-10-03 CTO continuation — 31-minute 5afd Hub soak PASS; visual gate unchanged
+
+- Fresh read-only production soak at `2026-10-03T02:24:16Z` (~31 minutes after `sentinel-bs-hub.service` entered active at `01:52:49 UTC`): CT103 running, `/opt/sentinel-bs/current` exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, Hub service `active`, `NRestarts=0`, `/healthz=200`, SQLite `integrity_check=ok`.
+- Live DB guard: fleet `4/4 online`; Proxmox, os1, os2 and Franek all intentionally remain exact `31c4b1a36ea38cce2b20f452efa432b52083d41f`; jobs are terminal-only (`76 success`, `15 failed`) so `nonfinal=0`; `policy_applies` contains `3 applied` and `active=0`.
+- SentinelX host discovery clarified that the sole connected SentinelX host is bare-metal `blackserv.eu` (Proxmox); `pct` is under `/usr/sbin/pct` and requires root ACL. The earlier `pct: command not found`/ACL errors were execution-environment issues, not CT103/Hub faults.
+- No Agent rollout or Policy mutation occurred. Owner-browser visual acceptance remains the sole gate before Agent alignment to exact `5afd`; plain `/go` is not acceptance.
+
 ## 2026-10-03 CTO continuation — Agent rollout preflight ready; visual gate still blocks mutation
 
 - Repeated `/go` did **not** constitute owner visual acceptance and no Agent rollout or Policy mutation was performed. Conversation attachments still contain no fresh live `5afd` browser screenshot.
