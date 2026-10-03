@@ -1,3 +1,11 @@
+## 2026-10-03 CTO continuation — Agent rollout preflight ready; visual gate still blocks mutation
+
+- Repeated `/go` did **not** constitute owner visual acceptance and no Agent rollout or Policy mutation was performed. Conversation attachments still contain no fresh live `5afd` browser screenshot.
+- Read-only rollout preflight confirmed canonical final RC `/opt/bs-sandbox/sentinel-bs-5afd6218cebe-linux-x86_64.tar.gz` with SHA-256 `32f8da1949c5db3ad86f09ce52ba2a66e62f6e86e6a6b632cbb9f5c9cb0d4f71`; source/docs HEAD before this note was `8f958d7aae48759446dd86e619ca071a656139c0`.
+- Current production Agent configs intentionally retain `features.lifecycle_update=false`; therefore the owner-panel lifecycle action is not the rollout mechanism for this alignment. The already accepted production path from the 31c4 rollout is the supported candidate `install.py upgrade --role agent` path with preserved config/identity/env, one host at a time, followed by reconnect/release/health guards.
+- SentinelX currently exposes only the Proxmox host directly; `os1`, `os2`, and `franek` are not direct SentinelX targets in this session. This does **not** change Sentinel_BS fleet state, but the post-visual rollout must use the previously accepted production access/staging route rather than assuming direct SentinelX execution on those hosts.
+- **Gate unchanged:** owner must inspect `https://hub.blackserv.eu/panel/` through Cloudflare Access and provide explicit `visual PASS` (or a fresh live screenshot suitable for acceptance). Only then align Agents to exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, verify Hub + 4 Agents = 5/5 exact release with zero nonfinal jobs/active Policy applies and healthy DB/Hub, then resume the separate os1 Policy migration gate.
+
 ## 2026-10-03 CTO continuation — 5afd Hub canary stable after 11 minutes; browser visual gate remains
 
 - Fresh production checkpoint at `2026-10-03T02:04:01Z` (~11 minutes after `sentinel-bs-hub.service` entered active state at `01:52:49Z`): current Hub remains exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, service `active`, `NRestarts=0`, `/healthz=200`, SQLite `integrity_check=ok`, fleet `4/4 online`, nonfinal jobs `0`, active Policy applies `0`. All four Agents intentionally remain on `31c4b1a36ea38cce2b20f452efa432b52083d41f` pending owner browser visual acceptance.
