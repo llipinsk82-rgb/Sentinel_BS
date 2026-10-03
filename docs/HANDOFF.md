@@ -1,3 +1,9 @@
+## 2026-10-03 CTO continuation — os1 owner-browser gate still pending; no apply observed
+
+- After the owner was asked to perform the genuine Cloudflare-Access browser Apply for the real os1 profile migration, a fresh post-`go` production verification found **no new policy review/apply/audit record** and no partial mutation. The most recent durable os1 Policy applies remain the already-known 2026-09-29 pilot/rollback records.
+- `os1` is still online on release `31c4b1a36ea38cce2b20f452efa432b52083d41f` and still reports config digest `387b1eb88e48b2e45a2a53f4035f86d41631c78dda076ed92c67fefb1eec036d`; desired authoritative profile remains `61a875c20358219eae81479126d283f1e20fb69d61513e28448ce03f23ded8da`. Hub `/healthz=200`, SQLite `integrity_check=ok`, fleet `4/4 online`, nonfinal jobs `0`, active Policy applies `0`.
+- Therefore the real M7.2 mutation gate is still blocked on the genuine owner-browser action. Do not infer success from chat acknowledgement alone and do not bypass Cloudflare owner auth / CSRF / Origin / high-risk confirmation. Once the browser Apply is actually submitted, verify durable apply/audit, exact root digest `61a875...`, fresh attestation/telemetry, Hub health, 4/4 fleet guard and zero active jobs/applies before moving to the next host.
+
 ## 2026-10-03 CTO continuation — host-centric panel source accepted at c6f1b14; NOT DEPLOYED
 
 - Host-centric Sentinel_BS panel redesign is source-complete on `feature/m5b-policy-manager`. Exact accepted code SHA is `c6f1b144da8367380461296205e663f1f412cc07`, pushed to `origin/feature/m5b-policy-manager`. This slice replaces the old sidebar/dashboard-first shell with compact top navigation `Hosts / Activity / Settings`, small-fleet host cards, route-backed host-local navigation, unified Activity, real system Settings, and the existing Policy Manager embedded in the host-centric shell. No new authorization subsystem or fake telemetry/history was introduced.
