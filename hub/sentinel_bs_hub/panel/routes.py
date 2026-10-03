@@ -76,6 +76,12 @@ _HOST_OPERATION_TITLES = {
     "services": "Services",
     "git": "Git",
 }
+_TRUSTED_OPERATION_SECTIONS = {
+    "host_read": "files",
+    "host_edit": "files",
+    "host_service": "services",
+    "host_git": "git",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +379,16 @@ def _host_capabilities(host: dict[str, object]) -> frozenset[str]:
     return frozenset(value for value in raw if isinstance(value, str))
 
 
+def _nav_policy_features(snapshot: PolicyPanelSnapshot | None) -> frozenset[str]:
+    if snapshot is None or snapshot.policy is None:
+        return frozenset()
+    return frozenset(
+        feature
+        for feature in ("files", "services", "git")
+        if bool(getattr(snapshot.policy.features, feature))
+    )
+
+
 def _policy_constraints(snapshot: PolicyPanelSnapshot | None, section: str) -> ScopedPolicyConstraints | None:
     if section == "operations":
         return None
@@ -628,11 +644,13 @@ def build_panel_app(
                     and lifecycle_update_release_id is not None
                     and agent_release_id != lifecycle_update_release_id
                 )
+        nav_snapshot = await _trusted_policy_snapshot(host_id)
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
             {
                 "view": view,
+                "nav_policy_features": _nav_policy_features(nav_snapshot),
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
@@ -782,6 +800,9 @@ def build_panel_app(
                 "failures_only": failures_only,
                 "limit": limit,
                 "scoped_host": host,
+                "nav_policy_features": _nav_policy_features(
+                    await _trusted_policy_snapshot(host_id)
+                ),
             },
         )
 
@@ -824,6 +845,7 @@ def build_panel_app(
         form_values: dict[str, str] | None = None,
         payload_json: str = "{}",
         policy_constraints: ScopedPolicyConstraints | None = None,
+        nav_policy_features: frozenset[str] = frozenset(),
     ):
         scoped_operations = _host_section_operations(
             host, section, constraints=policy_constraints
@@ -858,26 +880,33 @@ def build_panel_app(
                     else None
                 ),
                 "policy_constraints": policy_constraints,
+                "nav_policy_features": nav_policy_features,
             },
         )
 
+    async def _trusted_policy_snapshot(host_id: str) -> PolicyPanelSnapshot | None:
+        backend = app.state.policy_backend
+        if backend is None:
+            return None
+        try:
+            return await backend.snapshot(host_id)
+        except PolicyControlUnavailable:
+            return None
+
     async def _trusted_scoped_constraints(
-        host_id: str, section: str
+        host_id: str,
+        section: str,
+        *,
+        snapshot: PolicyPanelSnapshot | None = None,
     ) -> ScopedPolicyConstraints | None:
         if section == "operations":
             return None
-        backend = app.state.policy_backend
-        if backend is None:
+        resolved = snapshot if snapshot is not None else await _trusted_policy_snapshot(host_id)
+        if resolved is None:
             return ScopedPolicyConstraints(
                 available=False, reason="Trusted policy state unavailable"
             )
-        try:
-            snapshot = await backend.snapshot(host_id)
-        except PolicyControlUnavailable:
-            return ScopedPolicyConstraints(
-                available=False, reason="Trusted policy state unavailable"
-            )
-        return _policy_constraints(snapshot, section)
+        return _policy_constraints(resolved, section)
 
     async def _host_operations_page(request: Request, host_id: str, section: str):
         service = app.state.operations_service
@@ -889,13 +918,17 @@ def build_panel_app(
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
-        constraints = await _trusted_scoped_constraints(host_id, section)
+        snapshot = await _trusted_policy_snapshot(host_id)
+        constraints = await _trusted_scoped_constraints(
+            host_id, section, snapshot=snapshot
+        )
         return _scoped_operations_response(
             request,
             host=host,
             section=section,
             subject=subject,
             policy_constraints=constraints,
+            nav_policy_features=_nav_policy_features(snapshot),
         )
 
     @app.get("/hosts/{host_id}/operations", response_class=HTMLResponse)
@@ -974,13 +1007,37 @@ def build_panel_app(
         )
         scoped_host = None
         scoped_constraints = None
+        trusted_section = _TRUSTED_OPERATION_SECTIONS.get(operation)
+        trusted_host = None
+        trusted_constraints = None
+        trusted_snapshot = None
+        if trusted_section is not None:
+            if not host_id:
+                raise HTTPException(status_code=400, detail="host required")
+            trusted_host = _find_host(registry.public_hosts(), host_id)
+            if trusted_host is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            trusted_snapshot = await _trusted_policy_snapshot(host_id)
+            trusted_constraints = await _trusted_scoped_constraints(
+                host_id, trusted_section, snapshot=trusted_snapshot
+            )
+            if operation not in _host_section_operations(
+                trusted_host, trusted_section, constraints=trusted_constraints
+            ):
+                raise HTTPException(status_code=400, detail="operation outside trusted policy")
         if host_context or context_host_id:
             if host_context not in _HOST_OPERATION_SECTIONS or not host_id or context_host_id != host_id:
                 raise HTTPException(status_code=400, detail="invalid host context")
             scoped_host = _find_host(registry.public_hosts(), host_id)
             if scoped_host is None:
                 raise HTTPException(status_code=404, detail="unknown host")
-            scoped_constraints = await _trusted_scoped_constraints(host_id, host_context)
+            if trusted_section is not None and host_context != trusted_section:
+                raise HTTPException(status_code=400, detail="invalid host context")
+            scoped_constraints = (
+                trusted_constraints
+                if trusted_section == host_context
+                else await _trusted_scoped_constraints(host_id, host_context)
+            )
             if operation not in _host_section_operations(
                 scoped_host, host_context, constraints=scoped_constraints
             ):
@@ -1005,7 +1062,14 @@ def build_panel_app(
                 payload = parse_payload(raw_payload)
         except PanelOperationsError as exc:
             raise HTTPException(status_code=400, detail="invalid operation") from exc
-        if scoped_host is not None:
+        if trusted_section is not None:
+            _validate_scoped_payload(
+                section=trusted_section,
+                operation=operation,
+                payload=payload,
+                constraints=trusted_constraints,
+            )
+        elif scoped_host is not None:
             _validate_scoped_payload(
                 section=host_context,
                 operation=operation,
@@ -1045,6 +1109,11 @@ def build_panel_app(
                 form_values=form_values,
                 payload_json=raw_payload,
                 policy_constraints=scoped_constraints,
+                nav_policy_features=_nav_policy_features(
+                    trusted_snapshot
+                    if trusted_snapshot is not None
+                    else await _trusted_policy_snapshot(host_id)
+                ),
             )
         return _TEMPLATES.TemplateResponse(
             request,
@@ -1198,6 +1267,7 @@ def build_panel_app(
                 "desired_config_json": desired_config_json,
                 "desired_config_yaml": desired_config_yaml,
                 "policy_enabled": security.mode == "enabled",
+                "nav_policy_features": _nav_policy_features(snapshot),
             },
         )
 

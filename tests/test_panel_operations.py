@@ -132,10 +132,10 @@ class SnapshotPolicyBackend:
         )
 
 
-def _policy_backend(*, rw: bool = True, service_actions=("status", "restart"), feature_overrides=None) -> SnapshotPolicyBackend:
-    paths = [{"path": "/etc", "access": "r"}]
+def _policy_backend(*, rw: bool = True, service_actions=("status", "is-active", "restart"), feature_overrides=None) -> SnapshotPolicyBackend:
+    paths = [{"path": "/etc", "access": "r"}, {"path": "/var/log", "access": "r"}]
     if rw:
-        paths.append({"path": "/opt", "access": "rw"})
+        paths.extend(({"path": "/opt", "access": "rw"}, {"path": "/tmp", "access": "rw"}))
     config = AgentConfigV1.model_validate({
         "file_ops": {"paths": paths},
         "services": {
@@ -271,7 +271,7 @@ def test_operations_mutation_requires_exact_single_configured_origin():
 
 def test_operations_mutation_requires_owner_but_read_only_operations_do_not():
     operations = RecordingOperations()
-    client = _client(subject="reader-sub", operations=operations)
+    client = _client(subject="reader-sub", operations=operations, policy_backend=_policy_backend())
     token = _csrf(client.get("/operations").text)
 
     read_only = client.post(
@@ -461,7 +461,7 @@ def test_operations_rejects_unknown_operation_and_non_object_payload():
 
 def test_operations_dispatches_typed_copy_without_content_field():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
     token = _csrf(client.get("/operations").text)
     response = client.post(
         "/operations/run",
@@ -492,7 +492,7 @@ def test_operations_dispatches_typed_copy_without_content_field():
 
 def test_operations_dispatches_delete_with_explicit_recovery_backup():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
     token = _csrf(client.get("/operations").text)
     response = client.post(
         "/operations/run",
@@ -540,7 +540,7 @@ def test_operations_rejects_move_overwrite_without_recovery_backup():
 
 def test_operations_dispatches_typed_chmod_and_chown():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
 
     cases = [
         ("chmod", '{"path":"/tmp/metadata","operation":"chmod","file_mode":"0600","operation_key":"chmod-1"}'),
@@ -601,7 +601,7 @@ def test_operations_rejects_unsafe_chmod_and_empty_chown():
 
 def test_operations_dispatches_project_snapshot_as_read_only_host_read():
     operations = RecordingOperations()
-    client = _client(subject="reader-sub", operations=operations)
+    client = _client(subject="reader-sub", operations=operations, policy_backend=_policy_backend())
     token = _csrf(client.get("/operations").text)
     response = client.post(
         "/operations/run",
@@ -630,7 +630,7 @@ def test_operations_dispatches_project_snapshot_as_read_only_host_read():
 
 def test_operations_dispatches_inline_upload_and_download():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
 
     upload_token = _csrf(client.get("/operations").text)
     upload = client.post(
@@ -663,7 +663,7 @@ def test_operations_dispatches_inline_upload_and_download():
 
 def test_operations_dispatches_git_apply_patch_for_owner():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
     token = _csrf(client.get("/operations").text)
     response = client.post(
         "/operations/run",
@@ -724,7 +724,7 @@ def test_typed_payload_builder_covers_complete_daily_matrix():
 
 def test_operations_dispatches_complete_daily_matrix():
     operations = RecordingOperations()
-    client = _client(subject="owner-sub", operations=operations)
+    client = _client(subject="owner-sub", operations=operations, policy_backend=_policy_backend())
     cases = [
         ("hosts_list", "", {}, False),
         ("host_capabilities", "host-alpha", {}, False),
@@ -916,7 +916,7 @@ def test_host_scoped_post_returns_to_same_surface_after_dispatch():
 
 
 def test_host_detail_exposes_capability_derived_local_navigation():
-    client = _client(subject="owner-sub", operations=RecordingOperations())
+    client = _client(subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend())
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
     for path, label in (
@@ -925,11 +925,11 @@ def test_host_detail_exposes_capability_derived_local_navigation():
         ("/hosts/host-alpha/files", "Files"),
         ("/hosts/host-alpha/services", "Services"),
         ("/hosts/host-alpha/git", "Git"),
+        ("/policy/host-alpha/commands", "Policy"),
         ("/hosts/host-alpha/activity", "Activity"),
     ):
         assert path in response.text
         assert f">{label}<" in response.text
-    assert "/policy/host-alpha/commands" not in response.text
 
 
 def test_host_nav_omits_general_operations_when_host_has_no_exec_or_script_capability():
@@ -939,7 +939,7 @@ def test_host_nav_omits_general_operations_when_host_has_no_exec_or_script_capab
             host["capabilities"] = ["files"]
             return [host]
 
-    client = _client(subject="owner-sub", operations=RecordingOperations(), registry=FilesOnlyRegistry())
+    client = _client(subject="owner-sub", operations=RecordingOperations(), registry=FilesOnlyRegistry(), policy_backend=_policy_backend())
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
     assert "/hosts/host-alpha/operations" not in response.text
@@ -1182,3 +1182,38 @@ def test_scoped_post_rejects_attested_disabled_feature_before_dispatch():
     )
     assert response.status_code == 400
     assert operations.calls == []
+
+
+def test_host_targeted_service_post_cannot_strip_context_to_bypass_trusted_feature_gate():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub",
+        operations=operations,
+        policy_backend=_policy_backend(feature_overrides={"services": False}),
+    )
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "operation": "host_service",
+            "payload_mode": "advanced",
+            "payload_json": '{"service":"sentinel-agent","action":"status"}',
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_host_nav_uses_attested_features_not_only_advertised_capabilities():
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=_policy_backend(feature_overrides={"files": False}),
+    )
+    response = client.get("/hosts/host-alpha")
+    assert response.status_code == 200
+    assert "/hosts/host-alpha/files" not in response.text
+    assert "/hosts/host-alpha/services" in response.text
+    assert "/hosts/host-alpha/git" in response.text

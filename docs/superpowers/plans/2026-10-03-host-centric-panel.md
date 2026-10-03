@@ -333,4 +333,3 @@ Record branch/HEAD, exact commits, test evidence, what remains not verified, no 
 Run whole-branch review against the spec. Critical/Important findings get one TDD fix pass; minor polish is ledgered if deferred.
 
 Commit: `docs: checkpoint host-centric panel implementation`
-

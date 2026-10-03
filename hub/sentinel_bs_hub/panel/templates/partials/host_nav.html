@@ -2,9 +2,9 @@
   <a href="{{ panel_base }}/hosts/{{ nav_host_id }}"{% if nav_current == 'overview' %} aria-current="page"{% endif %}>Overview</a>
   {% if operations_enabled %}
     {% if 'exec' in nav_capabilities or 'script_run' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/operations"{% if nav_current == 'operations' %} aria-current="page"{% endif %}>Operations</a>{% endif %}
-    {% if 'files' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/files"{% if nav_current == 'files' %} aria-current="page"{% endif %}>Files</a>{% endif %}
-    {% if 'services' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/services"{% if nav_current == 'services' %} aria-current="page"{% endif %}>Services</a>{% endif %}
-    {% if 'git' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/git"{% if nav_current == 'git' %} aria-current="page"{% endif %}>Git</a>{% endif %}
+    {% if 'files' in nav_capabilities and 'files' in (nav_policy_features|default([])) %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/files"{% if nav_current == 'files' %} aria-current="page"{% endif %}>Files</a>{% endif %}
+    {% if 'services' in nav_capabilities and 'services' in (nav_policy_features|default([])) %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/services"{% if nav_current == 'services' %} aria-current="page"{% endif %}>Services</a>{% endif %}
+    {% if 'git' in nav_capabilities and 'git' in (nav_policy_features|default([])) %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/git"{% if nav_current == 'git' %} aria-current="page"{% endif %}>Git</a>{% endif %}
   {% endif %}
   {% if policy_available %}<a href="{{ panel_base }}/policy/{{ nav_host_id }}/commands"{% if nav_current == 'policy' %} aria-current="page"{% endif %}>Policy</a>{% endif %}
   <a href="{{ panel_base }}/hosts/{{ nav_host_id }}/activity"{% if nav_current == 'activity' %} aria-current="page"{% endif %}>Activity</a>
