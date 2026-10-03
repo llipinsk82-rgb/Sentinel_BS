@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import sys
+
+# Break-glass may verify the same immutable release tree it is running from.
+# Disable bytecode writes before importing file-backed modules so verification
+# cannot create unlisted __pycache__ entries and invalidate its own manifest.
+sys.dont_write_bytecode = True
+
 import argparse
 import json
 import os
 import subprocess
-import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path

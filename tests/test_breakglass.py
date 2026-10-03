@@ -188,3 +188,39 @@ assert not any(name.startswith('sentinelx') for name in sys.modules)
         ("reinstall-release", "success"),
         ("check", "success"),
     ]
+
+
+def test_verify_release_does_not_self_contaminate_manifest(tmp_path) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    release_id = "e" * 40
+    release = _release(tmp_path, release_id)
+    repo_tools = Path(__file__).resolve().parents[1] / "tools"
+    for name in ("install.py", "sentinel_bs_release.py", "sentinel_bs_breakglass.py"):
+        shutil.copy2(repo_tools / name, release / name)
+    write_manifest(release, release_id=release_id)
+
+    script = release / "sentinel_bs_breakglass.py"
+    program = f"""
+import json, runpy
+from pathlib import Path
+namespace = runpy.run_path({str(script)!r}, run_name='sentinel_bs_breakglass_probe')
+result = namespace['execute'](
+    ['verify-release', '--release-id', {release_id!r}],
+    root=Path({str(tmp_path)!r}),
+    euid=0,
+)
+print(json.dumps(result, sort_keys=True))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert '"action": "verify-release"' in result.stdout
+    assert not (release / "__pycache__").exists()
