@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ view.host.display_name }} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header"><div><p class="eyebrow">Host</p><h1>{{ view.host.display_name }}</h1><p class="muted mono">{{ view.host.host_id }}</p></div><div class="header-actions"><a class="button-link" href="{{ panel_base }}/policy/{{ view.host.host_id }}/commands">Policy</a><a class="button-link button-link-muted" href="{{ panel_base }}/">Back</a></div></header>
+<header class="page-header"><div><p class="eyebrow">Host</p><h1>{{ view.host.display_name }}</h1><p class="muted mono">{{ view.host.host_id }}</p></div><div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div></header>
+{% set nav_host_id = view.host.host_id %}
+{% set nav_capabilities = view.capabilities %}
+{% set nav_current = 'overview' %}
+{% include "partials/host_nav.html" %}
 <div id="host-live" hx-get="{{ panel_base }}/fragments/hosts/{{ view.host.host_id }}" hx-trigger="every 10s" hx-swap="innerHTML">
   {% include "partials/host_jobs.html" %}
 </div>

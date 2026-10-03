@@ -79,6 +79,20 @@ _TEMPLATES = Jinja2Templates(
     directory=_PANEL_DIR / "templates",
     context_processors=[_template_context],
 )
+_HOST_OPERATION_SECTIONS: dict[str, tuple[str, ...]] = {
+    "operations": ("host_capabilities", "host_exec", "host_script_run"),
+    "files": ("host_read", "host_edit"),
+    "services": ("host_service",),
+    "git": ("host_git",),
+}
+_HOST_OPERATION_TITLES = {
+    "operations": "Operations",
+    "files": "Files",
+    "services": "Services",
+    "git": "Git",
+}
+
+
 _ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -352,6 +366,26 @@ def _activity_rows(
         _host_names(hosts),
         failures_only=failures_only,
     )[:limit]
+
+
+def _host_capabilities(host: dict[str, object]) -> frozenset[str]:
+    raw = host.get("capabilities")
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(value for value in raw if isinstance(value, str))
+
+
+def _host_section_operations(host: dict[str, object], section: str) -> tuple[str, ...]:
+    candidates = _HOST_OPERATION_SECTIONS.get(section)
+    if candidates is None:
+        raise HTTPException(status_code=404, detail="unknown host section")
+    capabilities = _host_capabilities(host)
+    return tuple(
+        operation
+        for operation in candidates
+        if OPERATION_CAPABILITIES.get(operation) is None
+        or OPERATION_CAPABILITIES[operation] in capabilities
+    )
 
 
 def build_panel_app(
@@ -650,6 +684,79 @@ def build_panel_app(
         )
 
 
+    def _scoped_operations_response(
+        request: Request,
+        *,
+        host: dict[str, object],
+        section: str,
+        subject: str,
+        result=None,
+        selected_operation: str | None = None,
+        payload_mode: str = "typed",
+        form_values: dict[str, str] | None = None,
+        payload_json: str = "{}",
+    ):
+        scoped_operations = _host_section_operations(host, section)
+        default_operation = selected_operation or (scoped_operations[0] if scoped_operations else "")
+        host_id = str(host.get("host_id") or "")
+        values = dict(form_values or {})
+        values.setdefault("typed_operation_key", f"panel-{secrets.token_hex(12)}")
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "operations.html",
+            {
+                "hosts": [host],
+                "operations": scoped_operations,
+                "mutating_operations": MUTATING_OPERATIONS,
+                "operation_capabilities": OPERATION_CAPABILITIES,
+                "operation_examples": OPERATION_EXAMPLES,
+                "csrf_token": issue_operations_csrf(app.state.operations_csrf_secret, subject),
+                "result": result,
+                "selected_host": host_id,
+                "selected_operation": default_operation,
+                "payload_mode": payload_mode,
+                "form_values": values,
+                "payload_json": payload_json,
+                "scoped_host": host,
+                "host_context": section,
+                "section_title": _HOST_OPERATION_TITLES[section],
+                "section_unavailable": not scoped_operations,
+            },
+        )
+
+    async def _host_operations_page(request: Request, host_id: str, section: str):
+        service = app.state.operations_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        host = _find_host(registry.public_hosts(), host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        return _scoped_operations_response(
+            request,
+            host=host,
+            section=section,
+            subject=subject,
+        )
+
+    @app.get("/hosts/{host_id}/operations", response_class=HTMLResponse)
+    async def host_operations_page(request: Request, host_id: str):
+        return await _host_operations_page(request, host_id, "operations")
+
+    @app.get("/hosts/{host_id}/files", response_class=HTMLResponse)
+    async def host_files_page(request: Request, host_id: str):
+        return await _host_operations_page(request, host_id, "files")
+
+    @app.get("/hosts/{host_id}/services", response_class=HTMLResponse)
+    async def host_services_page(request: Request, host_id: str):
+        return await _host_operations_page(request, host_id, "services")
+
+    @app.get("/hosts/{host_id}/git", response_class=HTMLResponse)
+    async def host_git_page(request: Request, host_id: str):
+        return await _host_operations_page(request, host_id, "git")
+
     @app.get("/operations", response_class=HTMLResponse)
     async def operations_page(request: Request):
         service = app.state.operations_service
@@ -677,6 +784,10 @@ def build_panel_app(
                 "payload_mode": "typed",
                 "form_values": {"typed_operation_key": default_operation_key},
                 "payload_json": "{}",
+                "scoped_host": None,
+                "host_context": None,
+                "section_title": "Operations",
+                "section_unavailable": False,
             },
         )
 
@@ -696,6 +807,21 @@ def build_panel_app(
             raise HTTPException(status_code=403, detail="forbidden") from exc
         operation = _one_field(fields, "operation")
         host_id = _one_field(fields, "host_id", required=False) if "host_id" in fields else ""
+        host_context = _one_field(fields, "host_context", required=False) if "host_context" in fields else ""
+        context_host_id = (
+            _one_field(fields, "context_host_id", required=False)
+            if "context_host_id" in fields
+            else ""
+        )
+        scoped_host = None
+        if host_context or context_host_id:
+            if host_context not in _HOST_OPERATION_SECTIONS or not host_id or context_host_id != host_id:
+                raise HTTPException(status_code=400, detail="invalid host context")
+            scoped_host = _find_host(registry.public_hosts(), host_id)
+            if scoped_host is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            if operation not in _host_section_operations(scoped_host, host_context):
+                raise HTTPException(status_code=400, detail="operation outside host context")
         mode_values = fields.get("payload_mode", [])
         if not mode_values:
             payload_mode = "advanced"
@@ -737,6 +863,18 @@ def build_panel_app(
         next_token = issue_operations_csrf(app.state.operations_csrf_secret, subject)
         form_values = {key: values[0] for key, values in fields.items() if len(values) == 1}
         form_values.setdefault("typed_operation_key", f"panel-{secrets.token_hex(12)}")
+        if scoped_host is not None:
+            return _scoped_operations_response(
+                request,
+                host=scoped_host,
+                section=host_context,
+                subject=subject,
+                result=result,
+                selected_operation=operation,
+                payload_mode=payload_mode,
+                form_values=form_values,
+                payload_json=raw_payload,
+            )
         return _TEMPLATES.TemplateResponse(
             request,
             "operations.html",
@@ -753,6 +891,10 @@ def build_panel_app(
                 "payload_mode": payload_mode,
                 "form_values": form_values,
                 "payload_json": raw_payload,
+                "scoped_host": None,
+                "host_context": None,
+                "section_title": "Operations",
+                "section_unavailable": False,
             },
         )
 

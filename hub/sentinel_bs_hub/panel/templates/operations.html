@@ -1,14 +1,29 @@
 {% extends "base.html" %}
-{% block title %}Operations · Sentinel_BS{% endblock %}
+{% block title %}{% if scoped_host %}{{ section_title }}: {{ scoped_host.label or scoped_host.hostname }}{% else %}Operations{% endif %} · Sentinel_BS{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><p class="eyebrow">Chat Control</p><h1>Operations</h1></div>
+  <div><p class="eyebrow">{% if scoped_host %}Host control{% else %}Chat Control{% endif %}</p><h1>{% if scoped_host %}{{ section_title }} · {{ scoped_host.label or scoped_host.hostname }}{% else %}Operations{% endif %}</h1></div>
 </header>
+{% if scoped_host %}
+  {% set nav_host_id = scoped_host.host_id %}
+  {% set nav_capabilities = scoped_host.capabilities %}
+  {% set nav_current = host_context %}
+  {% include "partials/host_nav.html" %}
+{% endif %}
+{% if section_unavailable %}
+<section class="panel-card notice warning"><strong>{{ section_title }} unavailable for this host</strong><p>The host does not advertise the capability required for this surface.</p></section>
+{% else %}
 <section class="panel-card">
   <p>Typed controls use the same broker, policy checks, validation and audit path as MCP. Mutations still require <code>CONFIRM</code>.</p>
-  <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="operations-form" data-operations-form>
+  <form id="operations-form" method="post" action="{{ panel_base }}/operations/run" class="operations-form" data-operations-form{% if scoped_host %} data-host-capabilities="{{ scoped_host.capabilities|sort|join(',') }}"{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="operations-toolbar">
+    {% if scoped_host %}
+      <input type="hidden" name="host_id" value="{{ scoped_host.host_id }}">
+      <input type="hidden" name="context_host_id" value="{{ scoped_host.host_id }}">
+      <input type="hidden" name="host_context" value="{{ host_context }}">
+    {% endif %}
+    <div class="operations-toolbar{% if scoped_host %} operations-toolbar-scoped{% endif %}">
+      {% if not scoped_host %}
       <label><span>Host</span>
         <select id="operations-host" name="host_id">
           <option value="" data-capabilities="">— none / all —</option>
@@ -18,6 +33,7 @@
           {% endfor %}
         </select>
       </label>
+      {% endif %}
       <label><span>Operation</span>
         <select id="operations-operation" name="operation">
           {% for operation in operations %}
@@ -110,6 +126,7 @@
   </div>
   {% endfor %}
 </section>
+{% endif %}
 {% if result is not none %}
   {% if result is mapping and result.get('job_id') %}
     {% set job = result %}

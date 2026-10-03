@@ -119,7 +119,7 @@ class SubjectMiddleware:
         await self.app(scope, receive, send)
 
 
-def _client(*, subject: str | None, operations=None, owners=("owner-sub",), default_origin: bool = True):
+def _client(*, subject: str | None, operations=None, owners=("owner-sub",), default_origin: bool = True, registry=None):
     policy_security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -128,7 +128,7 @@ def _client(*, subject: str | None, operations=None, owners=("owner-sub",), defa
         signing_key_file=None,
     )
     app = build_panel_app(
-        registry=EmptyRegistry(),
+        registry=registry or EmptyRegistry(),
         jobs=EmptyJobs(),
         audit=EmptyAudit(),
         storage=None,
@@ -766,3 +766,115 @@ def test_operations_page_is_browser_automation_ready():
     assert html.count("read actions do not require CONFIRM; mutations require CONFIRM") == 2
     for operation in ("hosts_list", "host_capabilities", "host_read", "job_get", "audit_recent"):
         assert f'data-operation="{operation}" data-mutating="false"' in html
+
+
+
+def test_host_scoped_operation_routes_fix_host_and_filter_operation_family():
+    client = _client(subject="owner-sub", operations=RecordingOperations())
+    expected = {
+        "operations": ("host_capabilities", "host_exec", "host_script_run"),
+        "files": ("host_read", "host_edit"),
+        "services": ("host_service",),
+        "git": ("host_git",),
+    }
+    excluded = set((
+        "hosts_list", "host_capabilities", "host_read", "host_exec", "host_script_run",
+        "host_edit", "host_service", "host_git", "job_get", "audit_recent",
+    ))
+
+    for section, operations in expected.items():
+        response = client.get(f"/hosts/host-alpha/{section}")
+        assert response.status_code == 200, (section, response.text)
+        assert "Alpha" in response.text
+        assert 'name="host_id" value="host-alpha"' in response.text
+        assert 'id="operations-host"' not in response.text
+        assert f'name="host_context" value="{section}"' in response.text
+        assert 'name="context_host_id" value="host-alpha"' in response.text
+        for operation in operations:
+            assert f'value="{operation}"' in response.text
+        for operation in excluded - set(operations):
+            assert f'<option value="{operation}"' not in response.text
+
+
+def test_host_scoped_surface_is_truthfully_unavailable_without_capability():
+    class ExecOnlyRegistry:
+        def public_hosts(self):
+            host = EmptyRegistry().public_hosts()[0]
+            host["capabilities"] = ["exec"]
+            return [host]
+
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        registry=ExecOnlyRegistry(),
+    )
+    response = client.get("/hosts/host-alpha/git")
+    assert response.status_code == 200
+    assert "Git unavailable for this host" in response.text
+    assert 'id="operations-form"' not in response.text
+
+
+def test_host_scoped_post_rejects_context_host_tampering_before_dispatch():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    page = client.get("/hosts/host-alpha/operations")
+    token = _csrf(page.text)
+
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-other",
+            "host_context": "operations",
+            "operation": "host_exec",
+            "payload_json": '{"argv":["hostname"]}',
+            "confirmation": "CONFIRM",
+        },
+    )
+
+    assert response.status_code == 400
+    assert operations.calls == []
+
+
+def test_host_scoped_post_returns_to_same_surface_after_dispatch():
+    operations = RecordingOperations()
+    client = _client(subject="owner-sub", operations=operations)
+    page = client.get("/hosts/host-alpha/operations")
+    token = _csrf(page.text)
+
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "operations",
+            "operation": "host_exec",
+            "payload_json": '{"argv":["hostname"]}',
+            "confirmation": "CONFIRM",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "Operations · Alpha" in response.text
+    assert 'name="host_id" value="host-alpha"' in response.text
+    assert 'name="host_context" value="operations"' in response.text
+    assert [call[1] for call in operations.calls] == ["host_exec"]
+
+
+def test_host_detail_exposes_capability_derived_local_navigation():
+    client = _client(subject="owner-sub", operations=RecordingOperations())
+    response = client.get("/hosts/host-alpha")
+    assert response.status_code == 200
+    for path, label in (
+        ("/hosts/host-alpha", "Overview"),
+        ("/hosts/host-alpha/operations", "Operations"),
+        ("/hosts/host-alpha/files", "Files"),
+        ("/hosts/host-alpha/services", "Services"),
+        ("/hosts/host-alpha/git", "Git"),
+        ("/policy/host-alpha/commands", "Policy"),
+        ("/hosts/host-alpha/activity", "Activity"),
+    ):
+        assert path in response.text
+        assert f">{label}<" in response.text

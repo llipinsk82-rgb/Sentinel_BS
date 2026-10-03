@@ -203,7 +203,7 @@
     const typedRoot = form.querySelector('[data-typed-fields]');
     const advanced = form.querySelector('#operations-advanced-json');
     const payload = form.querySelector('#operations-payload');
-    if (!operation || !host || !typedMode || !typedRoot || !advanced || !payload) return;
+    if (!operation || !typedMode || !typedRoot || !advanced || !payload) return;
 
     const typed = typedMode.checked;
     typedRoot.hidden = !typed;
@@ -220,12 +220,13 @@
       control.disabled = !typed;
     });
 
-    const selectedHost = host.options[host.selectedIndex];
-    const capabilities = new Set(
-      ((selectedHost && selectedHost.getAttribute('data-capabilities')) || '')
-        .split(',').filter(Boolean)
-    );
-    const hostChosen = Boolean(host.value);
+    const selectedHost = host ? host.options[host.selectedIndex] : null;
+    const capabilityText = host
+      ? ((selectedHost && selectedHost.getAttribute('data-capabilities')) || '')
+      : (form.getAttribute('data-host-capabilities') || '');
+    const capabilities = new Set(capabilityText.split(',').filter(Boolean));
+    const fixedHost = form.querySelector('input[name="host_id"]');
+    const hostChosen = host ? Boolean(host.value) : Boolean(fixedHost && fixedHost.value);
     operation.querySelectorAll('option[data-required-capability]').forEach((option) => {
       const mismatch = hostChosen && !capabilities.has(option.getAttribute('data-required-capability'));
       option.disabled = mismatch && !option.selected;
