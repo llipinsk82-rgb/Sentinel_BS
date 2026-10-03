@@ -124,7 +124,7 @@ def test_installer_places_independent_breakglass_toolset(tmp_path) -> None:
 
 def test_breakglass_entrypoint_has_executable_python_shebang() -> None:
     script = Path(__file__).resolve().parents[1] / "tools/sentinel_bs_breakglass.py"
-    assert script.read_bytes().startswith(b"#!/usr/bin/env python3\n")
+    assert script.read_bytes().startswith(b"#!/usr/bin/env -S python3 -B\n")
     assert script.stat().st_mode & 0o777 == 0o750
 
 
@@ -224,3 +224,29 @@ print(json.dumps(result, sort_keys=True))
     assert result.returncode == 0, result.stderr
     assert '"action": "verify-release"' in result.stdout
     assert not (release / "__pycache__").exists()
+
+
+def test_breakglass_executable_help_does_not_write_bytecode(tmp_path) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    repo_tools = Path(__file__).resolve().parents[1] / "tools"
+    for name in ("install.py", "sentinel_bs_release.py", "sentinel_bs_breakglass.py"):
+        shutil.copy2(repo_tools / name, tmp_path / name)
+
+    script = tmp_path / "sentinel_bs_breakglass.py"
+    env = os.environ.copy()
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    result = subprocess.run(
+        [str(script), "--help"],
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "verify-release" in result.stdout
+    assert not (tmp_path / "__pycache__").exists()
