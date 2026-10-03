@@ -1,3 +1,9 @@
+## 2026-10-03 CTO continuation — 5afd Hub canary stable after 11 minutes; browser visual gate remains
+
+- Fresh production checkpoint at `2026-10-03T02:04:01Z` (~11 minutes after `sentinel-bs-hub.service` entered active state at `01:52:49Z`): current Hub remains exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, service `active`, `NRestarts=0`, `/healthz=200`, SQLite `integrity_check=ok`, fleet `4/4 online`, nonfinal jobs `0`, active Policy applies `0`. All four Agents intentionally remain on `31c4b1a36ea38cce2b20f452efa432b52083d41f` pending owner browser visual acceptance.
+- Hub journal since final `5afd` activation has **no warning-level entries**. Break-glass `verify-release` PASS for current `5afd`, immediate UI rollback `c6f1`, and secondary rollback `31c4`. Manifest-owned current release remains clean: runtime bytecode `0`, root bytecode outside the allowed venv `0`. Public unauthenticated `https://hub.blackserv.eu/panel/` still returns expected Cloudflare Access `403`.
+- No additional production mutation was performed for this checkpoint. **Current gate is unchanged:** owner must inspect the real production panel through Cloudflare Access and provide `visual PASS` (or screenshots/issues). Do not align Agents to `5afd` before that visual/operator acceptance.
+
 ## 2026-10-03 CTO continuation — host-centric Hub 5afd LIVE canary PASS; Agents intentionally remain 31c4
 
 - Final accepted source for the host-centric redesign + break-glass hardening is `5afd6218cebe86adee08316ba9e7508076d7a4be` on `feature/m5b-policy-manager`. Fresh exact-source gates on this SHA: **1062/1062 PASS on Python 3.12** (`rc=0`, 45.07s) and **1062/1062 PASS on Python 3.13** (`rc=0`, 44.69s); focused break-glass/installer gate **121/121 PASS**; `pip check` PASS on both environments; external-cache `compileall` PASS on 3.12/3.13; `git diff --check` PASS. Only the pre-existing Starlette/httpx and AnyIO deprecation warnings remain.
