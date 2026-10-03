@@ -1,3 +1,9 @@
+## 2026-10-03 CTO continuation — ~70-minute 5afd Hub soak PASS; visual gate unchanged
+
+- Fresh read-only production soak at `2026-10-03T03:02:44Z` (~70 minutes after `sentinel-bs-hub.service` entered active at `01:52:49 UTC`): CT103 Hub remains exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, service `active`, `NRestarts=0`, local `/healthz=200`, SQLite `integrity_check=ok`, and warning-level Hub journal entries since activation remain `0`.
+- Live DB guard remains clean: fleet `4/4 online`; Proxmox, os1, os2 and Franek all intentionally remain exact `31c4b1a36ea38cce2b20f452efa432b52083d41f`; jobs remain terminal-only (`76 success`, `15 failed`, nonfinal `0`); `policy_applies` remains `3 applied`, active `0`.
+- Conversation file metadata still reports no fresh current-turn live browser upload, and no explicit `visual PASS` was provided. No Agent rollout or Policy mutation was performed. Owner-browser visual acceptance remains the sole gate before Agent alignment to exact `5afd`.
+
 ## 2026-10-03 CTO continuation — Agent routing preflight complete; visual gate remains sole blocker
 
 - No fresh live browser screenshot or explicit `visual PASS` was provided; no Agent rollout or Policy mutation was performed.
