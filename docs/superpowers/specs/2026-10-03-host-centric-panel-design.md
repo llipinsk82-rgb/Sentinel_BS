@@ -126,8 +126,9 @@ Visible safe actions:
 - `Open host`
 - `Activity`
 - `View config`
-- `Edit config` when Policy Manager permits editing
 - overflow `…` for low-frequency lifecycle actions
+
+A host card does **not** expose a direct `Edit config` shortcut. Editability depends on a fresh root-attested Policy snapshot and unresolved-apply state, so editing begins inside the selected host Policy surface after those facts are confirmed.
 
 Do not expose raw `exec`, arbitrary script, delete, revoke or update as primary host-card actions.
 

@@ -79,7 +79,7 @@ No table multi-selection, date input, bulk mutation, drag/reorder, or auto-save 
 
 - The normal flow is `Hosts -> choose host -> inspect / operate / configure / review activity`. Host selection is not repeated inside host-scoped Operations/Files/Services/Git surfaces.
 - `Activity` is the primary operator history and composes Jobs + Audit without changing their backend stores. Evidence may be associated only by real job/correlation IDs; unpaired evidence remains independent.
-- Host-card primary actions are safe navigation actions: Open host, Activity, View config, Edit config when actually available. Raw exec/script/delete/revoke/update are not peer-level card actions.
+- Host-card primary actions are safe navigation actions: Open host, Activity, View config. Direct `Edit config` is intentionally omitted from the card because host editability requires a fresh root-attested Policy snapshot; editing begins inside Policy after that check. Raw exec/script/delete/revoke/update are not peer-level card actions.
 - Existing Policy Manager review, semantic diff, risk classification, explicit confirmation, root attestation, conflict handling, and rollback remain authoritative after the shell redesign.
 - Settings/System contains only real non-secret Hub/panel state; no fake accounts, billing, themes, or integrations.
 
