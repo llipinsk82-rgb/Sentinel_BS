@@ -1,3 +1,10 @@
+## 2026-10-03 CTO continuation — Agent routing preflight complete; visual gate remains sole blocker
+
+- No fresh live browser screenshot or explicit `visual PASS` was provided; no Agent rollout or Policy mutation was performed.
+- Read-only Proxmox inventory confirms VM100 `os1` (`192.168.0.100`), VM101 `os2` (`192.168.1.100`), VM102 `franek` (`192.168.2.100`), plus CT103 Hub. Root SSH config has pinned aliases `sentinel-bs-os1`, `sentinel-bs-os2`, `sentinel-bs-franek`, all using user `debian`, the existing bootstrap identity and `StrictHostKeyChecking yes`.
+- Fresh direct-host preflight PASS on all four Agents: os1, os2, Franek and Proxmox are exact `31c4b1a36ea38cce2b20f452efa432b52083d41f`, `sentinel-bs-agent.service=active`, `NRestarts=0`. Free space is ~1.8 GiB os1, ~41 GiB os2, ~27 GiB Franek, ~9.9 GiB Proxmox.
+- Canonical final RC is **not currently staged** at `/var/tmp/sentinel-bs-5afd6218cebe-linux-x86_64.tar.gz` on any of the four Agents. After explicit visual PASS, stage/hash-verify the exact canonical RC one host at a time and use the previously accepted `install.py upgrade --role agent` path in order `os1 -> os2 -> Franek -> Proxmox`, with reconnect/release/service guards after each host, then verify Hub + 4 Agents = 5/5 exact `5afd` before resuming os1 Policy migration.
+
 ## 2026-10-03 CTO continuation — 31-minute 5afd Hub soak PASS; visual gate unchanged
 
 - Fresh read-only production soak at `2026-10-03T02:24:16Z` (~31 minutes after `sentinel-bs-hub.service` entered active at `01:52:49 UTC`): CT103 running, `/opt/sentinel-bs/current` exact `5afd6218cebe86adee08316ba9e7508076d7a4be`, Hub service `active`, `NRestarts=0`, `/healthz=200`, SQLite `integrity_check=ok`.
