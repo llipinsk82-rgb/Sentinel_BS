@@ -437,10 +437,12 @@ def _host_row(
     capability_count = len(capabilities) if isinstance(capabilities, list) else 0
     config_revision = host.get("config_revision")
     telemetry = _telemetry_mapping(host)
-    os_name = str(telemetry.get("os_name") or "—")
-    os_version = str(telemetry.get("os_version") or "")
-    architecture = str(telemetry.get("architecture") or "—")
-    cpu_count = telemetry.get("cpu_count")
+    telemetry_state, telemetry_label = _telemetry_freshness(host, now=now)
+    card_telemetry = telemetry if telemetry_state == "fresh" else {}
+    os_name = str(card_telemetry.get("os_name") or "—")
+    os_version = str(card_telemetry.get("os_version") or "")
+    architecture = str(card_telemetry.get("architecture") or "—")
+    cpu_count = card_telemetry.get("cpu_count")
     os_summary = (
         f"{os_name} {os_version} · {architecture}".replace("  ", " ").strip()
         if os_name != "—"
@@ -452,13 +454,13 @@ def _host_row(
         else "— CPU"
     )
     resource_summary = (
-        f"{cpu_summary} · {_gib(telemetry.get('memory_available_bytes'))} free RAM · "
-        f"{_gib(telemetry.get('storage_free_bytes'))} free disk"
-        if telemetry
+        f"{cpu_summary} · {_gib(card_telemetry.get('memory_available_bytes'))} free RAM · "
+        f"{_gib(card_telemetry.get('storage_free_bytes'))} free disk"
+        if card_telemetry
         else "—"
     )
-    config = _config_mapping(host)
-    release_id = telemetry.get("release_id")
+    config = _config_mapping(host) if telemetry_state == "fresh" else {}
+    release_id = card_telemetry.get("release_id")
     release_short = release_id[:12] if isinstance(release_id, str) and release_id else "—"
     config_digest = config.get("config_digest")
     policy_digest = config_digest[:12] if isinstance(config_digest, str) and config_digest else "—"
@@ -472,7 +474,6 @@ def _host_row(
         if all(isinstance(value, int) and not isinstance(value, bool) for value in policy_values)
         else "—"
     )
-    telemetry_state, telemetry_label = _telemetry_freshness(host, now=now)
     warnings = _host_warnings(
         host,
         now=now,
@@ -495,8 +496,8 @@ def _host_row(
         release_short=release_short,
         policy_digest=policy_digest,
         policy_summary=policy_summary,
-        memory_used_percent=_used_percent(telemetry.get("memory_total_bytes"), telemetry.get("memory_available_bytes")),
-        storage_used_percent=_used_percent(telemetry.get("storage_total_bytes"), telemetry.get("storage_free_bytes")),
+        memory_used_percent=_used_percent(card_telemetry.get("memory_total_bytes"), card_telemetry.get("memory_available_bytes")),
+        storage_used_percent=_used_percent(card_telemetry.get("storage_total_bytes"), card_telemetry.get("storage_free_bytes")),
         telemetry_state=telemetry_state,
         telemetry_label=telemetry_label,
         warning_count=len(warnings),
@@ -615,24 +616,46 @@ def build_activity_rows(
     failures_only: bool = False,
 ) -> list[ActivityRowView]:
     events_by_job: dict[str, list[AuditEvent]] = {}
+    events_by_correlation: dict[str, list[AuditEvent]] = {}
+    jobs_by_correlation: dict[tuple[str, str, str], list[JobRecord]] = {}
     for event in events:
         if event.job_id:
             events_by_job.setdefault(event.job_id, []).append(event)
+        if event.correlation_id:
+            events_by_correlation.setdefault(event.correlation_id, []).append(event)
+    for job in jobs:
+        if job.correlation_id:
+            jobs_by_correlation.setdefault(
+                (job.correlation_id, job.host_id, job.operation), []
+            ).append(job)
 
     paired_event_ids: set[int] = set()
     rows: list[tuple[datetime, ActivityRowView]] = []
 
     for job in jobs:
-        candidates = events_by_job.get(job.job_id, [])
-        matching = [
+        exact = [
             event
-            for event in candidates
-            if event.host_id == job.host_id
+            for event in events_by_job.get(job.job_id, [])
+            if id(event) not in paired_event_ids
+            and event.host_id == job.host_id
             and event.operation == job.operation
-            and event.correlation_id == job.correlation_id
-            and event.actor == job.actor
         ]
-        event = matching[0] if len(matching) == 1 else None
+        event = exact[0] if len(exact) == 1 else None
+
+        if event is None and job.correlation_id:
+            correlation_key = (job.correlation_id, job.host_id, job.operation)
+            correlation_jobs = jobs_by_correlation.get(correlation_key, [])
+            correlation_events = [
+                candidate
+                for candidate in events_by_correlation.get(job.correlation_id, [])
+                if id(candidate) not in paired_event_ids
+                and candidate.host_id == job.host_id
+                and candidate.operation == job.operation
+                and candidate.job_id in {"", job.job_id}
+            ]
+            if len(correlation_jobs) == 1 and len(correlation_events) == 1:
+                event = correlation_events[0]
+
         if event is not None:
             paired_event_ids.add(id(event))
             event_time = _as_utc_datetime(event.timestamp) or job.created_at

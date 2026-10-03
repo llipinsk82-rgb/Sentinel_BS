@@ -384,6 +384,11 @@ def _policy_constraints(snapshot: PolicyPanelSnapshot | None, section: str) -> S
         )
         return ScopedPolicyConstraints(available=False, reason=reason)
     policy = snapshot.policy
+    if section in {"files", "services", "git"} and not bool(getattr(policy.features, section)):
+        return ScopedPolicyConstraints(
+            available=False,
+            reason=f"{_HOST_OPERATION_TITLES[section]} disabled by trusted policy",
+        )
     paths = tuple((rule.path, rule.access) for rule in policy.file_ops.paths)
     services = tuple(
         (name, rule.unit, tuple(rule.actions))

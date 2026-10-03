@@ -211,7 +211,7 @@ def test_host_telemetry_is_compact_and_operator_safe() -> None:
     h["telemetry"] = telemetry
     h["telemetry_updated_at"] = updated
 
-    dashboard = build_dashboard_view([h], [])
+    dashboard = build_dashboard_view([h], [], now=updated)
     row = dashboard.hosts[0]
     assert row.os_summary == "Debian GNU/Linux 12 · x86_64"
     assert row.resource_summary == "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk"
@@ -568,3 +568,82 @@ def test_host_card_marks_fresh_stale_and_last_known_telemetry() -> None:
     assert rows["offline"].telemetry_label == "Last known telemetry"
     assert rows["missing"].telemetry_state == "unavailable"
     assert rows["missing"].telemetry_label == "Telemetry unavailable"
+
+
+def test_stale_and_offline_host_cards_hide_telemetry_derived_values() -> None:
+    now = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    rich = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "architecture": "x86_64",
+        "cpu_count": 8,
+        "memory_total_bytes": 8 * 1024**3,
+        "memory_available_bytes": 2 * 1024**3,
+        "storage_total_bytes": 100 * 1024**3,
+        "storage_free_bytes": 40 * 1024**3,
+        "release_id": "a" * 40,
+        "config": {
+            "config_digest": "b" * 64,
+            "allowed_command_count": 7,
+            "allowed_path_count": 4,
+            "allowed_service_count": 3,
+        },
+    }
+    stale = host("stale-rich", "stale-rich", "online")
+    stale["telemetry"] = rich
+    stale["telemetry_updated_at"] = now - timedelta(seconds=45)
+    offline = host("offline-rich", "offline-rich", "offline")
+    offline["telemetry"] = rich
+    offline["telemetry_updated_at"] = now - timedelta(seconds=5)
+
+    rows = {row.host_id: row for row in build_dashboard_view([stale, offline], [], now=now).hosts}
+    for row in rows.values():
+        assert row.os_summary == "—"
+        assert row.resource_summary == "—"
+        assert row.release_short == "—"
+        assert row.policy_digest == "—"
+        assert row.policy_summary == "—"
+        assert row.memory_used_percent is None
+        assert row.storage_used_percent is None
+
+
+def test_activity_pairs_unique_correlation_without_job_id_or_actor_match() -> None:
+    j = job("job-corr", "h1", JobStatus.SUCCESS, stdout="ok")
+    event = AuditEvent(
+        timestamp="2026-09-14T20:00:01+00:00",
+        actor="panel:owner",
+        host_id="h1",
+        operation="exec",
+        args_summary={"command": "hostname"},
+        job_id="",
+        result="success",
+        duration_ms=42,
+        correlation_id=j.correlation_id,
+    )
+    rows = build_activity_rows([j], [event], {"h1": "os1"})
+    assert len(rows) == 1
+    assert rows[0].source == "job+audit"
+    assert rows[0].job_id == "job-corr"
+    assert rows[0].correlation_id == j.correlation_id
+
+
+def test_activity_does_not_pair_ambiguous_correlation_only_evidence() -> None:
+    j = job("job-ambiguous", "h1", JobStatus.SUCCESS)
+    events = [
+        AuditEvent(
+            timestamp=f"2026-09-14T20:00:0{index}+00:00",
+            actor=f"panel:{index}",
+            host_id="h1",
+            operation="exec",
+            args_summary={"index": index},
+            job_id="",
+            result="success",
+            duration_ms=index,
+            correlation_id=j.correlation_id,
+        )
+        for index in (1, 2)
+    ]
+    rows = build_activity_rows([j], events, {"h1": "os1"})
+    assert len(rows) == 3
+    assert sum(row.source == "job" for row in rows) == 1
+    assert sum(row.source == "audit" for row in rows) == 2

@@ -132,7 +132,7 @@ class SnapshotPolicyBackend:
         )
 
 
-def _policy_backend(*, rw: bool = True, service_actions=("status", "restart")) -> SnapshotPolicyBackend:
+def _policy_backend(*, rw: bool = True, service_actions=("status", "restart"), feature_overrides=None) -> SnapshotPolicyBackend:
     paths = [{"path": "/etc", "access": "r"}]
     if rw:
         paths.append({"path": "/opt", "access": "rw"})
@@ -146,11 +146,14 @@ def _policy_backend(*, rw: bool = True, service_actions=("status", "restart")) -
             }
         },
         "features": {
-            "exec": True,
-            "script_run": True,
-            "files": True,
-            "services": True,
-            "git": True,
+            **{
+                "exec": True,
+                "script_run": True,
+                "files": True,
+                "services": True,
+                "git": True,
+            },
+            **(feature_overrides or {}),
         },
     })
     return SnapshotPolicyBackend(config)
@@ -1139,3 +1142,43 @@ def test_scoped_file_copy_allows_read_only_source_to_rw_destination() -> None:
     assert [call[1] for call in operations.calls] == ["host_edit"]
     assert operations.calls[0][2]["path"] == "/etc/source"
     assert operations.calls[0][2]["destination"] == "/opt/dest"
+
+
+def test_scoped_surfaces_fail_closed_when_attested_feature_is_disabled():
+    for section, feature in (("files", "files"), ("services", "services"), ("git", "git")):
+        client = _client(
+            subject="owner-sub",
+            operations=RecordingOperations(),
+            policy_backend=_policy_backend(feature_overrides={feature: False}),
+        )
+        response = client.get(f"/hosts/host-alpha/{section}")
+        assert response.status_code == 200
+        assert "unavailable for this host" in response.text
+        assert 'id="operations-form"' not in response.text
+
+
+def test_scoped_post_rejects_attested_disabled_feature_before_dispatch():
+    operations = RecordingOperations()
+    client = _client(
+        subject="owner-sub",
+        operations=operations,
+        policy_backend=_policy_backend(feature_overrides={"services": False}),
+    )
+    page = client.get("/hosts/host-alpha/services")
+    assert page.status_code == 200
+    # A stale/replayed form must still fail server-side even when the page no longer offers controls.
+    token = _csrf(client.get("/operations").text)
+    response = client.post(
+        "/operations/run",
+        data={
+            "csrf_token": token,
+            "host_id": "host-alpha",
+            "context_host_id": "host-alpha",
+            "host_context": "services",
+            "operation": "host_service",
+            "payload_mode": "advanced",
+            "payload_json": '{"service":"sentinel-agent","action":"status"}',
+        },
+    )
+    assert response.status_code == 400
+    assert operations.calls == []

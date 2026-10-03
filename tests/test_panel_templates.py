@@ -168,3 +168,9 @@ def test_operations_js_filters_attested_service_actions() -> None:
     assert "syncPolicyServiceActions" in script
     assert "data-policy-service-select" in script
     assert "data-policy-service-actions" in script
+
+
+def test_host_card_labels_reported_config_digest_without_claiming_attested_policy_version() -> None:
+    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    assert "Reported config digest" in dashboard
+    assert "Policy version" not in dashboard

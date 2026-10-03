@@ -110,8 +110,9 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert response.status_code == 200
     assert "Alpha" in response.text
     assert "status-online" in response.text
-    assert "Debian GNU/Linux 12 · x86_64" in response.text
-    assert "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk" in response.text
+    assert "Debian GNU/Linux 12 · x86_64" not in response.text
+    assert "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk" not in response.text
+    assert "Telemetry stale" in response.text
     assert "3 warnings" in response.text
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
@@ -307,9 +308,10 @@ def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
     assert f"/policy/{host_id}/commands" not in response.text
     assert "View config" not in response.text
     assert "Edit config" not in response.text
-    assert "3.0 GiB" in response.text
-    assert "40.0 GiB" in response.text
-    assert "abababababab" in response.text
+    assert "3.0 GiB" not in response.text
+    assert "40.0 GiB" not in response.text
+    assert "abababababab" not in response.text
+    assert "Telemetry stale" in response.text
 
 
 def test_host_detail_marks_retained_telemetry_as_stale(panel_fixture):
