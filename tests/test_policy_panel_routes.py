@@ -1039,3 +1039,24 @@ async def test_backend_exposes_rollback_only_when_latest_applied_v2_digest_is_cu
     )
     stale = await HubPolicyPanelBackend(_Service(), _Registry()).snapshot(HOST_ID)
     assert stale.rollback_source_review_id is None
+
+
+def test_policy_page_uses_host_centric_shell_and_keeps_full_policy_contract(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/policy/{HOST_ID}/commands")
+
+    assert page.status_code == 200
+    assert f'/hosts/{HOST_ID}' in page.text
+    assert ">Overview<" in page.text
+    assert ">Policy<" in page.text
+    assert f'/hosts/{HOST_ID}/activity' in page.text
+    assert ">Activity<" in page.text
+    assert 'aria-current="page">Policy</a>' in page.text
+    assert "Policy version aaaaaaaa" in page.text
+    for domain in ("commands", "paths", "services", "capabilities", "limits", "playbooks", "security", "advanced"):
+        assert f'/policy/{HOST_ID}/{domain}' in page.text
+    # This fixture has no Operations backend: do not render dead host-operation links.
+    assert f'/hosts/{HOST_ID}/operations' not in page.text
+    assert f'/hosts/{HOST_ID}/files' not in page.text
+    assert f'/hosts/{HOST_ID}/services' not in page.text
+    assert f'/hosts/{HOST_ID}/git' not in page.text
