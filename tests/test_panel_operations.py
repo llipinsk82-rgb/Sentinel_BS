@@ -873,8 +873,8 @@ def test_host_detail_exposes_capability_derived_local_navigation():
         ("/hosts/host-alpha/files", "Files"),
         ("/hosts/host-alpha/services", "Services"),
         ("/hosts/host-alpha/git", "Git"),
-        ("/policy/host-alpha/commands", "Policy"),
         ("/hosts/host-alpha/activity", "Activity"),
     ):
         assert path in response.text
         assert f">{label}<" in response.text
+    assert "/policy/host-alpha/commands" not in response.text

@@ -9,13 +9,14 @@
   <script src="{{ panel_base }}/static/panel.js" defer></script>
 </head>
 <body>
+  {% set current_path = request.url.path %}
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="{{ panel_base }}/" aria-label="Sentinel_BS hosts">Sentinel_BS</a>
       <nav class="top-nav" aria-label="Panel">
-        <a href="{{ panel_base }}/">Hosts</a>
-        <a href="{{ panel_base }}/activity">Activity</a>
-        <a href="{{ panel_base }}/settings">Settings</a>
+        <a href="{{ panel_base }}/"{% if current_path == panel_base ~ '/' or '/hosts/' in current_path or '/policy/' in current_path %} aria-current="page"{% endif %}>Hosts</a>
+        <a href="{{ panel_base }}/activity"{% if current_path == panel_base ~ '/activity' or current_path == panel_base ~ '/jobs' or current_path == panel_base ~ '/audit' %} aria-current="page"{% endif %}>Activity</a>
+        <a href="{{ panel_base }}/settings"{% if current_path == panel_base ~ '/settings' %} aria-current="page"{% endif %}>Settings</a>
       </nav>
       <div class="topbar-state" aria-label="Hub status"><span class="status-dot status-dot-online"></span><span>Hub</span></div>
     </div>

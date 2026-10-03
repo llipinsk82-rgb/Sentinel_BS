@@ -15,6 +15,7 @@
       {% if row.args_summary %}<pre>{{ row.args_summary | tojson(indent=2) }}</pre>{% endif %}
       {% if row.stdout %}<pre>{{ row.stdout }}</pre>{% endif %}
       {% if row.stderr %}<pre>{{ row.stderr }}</pre>{% endif %}
+      {% if row.truncated %}<p class="output-warning">Output truncated at the configured agent limit.</p>{% endif %}
     </details>
     {% endif %}
   </article>

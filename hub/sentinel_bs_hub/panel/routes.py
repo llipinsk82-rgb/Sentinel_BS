@@ -53,11 +53,13 @@ _PANEL_DIR = Path(__file__).resolve().parent
 
 
 def _template_context(request: Request) -> dict[str, object]:
+    policy_available = getattr(request.app.state, "policy_backend", None) is not None
     policy_can_edit = False
     security = getattr(request.app.state, "policy_security", None)
     subject = request.scope.get("sentinel_bs.panel_subject")
     if (
-        security is not None
+        policy_available
+        and security is not None
         and getattr(security, "mode", "off") == "enabled"
         and isinstance(subject, str)
         and subject
@@ -71,6 +73,7 @@ def _template_context(request: Request) -> dict[str, object]:
     return {
         "panel_base": request.scope.get("root_path", "").rstrip("/"),
         "operations_enabled": getattr(request.app.state, "operations_service", None) is not None,
+        "policy_available": policy_available,
         "policy_can_edit": policy_can_edit,
     }
 

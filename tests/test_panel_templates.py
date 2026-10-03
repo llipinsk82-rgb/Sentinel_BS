@@ -84,9 +84,11 @@ def test_policy_ui_has_no_native_browser_confirmation_primitives() -> None:
 
 
 def test_host_detail_exposes_deep_link_to_policy_manager() -> None:
-    text = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
-    assert "/policy/" in text
-    assert "/commands" in text
+    detail = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
+    nav = (PANEL_DIR / "templates" / "partials" / "host_nav.html").read_text(encoding="utf-8")
+    assert 'include "partials/host_nav.html"' in detail
+    assert "/policy/" in nav
+    assert "/commands" in nav
 
 
 def test_policy_editor_contains_all_domains_and_accessible_state_regions() -> None:
@@ -139,3 +141,9 @@ def test_hosts_template_uses_compact_truthful_host_cards() -> None:
     assert "cpu_percent" not in dashboard
     for label in ("Open host", "Activity", "View config"):
         assert label in dashboard
+
+
+def test_activity_marks_truncated_output_explicitly() -> None:
+    activity = (PANEL_DIR / "templates" / "partials" / "activity_list.html").read_text(encoding="utf-8")
+    assert "row.truncated" in activity
+    assert "Output truncated" in activity

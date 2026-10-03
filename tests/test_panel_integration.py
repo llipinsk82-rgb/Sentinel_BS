@@ -34,7 +34,10 @@ async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> No
         hosts = await client.get("/api/hosts")
 
     assert panel.status_code == 200
-    assert "Dashboard" in panel.text
+    assert "Hosts" in panel.text
+    assert 'href="/panel/" aria-current="page">Hosts</a>' in panel.text
+    assert 'href="/panel/activity">Activity</a>' in panel.text
+    assert 'href="/panel/settings">Settings</a>' in panel.text
     assert operations.status_code == 404
     assert health.status_code == 200
     assert health.json()["ok"] is True

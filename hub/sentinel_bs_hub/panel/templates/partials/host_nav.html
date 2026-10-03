@@ -6,6 +6,6 @@
     {% if 'services' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/services"{% if nav_current == 'services' %} aria-current="page"{% endif %}>Services</a>{% endif %}
     {% if 'git' in nav_capabilities %}<a href="{{ panel_base }}/hosts/{{ nav_host_id }}/git"{% if nav_current == 'git' %} aria-current="page"{% endif %}>Git</a>{% endif %}
   {% endif %}
-  <a href="{{ panel_base }}/policy/{{ nav_host_id }}/commands"{% if nav_current == 'policy' %} aria-current="page"{% endif %}>Policy</a>
+  {% if policy_available %}<a href="{{ panel_base }}/policy/{{ nav_host_id }}/commands"{% if nav_current == 'policy' %} aria-current="page"{% endif %}>Policy</a>{% endif %}
   <a href="{{ panel_base }}/hosts/{{ nav_host_id }}/activity"{% if nav_current == 'activity' %} aria-current="page"{% endif %}>Activity</a>
 </nav>
