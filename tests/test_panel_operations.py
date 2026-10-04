@@ -1202,14 +1202,16 @@ def test_host_targeted_service_post_cannot_strip_context_to_bypass_trusted_featu
     assert operations.calls == []
 
 
-def test_host_detail_does_not_reintroduce_tabs_from_attested_features():
+def test_host_detail_does_not_reintroduce_tabs_or_attest_unused_policy_state():
+    backend = _policy_backend(feature_overrides={"files": False})
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
-        policy_backend=_policy_backend(feature_overrides={"files": False}),
+        policy_backend=backend,
     )
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
+    assert backend.snapshot_calls == 0
     assert 'class="host-nav"' not in response.text
     assert "/hosts/host-alpha/services" not in response.text
     assert "/hosts/host-alpha/git" not in response.text

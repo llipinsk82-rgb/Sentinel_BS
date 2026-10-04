@@ -598,13 +598,11 @@ def build_panel_app(
                     and lifecycle_update_release_id is not None
                     and agent_release_id != lifecycle_update_release_id
                 )
-        nav_snapshot = await _trusted_policy_snapshot(host_id)
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
             {
                 "view": view,
-                "nav_policy_features": _nav_policy_features(nav_snapshot),
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
