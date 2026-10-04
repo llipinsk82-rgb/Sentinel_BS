@@ -143,12 +143,13 @@ def test_hosts_template_uses_compact_truthful_host_cards() -> None:
     assert "policy_digest" in dashboard
     assert "cpu_percent" not in dashboard
     assert "Open host" not in dashboard
-    for label in ("Activity", "View config", "Edit config"):
+    for label in ("Activity", "View config"):
         assert label in dashboard
+    assert "Edit config" not in dashboard
     assert '<details class="host-overflow"' in dashboard
     assert '<summary aria-label="More actions">…</summary>' in dashboard
     assert '/config"' in dashboard
-    assert '/config/edit"' in dashboard
+    assert '/config/edit"' not in dashboard
 
 
 def test_activity_marks_truncated_output_explicitly() -> None:
@@ -169,8 +170,10 @@ def test_host_cards_label_telemetry_freshness_and_use_capability_derived_overflo
     assert "telemetry_label" in dashboard
     assert "telemetry_state" in dashboard
     assert "host.capabilities" in dashboard
-    for label in ("Operations", "Files", "Services", "Git", "Host details"):
+    for label in ("Operations", "Host details"):
         assert label in dashboard
+    for label in ("Files", "Services", "Git"):
+        assert label not in dashboard
     assert "host_exec" not in dashboard
     assert "host_revoke" not in dashboard
     assert "lifecycle_update" not in dashboard
@@ -200,6 +203,14 @@ def test_host_scoped_surfaces_use_simple_workspace_header_without_tab_strip() ->
         assert "host-workspace-header" in source, template.name
         assert 'include "partials/host_nav.html"' not in source, template.name
         assert "Back to Hosts" in source, template.name
+
+
+def test_config_editor_css_is_full_document_sized() -> None:
+    css = (PANEL_DIR / "static" / "panel.css").read_text(encoding="utf-8")
+    assert ".config-yaml" in css
+    assert "min-height:" in css
+    assert "width:100%" in css
+    assert "font-family:" in css
 
 
 def test_canonical_config_template_is_one_yaml_surface_without_policy_tabs() -> None:
