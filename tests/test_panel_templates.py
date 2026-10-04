@@ -238,3 +238,9 @@ def test_activity_is_one_chronological_operator_list_with_deferred_evidence() ->
     assert "row.duration" in rows
     assert "row.host_name" in rows
     assert "row.operation" in rows
+
+
+def test_host_overflow_management_link_never_targets_optional_lifecycle_anchor() -> None:
+    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    assert "Manage host" in dashboard
+    assert "#lifecycle" not in dashboard

@@ -54,7 +54,7 @@
           {% if operations_enabled and 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files">Files</a>{% endif %}
           {% if operations_enabled and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services">Services</a>{% endif %}
           {% if operations_enabled and 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git">Git</a>{% endif %}
-          {% if lifecycle_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#lifecycle">Manage host</a>{% endif %}
+          {% if lifecycle_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}">Manage host</a>{% endif %}
         </div>
       </details>
       <span class="host-card-foot-meta">{{ host.hostname }}{% if host.resource_summary != '—' %} · {{ host.resource_summary }}{% endif %}</span>
