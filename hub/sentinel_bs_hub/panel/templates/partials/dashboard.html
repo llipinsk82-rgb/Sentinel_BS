@@ -43,6 +43,7 @@
     </div>
 
     <div class="host-card-actions">
+      {% set trusted_features = (trusted_policy_features|default({})).get(host.host_id, ()) %}
       <a class="button-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">Activity</a>
       <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config">View config</a>
       {% if policy_available %}<a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config/edit">Edit config</a>{% endif %}
@@ -51,9 +52,9 @@
         <div class="host-overflow-menu">
           <a href="{{ panel_base }}/hosts/{{ host.host_id }}">Host details</a>
           {% if operations_enabled and ('exec' in host.capabilities or 'script_run' in host.capabilities) %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/operations">Operations</a>{% endif %}
-          {% if operations_enabled and 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files">Files</a>{% endif %}
-          {% if operations_enabled and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services">Services</a>{% endif %}
-          {% if operations_enabled and 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git">Git</a>{% endif %}
+          {% if operations_enabled and 'files' in host.capabilities and 'files' in trusted_features %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files">Files</a>{% endif %}
+          {% if operations_enabled and 'services' in host.capabilities and 'services' in trusted_features %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services">Services</a>{% endif %}
+          {% if operations_enabled and 'git' in host.capabilities and 'git' in trusted_features %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git">Git</a>{% endif %}
           {% if lifecycle_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}">Manage host</a>{% endif %}
         </div>
       </details>

@@ -159,6 +159,45 @@ def _dump_section(name: str, value: Any) -> str:
     ).rstrip()
 
 
+def _empty_collection_section(name: str, value: Any) -> tuple[str, ...] | None:
+    if name == "allowed_commands" and not value:
+        return (
+            "allowed_commands: [",
+            "# Example - remove # to enable:",
+            "#  {command: journalctl, allowed_subcommands: [--version], privileged: false}",
+            "]",
+        )
+    if name == "file_ops" and isinstance(value, dict) and not value.get("paths"):
+        return (
+            "file_ops:",
+            "  paths: [",
+            "# Example - remove # to enable:",
+            "#    {path: /var/log, access: r}",
+            "  ]",
+        )
+    if name == "services" and not value:
+        return (
+            "services: {",
+            "# Example - remove # to enable:",
+            "#  nginx: {unit: nginx.service, actions: [status], privileged: false}",
+            "}",
+        )
+    if name == "playbooks" and not value:
+        return (
+            "playbooks: {",
+            "# Example - remove # to enable:",
+            "#  inspect_logs: {",
+            '#    description: "Inspect recent logs.",',
+            '#    when: "Log diagnostics are requested.",',
+            '#    steps: ["Run journalctl."],',
+            "#    requires: [],",
+            "#    notes: []",
+            "#  }",
+            "}",
+        )
+    return None
+
+
 def render_annotated_config(config: AgentConfigV1) -> str:
     payload = config.model_dump(mode="json", exclude_none=False)
     blocks: list[str] = []
@@ -168,10 +207,14 @@ def render_annotated_config(config: AgentConfigV1) -> str:
             "# ============================================================",
             f"# {title}",
             "# ============================================================",
-            _dump_section(name, payload[name]),
         ]
-        example = _SECTION_EXAMPLES.get(name)
-        if example:
-            block.extend(("", *example))
+        empty_collection = _empty_collection_section(name, payload[name])
+        if empty_collection is not None:
+            block.extend(empty_collection)
+        else:
+            block.append(_dump_section(name, payload[name]))
+            example = _SECTION_EXAMPLES.get(name)
+            if example:
+                block.extend(("", *example))
         blocks.append("\n".join(block))
     return "\n\n".join(blocks).rstrip() + "\n"

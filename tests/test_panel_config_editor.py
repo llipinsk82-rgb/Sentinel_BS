@@ -161,3 +161,30 @@ def test_schema_error_reports_safe_field_path_when_available() -> None:
     assert exc_info.value.public_message == "Invalid config"
     assert exc_info.value.path == "features.exec"
     assert str(exc_info.value) == "Invalid config (features.exec)"
+
+
+def _uncomment_enable_examples(raw: str) -> str:
+    result: list[str] = []
+    enabling = False
+    for line in raw.splitlines():
+        if line == "# Example - remove # to enable:":
+            enabling = True
+            result.append(line)
+            continue
+        if enabling and line.startswith("#  "):
+            result.append(line[1:])
+            continue
+        enabling = False
+        result.append(line)
+    return "\n".join(result) + "\n"
+
+
+def test_empty_collection_examples_can_be_uncommented_without_rewriting_parent_keys() -> None:
+    rendered = render_annotated_config(AgentConfigV1())
+
+    parsed = parse_config_yaml(_uncomment_enable_examples(rendered))
+
+    assert [rule.command for rule in parsed.allowed_commands] == ["journalctl"]
+    assert [(rule.path, rule.access) for rule in parsed.file_ops.paths] == [("/var/log", "r")]
+    assert tuple(parsed.services) == ("nginx",)
+    assert tuple(parsed.playbooks) == ("inspect_logs",)

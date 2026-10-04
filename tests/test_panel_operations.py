@@ -1211,3 +1211,37 @@ def test_host_detail_does_not_reintroduce_tabs_from_attested_features():
     assert 'class="host-nav"' not in response.text
     assert "/hosts/host-alpha/services" not in response.text
     assert "/hosts/host-alpha/git" not in response.text
+
+
+def test_dashboard_overflow_hides_specialist_links_disabled_by_trusted_policy():
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=_policy_backend(
+            feature_overrides={"files": False, "services": False, "git": False}
+        ),
+    )
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "/hosts/host-alpha/operations" in response.text
+    assert "/hosts/host-alpha/files" not in response.text
+    assert "/hosts/host-alpha/services" not in response.text
+    assert "/hosts/host-alpha/git" not in response.text
+
+
+def test_dashboard_overflow_hides_policy_scoped_links_when_trusted_policy_is_unavailable():
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=SnapshotPolicyBackend(None),
+    )
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "/hosts/host-alpha/operations" in response.text
+    assert "/hosts/host-alpha/files" not in response.text
+    assert "/hosts/host-alpha/services" not in response.text
+    assert "/hosts/host-alpha/git" not in response.text
