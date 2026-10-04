@@ -116,8 +116,10 @@ class SnapshotPolicyBackend:
     def __init__(self, config: AgentConfigV1 | None, *, editable: bool = True):
         self.config = config
         self.editable = editable
+        self.snapshot_calls = 0
 
     async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+        self.snapshot_calls += 1
         config = self.config
         return PolicyPanelSnapshot(
             host_id=host_id,
@@ -1245,3 +1247,40 @@ def test_dashboard_overflow_hides_policy_scoped_links_when_trusted_policy_is_una
     assert "/hosts/host-alpha/files" not in response.text
     assert "/hosts/host-alpha/services" not in response.text
     assert "/hosts/host-alpha/git" not in response.text
+
+
+def test_dashboard_and_fragment_do_not_attest_policy_for_overflow_links():
+    backend = _policy_backend()
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=backend,
+    )
+
+    dashboard = client.get("/")
+    fragment = client.get("/fragments/dashboard")
+
+    assert dashboard.status_code == 200
+    assert fragment.status_code == 200
+    assert backend.snapshot_calls == 0
+    assert "/hosts/host-alpha/operations" in dashboard.text
+    assert "/hosts/host-alpha/files" not in dashboard.text
+    assert "/hosts/host-alpha/services" not in dashboard.text
+    assert "/hosts/host-alpha/git" not in dashboard.text
+
+
+def test_scoped_operations_exposes_only_trusted_specialist_tool_links():
+    backend = _policy_backend(feature_overrides={"files": True, "services": False, "git": True})
+    client = _client(
+        subject="owner-sub",
+        operations=RecordingOperations(),
+        policy_backend=backend,
+    )
+
+    response = client.get("/hosts/host-alpha/operations")
+
+    assert response.status_code == 200
+    assert backend.snapshot_calls == 1
+    assert "/hosts/host-alpha/files" in response.text
+    assert "/hosts/host-alpha/services" not in response.text
+    assert "/hosts/host-alpha/git" in response.text

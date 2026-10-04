@@ -11,7 +11,18 @@
     <p class="muted mono">{{ scoped_host.host_id }}</p>
     <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
   </div>
-  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a></div>
+  <div class="header-actions">
+    <details class="host-overflow">
+      <summary aria-label="Specialist tools">Tools</summary>
+      <div class="host-overflow-menu">
+        <a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/operations">Operations</a>
+        {% if 'files' in nav_policy_features %}<a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/files">Files</a>{% endif %}
+        {% if 'services' in nav_policy_features %}<a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/services">Services</a>{% endif %}
+        {% if 'git' in nav_policy_features %}<a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/git">Git</a>{% endif %}
+      </div>
+    </details>
+    <a class="button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
+  </div>
 </header>
 {% else %}
 <header class="page-header">

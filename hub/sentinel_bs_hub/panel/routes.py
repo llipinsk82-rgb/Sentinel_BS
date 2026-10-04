@@ -551,34 +551,11 @@ def build_panel_app(
         )
         return _with_security_headers(response)
 
-    async def _dashboard_trusted_policy_features(
-        hosts: Sequence[dict[str, object]],
-    ) -> dict[str, frozenset[str]]:
-        backend = app.state.policy_backend
-        if backend is None:
-            return {}
-        features: dict[str, frozenset[str]] = {}
-        for host in hosts:
-            host_id = str(host.get("host_id") or "")
-            if not host_id:
-                continue
-            try:
-                snapshot = await backend.snapshot(host_id)
-            except PolicyControlUnavailable:
-                continue
-            features[host_id] = _nav_policy_features(snapshot)
-        return features
-
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
         hosts = registry.public_hosts()
         view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
-        trusted_policy_features = await _dashboard_trusted_policy_features(hosts)
-        return _TEMPLATES.TemplateResponse(
-            request,
-            "dashboard.html",
-            {"view": view, "trusted_policy_features": trusted_policy_features},
-        )
+        return _TEMPLATES.TemplateResponse(request, "dashboard.html", {"view": view})
 
     @app.get("/hosts/{host_id}", response_class=HTMLResponse)
     async def host_detail(request: Request, host_id: str):
@@ -1436,12 +1413,7 @@ def build_panel_app(
     async def dashboard_fragment(request: Request):
         hosts = registry.public_hosts()
         view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
-        trusted_policy_features = await _dashboard_trusted_policy_features(hosts)
-        return _TEMPLATES.TemplateResponse(
-            request,
-            "partials/dashboard.html",
-            {"view": view, "trusted_policy_features": trusted_policy_features},
-        )
+        return _TEMPLATES.TemplateResponse(request, "partials/dashboard.html", {"view": view})
 
     @app.get("/fragments/jobs", response_class=HTMLResponse)
     async def jobs_fragment(request: Request):
