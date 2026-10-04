@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}{% if editing %}Edit{% else %}View{% endif %} config: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="config-header">
+  <div>
+    <a class="back-link" href="{{ panel_base }}/">← Back to Hosts</a>
+    <h1>{% if editing %}Edit{% else %}View{% endif %} config — {{ snapshot.display_name }}</h1>
+    <p class="muted mono">{{ snapshot.host_id }}</p>
+  </div>
+  {% if not editing %}
+    {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
+  {% else %}
+    <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">View config</a>
+  {% endif %}
+</header>
+
+<section class="config-meta" aria-label="Config state">
+  <span><strong id="policy-version" data-policy-version>Policy version {{ snapshot.version_label }}</strong></span>
+  <span>{% if snapshot.config_revision %}Config rev {{ snapshot.config_revision }}{% else %}Config rev unavailable{% endif %}</span>
+  {% if host.agent_version %}<span>Agent {{ host.agent_version }}</span>{% endif %}
+</section>
+
+{% if snapshot.read_only_reason %}
+<div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
+  <strong>Read only</strong><span>{{ snapshot.read_only_reason }}</span>
+</div>
+{% endif %}
+
+{% if snapshot.state in ['applied_after_unknown_awaiting_owner_ack', 'conflict_after_unknown_awaiting_owner_resolution'] and snapshot.active_apply_id and csrf_token %}
+<form method="post" action="{{ panel_base }}/policy/{{ snapshot.host_id }}/ack" class="policy-ack-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="apply_id" value="{{ snapshot.active_apply_id }}">
+  {% if snapshot.state == 'conflict_after_unknown_awaiting_owner_resolution' %}
+  <button type="submit" class="button-primary">Resolve reconciliation conflict</button>
+  {% else %}
+  <button type="submit" class="button-primary">Acknowledge reconciled apply</button>
+  {% endif %}
+</form>
+{% endif %}
+
+{% if snapshot.config is none %}
+<section class="config-editor-shell"><p class="policy-empty">No authoritative config is available for this host.</p></section>
+{% elif editing and snapshot.editable and csrf_token %}
+<section class="config-editor-shell">
+  <div class="config-warning" role="note">
+    <strong>Authoritative host config</strong>
+    <span>Review validates the full document and shows the semantic diff before any apply is possible.</span>
+  </div>
+  <form class="config-form" data-config-form data-dirty-config="false"
+        hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/review"
+        hx-target="#policy-review" hx-swap="innerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="config-editor-label" for="config-yaml">YAML</label>
+    <textarea id="config-yaml" class="config-yaml" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
+    <div id="config-validation" class="config-validation" aria-live="polite"></div>
+    <div class="config-actions">
+      <span class="muted" data-dirty-count>Current config loaded</span>
+      <div>
+        <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">Cancel</a>
+        <button type="submit" class="button-primary">Review changes</button>
+      </div>
+    </div>
+  </form>
+</section>
+{% else %}
+<section class="config-editor-shell config-editor-readonly">
+  <pre class="config-yaml-readonly"><code>{{ annotated_config }}</code></pre>
+</section>
+{% endif %}
+
+<div id="policy-review" class="policy-review-slot" aria-live="polite"></div>
+{% if snapshot.editable and snapshot.rollback_source_review_id and csrf_token %}
+<form class="policy-review-actions policy-persistent-rollback"
+      hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/rollback/review"
+      hx-target="#policy-review" hx-swap="innerHTML">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="source_review_id" value="{{ snapshot.rollback_source_review_id }}">
+  <button type="submit" class="button-secondary">Review rollback</button>
+</form>
+{% endif %}
+
+{% if editing and snapshot.editable %}
+<dialog class="policy-dialog" data-config-dirty-dialog>
+  <div class="policy-dialog-card">
+    <h3>Unsaved config changes</h3>
+    <p>You have local YAML edits that have not been reviewed or applied.</p>
+    <div class="policy-dialog-actions">
+      <button type="button" class="button-primary" autofocus data-config-keep>Keep editing</button>
+      <button type="button" class="button-secondary" data-config-discard>Discard changes</button>
+    </div>
+  </div>
+</dialog>
+{% endif %}
+{% endblock %}

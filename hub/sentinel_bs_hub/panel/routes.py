@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
 
-import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +20,7 @@ from sentinel_bs_shared.release_runtime import running_release_id
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
-from .config_editor import parse_config_yaml
+from .config_editor import ConfigEditorError, parse_config_yaml, render_annotated_config
 from .policy_security import (
     PolicyManagerSecuritySettings,
     PolicySecurityError,
@@ -1111,21 +1110,12 @@ def build_panel_app(
             {"job": job},
         )
 
-    @app.get("/policy")
-    async def policy_index(request: Request):
-        hosts = registry.public_hosts()
-        if not hosts:
-            raise HTTPException(status_code=404, detail="no hosts")
-        host_id = str(hosts[0].get("host_id") or "")
-        return RedirectResponse(
-            url=f"{request.scope.get('root_path', '').rstrip('/')}/policy/{host_id}/commands",
-            status_code=307,
-        )
-
-    @app.get("/policy/{host_id}/{domain}", response_class=HTMLResponse)
-    async def policy_page(request: Request, host_id: str, domain: str):
-        if domain not in POLICY_DOMAINS:
-            raise HTTPException(status_code=404, detail="unknown policy domain")
+    async def _config_page_context(
+        request: Request,
+        host_id: str,
+        *,
+        editing: bool,
+    ) -> dict[str, object]:
         hosts = registry.public_hosts()
         host = _find_host(hosts, host_id)
         if host is None:
@@ -1176,7 +1166,6 @@ def build_panel_app(
                     )
 
         csrf_token = None
-
         if (
             security.mode == "enabled"
             and owner
@@ -1189,40 +1178,51 @@ def build_panel_app(
             )
         ):
             csrf_token = issue_csrf_token(security, _request_subject(request))
-        desired_policy_json = (
-            snapshot.policy.model_dump_json(exclude_none=False)
-            if snapshot.policy is not None
-            else ""
-        )
-        desired_config_json = (
-            snapshot.config.model_dump_json(exclude_none=False)
+
+        annotated_config = (
+            render_annotated_config(snapshot.config)
             if snapshot.config is not None
             else ""
         )
-        desired_config_yaml = (
-            yaml.safe_dump(
-                snapshot.config.model_dump(mode="json", exclude_none=False),
-                sort_keys=True,
-                allow_unicode=True,
-            )
-            if snapshot.config is not None
-            else ""
+        return {
+            "host": host,
+            "snapshot": snapshot,
+            "editing": editing,
+            "csrf_token": csrf_token,
+            "annotated_config": annotated_config,
+            "policy_enabled": security.mode == "enabled",
+        }
+
+    @app.get("/hosts/{host_id}/config", response_class=HTMLResponse)
+    async def config_view(request: Request, host_id: str):
+        context = await _config_page_context(request, host_id, editing=False)
+        return _TEMPLATES.TemplateResponse(request, "config.html", context)
+
+    @app.get("/hosts/{host_id}/config/edit", response_class=HTMLResponse)
+    async def config_edit(request: Request, host_id: str):
+        context = await _config_page_context(request, host_id, editing=True)
+        return _TEMPLATES.TemplateResponse(request, "config.html", context)
+
+    @app.get("/policy")
+    async def policy_index(request: Request):
+        hosts = registry.public_hosts()
+        if not hosts:
+            raise HTTPException(status_code=404, detail="no hosts")
+        host_id = str(hosts[0].get("host_id") or "")
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}/config/edit",
+            status_code=307,
         )
-        return _TEMPLATES.TemplateResponse(
-            request,
-            "policy.html",
-            {
-                "host": host,
-                "snapshot": snapshot,
-                "domain": domain,
-                "domains": POLICY_DOMAINS,
-                "csrf_token": csrf_token,
-                "desired_policy_json": desired_policy_json,
-                "desired_config_json": desired_config_json,
-                "desired_config_yaml": desired_config_yaml,
-                "policy_enabled": security.mode == "enabled",
-                "nav_policy_features": _nav_policy_features(snapshot),
-            },
+
+    @app.get("/policy/{host_id}/{domain}", response_class=HTMLResponse)
+    async def policy_page(request: Request, host_id: str, domain: str):
+        if domain not in POLICY_DOMAINS:
+            raise HTTPException(status_code=404, detail="unknown policy domain")
+        if _find_host(registry.public_hosts(), host_id) is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}/config/edit",
+            status_code=307,
         )
 
     if app.state.policy_security.mode == "enabled":
@@ -1238,9 +1238,6 @@ def build_panel_app(
             fields = await _urlencoded_fields(request)
             actor = _mutation_actor(request, fields, app.state.policy_security)
             apply_id = _one_field(fields, "apply_id")
-            domain = _one_field(fields, "domain")
-            if domain not in POLICY_DOMAINS:
-                raise HTTPException(status_code=400, detail="invalid policy domain")
             snapshot = await backend.snapshot(host_id)
             if (
                 snapshot.state not in {
@@ -1254,7 +1251,7 @@ def build_panel_app(
                 raise HTTPException(status_code=409, detail="policy acknowledgement unavailable")
             panel_base = request.scope.get("root_path", "").rstrip("/")
             return RedirectResponse(
-                url=f"{panel_base}/policy/{host_id}/{domain}",
+                url=f"{panel_base}/hosts/{host_id}/config/edit",
                 status_code=303,
             )
 
@@ -1288,6 +1285,22 @@ def build_panel_app(
                     raw_policy = _one_field(fields, "desired_policy_json")
                     desired = PolicyDocumentV1.model_validate_json(raw_policy)
             except (ValidationError, ValueError) as exc:
+                if full_config_yaml and request.headers.get("HX-Request", "").lower() == "true":
+                    error_message = "Invalid config"
+                    error_path = None
+                    if isinstance(exc, ConfigEditorError):
+                        error_message = exc.public_message
+                        error_path = exc.path
+                    return _TEMPLATES.TemplateResponse(
+                        request,
+                        "partials/config_validation.html",
+                        {"error_message": error_message, "error_path": error_path},
+                        status_code=422,
+                        headers={
+                            "HX-Retarget": "#config-validation",
+                            "HX-Reswap": "innerHTML",
+                        },
+                    )
                 detail = "invalid config" if full_config_review else "invalid policy"
                 raise HTTPException(status_code=422, detail=detail) from exc
             try:

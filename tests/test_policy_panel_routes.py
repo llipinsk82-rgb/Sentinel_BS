@@ -14,6 +14,7 @@ from sentinel_bs_hub.panel.policy_backend import HubPolicyPanelBackend
 
 from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.policy_views import (
+    POLICY_DOMAINS,
     PolicyApplyView,
     PolicyDiffRow,
     PolicyPanelSnapshot,
@@ -255,34 +256,37 @@ def _desired_json(backend: _Backend) -> str:
     )
 
 
-def test_policy_mode_off_has_read_only_page_and_no_mutation_routes(tmp_path):
+def test_policy_mode_off_has_read_only_canonical_config_and_no_mutation_routes(tmp_path):
     client, backend = _client(tmp_path, enabled=False)
-    page = client.get(f"/policy/{HOST_ID}/commands")
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert page.status_code == 200
     assert "Policy Manager is disabled" in page.text
     assert "Policy version aaaaaaaa" in page.text
     assert "Config rev 7" in page.text
     assert "Review changes" not in page.text
+    assert 'name="desired_config_yaml"' not in page.text
     assert backend.snapshot_value.policy.allowed_commands[0].command in html.unescape(page.text)
+
+    legacy = client.get(f"/policy/{HOST_ID}/commands", follow_redirects=False)
+    assert legacy.status_code == 307
+    assert legacy.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
     assert client.post(f"/policy/{HOST_ID}/review").status_code in {404, 405}
     assert client.post(f"/policy/{HOST_ID}/apply").status_code in {404, 405}
 
 
-def test_owner_policy_page_renders_compact_editor_and_escapes_hostile_values(tmp_path):
+def test_owner_canonical_config_editor_is_single_surface_and_escapes_hostile_values(tmp_path):
     client, _ = _client(tmp_path)
-    response = client.get(f"/policy/{HOST_ID}/commands")
+    response = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert response.status_code == 200
     assert "Policy version aaaaaaaa" in response.text
     assert "Config rev 7" in response.text
-    assert "Commands" in response.text
-    assert "Paths" in response.text
-    assert "Services" in response.text
-    assert "Capabilities" in response.text
-    assert "Limits" in response.text
+    assert response.text.count('name="desired_config_yaml"') == 1
     assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
     assert "<img src=x onerror=alert(1)>" not in response.text
     assert "Review changes" in response.text
-    assert 'data-policy-editor="commands"' in response.text
+    assert 'data-config-yaml' in response.text
+    for label in ("Commands", "Paths", "Services", "Capabilities", "Limits", "Playbooks", "Security", "Advanced"):
+        assert f">{label}<" not in response.text
 
 
 def test_legacy_host_is_visible_but_read_only_with_reason(tmp_path):
@@ -393,23 +397,29 @@ def test_apply_conflict_preserves_review_and_unknown_never_claims_applied(tmp_pa
     assert "Applied" not in unknown.text
 
 
-def test_owner_editor_exposes_structured_controls_for_every_policy_domain(tmp_path):
+def test_canonical_editor_replaces_structured_policy_domains(tmp_path):
     client, _ = _client(tmp_path)
-    expectations = {
-        "commands": ("data-policy-command", "data-policy-subcommands", 'data-policy-add="command"'),
-        "paths": ("data-policy-path", "data-policy-access", 'data-policy-add="path"'),
-        "services": ("data-policy-service-name", "data-policy-service-unit", 'data-policy-add="service"'),
-        "capabilities": ("data-policy-feature", "exec", "heartbeat"),
-        "limits": ("data-policy-limit", "max_parallel_jobs", "max_timeout_seconds"),
-        "playbooks": ("data-policy-playbook-name", "data-policy-playbook-steps", 'data-policy-add="playbook"'),
-        "security": ("data-policy-trusted-fetch-hosts", "data-policy-security-timeout"),
-        "advanced": ("data-policy-advanced-yaml", "playbooks:", "security:"),
-    }
-    for domain, markers in expectations.items():
-        response = client.get(f"/policy/{HOST_ID}/{domain}")
-        assert response.status_code == 200
-        for marker in markers:
-            assert marker in response.text
+    response = client.get(f"/hosts/{HOST_ID}/config/edit")
+    assert response.status_code == 200
+    assert 'name="desired_config_yaml"' in response.text
+    assert "# COMMANDS" in response.text
+    assert "# FILE ACCESS" in response.text
+    assert "# SERVICES" in response.text
+    assert "# FEATURES" in response.text
+    assert "# LIMITS" in response.text
+    assert "# PLAYBOOKS" in response.text
+    assert "# SECURITY" in response.text
+    for marker in (
+        "data-policy-command",
+        "data-policy-path",
+        "data-policy-service-name",
+        "data-policy-feature",
+        "data-policy-limit",
+        "data-policy-playbook-name",
+        "data-policy-trusted-fetch-hosts",
+        "data-policy-add",
+    ):
+        assert marker not in response.text
 
 
 def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
@@ -565,7 +575,7 @@ def test_owner_ack_requires_owner_origin_and_csrf_then_unlocks_incident(tmp_path
         follow_redirects=False,
     )
     assert accepted.status_code == 303
-    assert accepted.headers["location"].endswith(f"/policy/{HOST_ID}/commands")
+    assert accepted.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
     assert backend.ack_calls == [
         (HOST_ID, "apply-awaiting-ack", "cf-access:owner-sub")
     ]
@@ -629,7 +639,7 @@ def test_owner_can_resolve_divergent_reconciliation_conflict(tmp_path):
         follow_redirects=False,
     )
     assert accepted.status_code == 303
-    assert accepted.headers["location"].endswith(f"/policy/{HOST_ID}/commands")
+    assert accepted.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
     assert backend.ack_calls == [
         (HOST_ID, "apply-divergent", "cf-access:owner-sub")
     ]
@@ -716,7 +726,7 @@ def test_advanced_yaml_renders_and_reviews_full_authoritative_config(tmp_path):
     page = client.get(f"/policy/{HOST_ID}/advanced")
 
     assert page.status_code == 200
-    assert 'data-policy-advanced-yaml' in page.text
+    assert 'data-config-yaml' in page.text
     assert "playbooks:" in page.text
     assert "security:" in page.text
     token = _csrf(page.text)
@@ -956,35 +966,21 @@ def test_applied_legacy_review_does_not_offer_unavailable_rollback(tmp_path):
 
 
 @pytest.mark.parametrize("domain", ["commands", "paths", "services", "capabilities", "limits"])
-def test_all_v2_structured_domains_submit_full_authoritative_config(tmp_path, domain):
-    client, backend = _client(tmp_path)
-    page = client.get(f"/policy/{HOST_ID}/{domain}")
-
-    assert page.status_code == 200
-    assert 'name="desired_config_json"' in page.text
-    assert 'name="desired_policy_json"' not in page.text
-
-    response = client.post(
-        f"/policy/{HOST_ID}/review",
-        data={
-            "csrf_token": _csrf(page.text),
-            "desired_config_json": backend.snapshot_value.config.model_dump_json(exclude_none=False),
-        },
-        headers={"Origin": "https://hub.example"},
-    )
-
-    assert response.status_code == 200
-    assert backend.review_config_calls[-1][1] == backend.snapshot_value.config
-    assert backend.review_calls == []
-
-
-def test_policy_navigation_exposes_all_v2_domains(tmp_path):
+def test_legacy_structured_domains_redirect_to_single_yaml_editor(tmp_path, domain):
     client, _ = _client(tmp_path)
-    page = client.get(f"/policy/{HOST_ID}/commands")
+    response = client.get(f"/policy/{HOST_ID}/{domain}", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
+
+
+def test_canonical_config_page_has_no_policy_domain_navigation(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
 
     assert page.status_code == 200
-    for domain in ("commands", "paths", "services", "capabilities", "limits", "playbooks", "security", "advanced"):
-        assert f'/policy/{HOST_ID}/{domain}' in page.text
+    for domain in POLICY_DOMAINS:
+        assert f'/policy/{HOST_ID}/{domain}' not in page.text
+    assert 'name="desired_config_yaml"' in page.text
 
 
 def test_policy_page_persistently_exposes_rollback_for_current_applied_v2_review(tmp_path):
@@ -1041,22 +1037,103 @@ async def test_backend_exposes_rollback_only_when_latest_applied_v2_digest_is_cu
     assert stale.rollback_source_review_id is None
 
 
-def test_policy_page_uses_host_centric_shell_and_keeps_full_policy_contract(tmp_path):
+def test_canonical_config_page_uses_simple_host_config_shell(tmp_path):
     client, _ = _client(tmp_path)
-    page = client.get(f"/policy/{HOST_ID}/commands")
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
 
     assert page.status_code == 200
-    assert f'/hosts/{HOST_ID}' in page.text
-    assert ">Overview<" in page.text
-    assert ">Policy<" in page.text
-    assert f'/hosts/{HOST_ID}/activity' in page.text
-    assert ">Activity<" in page.text
-    assert 'aria-current="page">Policy</a>' in page.text
+    assert "← Back to Hosts" in page.text
+    assert "Edit config — Alpha" in page.text
     assert "Policy version aaaaaaaa" in page.text
-    for domain in ("commands", "paths", "services", "capabilities", "limits", "playbooks", "security", "advanced"):
-        assert f'/policy/{HOST_ID}/{domain}' in page.text
-    # This fixture has no Operations backend: do not render dead host-operation links.
-    assert f'/hosts/{HOST_ID}/operations' not in page.text
-    assert f'/hosts/{HOST_ID}/files' not in page.text
-    assert f'/hosts/{HOST_ID}/services' not in page.text
-    assert f'/hosts/{HOST_ID}/git' not in page.text
+    assert 'name="desired_config_yaml"' in page.text
+    assert "Overview" not in page.text
+    assert 'aria-current="page">Policy</a>' not in page.text
+    for domain in POLICY_DOMAINS:
+        assert f'/policy/{HOST_ID}/{domain}' not in page.text
+
+
+def test_canonical_config_view_and_edit_routes_use_one_annotated_yaml_surface(tmp_path):
+    client, backend = _client(tmp_path)
+
+    view = client.get(f"/hosts/{HOST_ID}/config")
+    assert view.status_code == 200
+    assert "View config — Alpha" in view.text
+    assert "Policy version aaaaaaaa" in view.text
+    assert "Config rev 7" in view.text
+    assert '<textarea name="desired_config_yaml"' not in view.text
+    assert "# COMMANDS" in view.text
+    assert "# Example - remove # to enable:" in view.text
+
+    edit = client.get(f"/hosts/{HOST_ID}/config/edit")
+    assert edit.status_code == 200
+    assert "Edit config — Alpha" in edit.text
+    assert edit.text.count('name="desired_config_yaml"') == 1
+    assert "Review changes" in edit.text
+    assert "Cancel" in edit.text
+    assert "# COMMANDS" in edit.text
+    assert backend.snapshot_value.config.agent.label == "Alpha"
+
+
+def test_canonical_config_is_read_only_for_non_owner_and_legacy_host(tmp_path):
+    non_owner, _ = _client(tmp_path, subject="not-owner")
+    page = non_owner.get(f"/hosts/{HOST_ID}/config/edit")
+    assert page.status_code == 200
+    assert "Your account has read-only access" in page.text
+    assert 'name="desired_config_yaml"' not in page.text
+    assert "Review changes" not in page.text
+
+    legacy, _ = _client(
+        tmp_path,
+        editable=False,
+        reason="Agent does not support policy_manager_v1",
+    )
+    page = legacy.get(f"/hosts/{HOST_ID}/config/edit")
+    assert page.status_code == 200
+    assert "Agent does not support policy_manager_v1" in page.text
+    assert 'name="desired_config_yaml"' not in page.text
+
+
+def test_all_legacy_policy_gets_redirect_to_canonical_config_edit(tmp_path):
+    client, _ = _client(tmp_path)
+    for domain in POLICY_DOMAINS:
+        response = client.get(f"/policy/{HOST_ID}/{domain}", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
+
+    index = client.get("/policy", follow_redirects=False)
+    assert index.status_code == 307
+    assert index.headers["location"].endswith(f"/hosts/{HOST_ID}/config/edit")
+
+
+def test_htmx_invalid_config_returns_inline_validation_without_echoing_as_html(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
+    token = _csrf(page.text)
+    raw = "agent:\n  label: Alpha\nunknown_field: <script>alert(1)</script>\n"
+
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={"csrf_token": token, "desired_config_yaml": raw},
+        headers={
+            "Origin": "https://hub.example",
+            "HX-Request": "true",
+        },
+    )
+    assert response.status_code == 422
+    assert "Config validation failed" in response.text
+    assert "<script>alert(1)</script>" not in response.text
+
+
+def test_non_htmx_invalid_config_keeps_existing_422_json_contract(tmp_path):
+    client, _ = _client(tmp_path)
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
+    response = client.post(
+        f"/policy/{HOST_ID}/review",
+        data={
+            "csrf_token": _csrf(page.text),
+            "desired_config_yaml": "agent:\n  label: Alpha\nunknown_field: true\n",
+        },
+        headers={"Origin": "https://hub.example"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "invalid config"

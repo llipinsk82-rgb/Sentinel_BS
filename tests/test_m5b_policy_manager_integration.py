@@ -129,14 +129,17 @@ def _hidden(text: str, name: str) -> str:
     return html.unescape(match.group(1))
 
 
-def _config_json(text: str) -> dict[str, object]:
+def _config_yaml(text: str) -> tuple[str, dict[str, object]]:
     match = re.search(
-        r'<textarea name="desired_config_json"[^>]*>(.*?)</textarea>',
+        r'<textarea[^>]*name="desired_config_yaml"[^>]*>(.*?)</textarea>',
         text,
         flags=re.DOTALL,
     )
     assert match is not None
-    return json.loads(html.unescape(match.group(1)))
+    raw = html.unescape(match.group(1))
+    decoded = yaml.safe_load(raw)
+    assert isinstance(decoded, dict)
+    return raw, decoded
 
 
 async def _wait_for_tool_value(
@@ -296,12 +299,12 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                 panel_headers = {"Cf-Access-Jwt-Assertion": "owner-token"}
                 async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as browser:
                     page = await browser.get(
-                        f"/panel/policy/{identity.host_id}/commands",
+                        f"/panel/hosts/{identity.host_id}/config/edit",
                         headers=panel_headers,
                     )
                     assert page.status_code == 200
                     assert "Policy version" in page.text
-                    desired = _config_json(page.text)
+                    _, desired = _config_yaml(page.text)
                     desired["allowed_commands"] = []
 
                     review = await browser.post(
@@ -309,7 +312,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                         headers={**panel_headers, "Origin": "https://hub.example"},
                         data={
                             "csrf_token": _csrf(page.text),
-                            "desired_config_json": json.dumps(desired, separators=(",", ":")),
+                            "desired_config_yaml": yaml.safe_dump(desired, sort_keys=False, allow_unicode=True),
                         },
                     )
                     assert review.status_code == 200

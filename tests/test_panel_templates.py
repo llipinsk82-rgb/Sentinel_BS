@@ -40,7 +40,7 @@ def test_templates_use_only_local_assets_and_safe_rendering():
     non_policy = [
         path
         for path in templates
-        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html"}
+        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html", "config.html"}
     ]
     legacy = "\n".join(path.read_text(encoding="utf-8") for path in non_policy).lower()
     assert "hx-post" not in legacy
@@ -185,3 +185,25 @@ def test_host_scoped_surfaces_share_workspace_header_contract() -> None:
     for template in templates:
         source = template.read_text(encoding="utf-8")
         assert "host-workspace-header" in source, template.name
+
+
+def test_canonical_config_template_is_one_yaml_surface_without_policy_tabs() -> None:
+    page = (PANEL_DIR / "templates" / "config.html").read_text(encoding="utf-8")
+    assert page.count('name="desired_config_yaml"') == 1
+    assert "data-config-form" in page
+    assert "data-config-yaml" in page
+    assert "data-config-dirty-dialog" in page
+    assert "Review changes" in page
+    assert "Cancel" in page
+    assert "policy-tabs" not in page
+    assert 'include "partials/host_nav.html"' not in page
+
+
+def test_panel_js_owns_generic_config_dirty_guard_and_inline_422_swap() -> None:
+    script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
+    assert "data-config-form" in script
+    assert "data-dirty-config" in script
+    assert "data-config-dirty-dialog" in script
+    assert "data-config-discard" in script
+    assert "htmx:beforeSwap" in script
+    assert "422" in script

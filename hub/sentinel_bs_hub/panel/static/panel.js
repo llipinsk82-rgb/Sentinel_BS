@@ -19,6 +19,18 @@
     if (counter) counter.textContent = 'Unsaved policy changes';
   };
 
+  const markConfigDirty = (target) => {
+    const form = target.closest && target.closest('[data-config-form]');
+    if (!form) return;
+    form.setAttribute('data-dirty-config', 'true');
+    const review = document.querySelector('#policy-review');
+    if (review && review.innerHTML.trim()) review.replaceChildren();
+    const validation = document.querySelector('#config-validation');
+    if (validation && validation.innerHTML.trim()) validation.replaceChildren();
+    const counter = form.querySelector('[data-dirty-count]');
+    if (counter) counter.textContent = 'Unsaved config changes';
+  };
+
   const focusPolicyDialog = (root) => {
     const dialog = root.querySelector && root.querySelector('[data-policy-dialog][open]');
     if (!dialog) return;
@@ -110,6 +122,18 @@
   };
 
   let pendingPolicyHref = null;
+  let pendingConfigHref = null;
+
+  const openDirtyConfigGuard = (href) => {
+    const dialog = document.querySelector('[data-config-dirty-dialog]');
+    if (!dialog) return false;
+    pendingConfigHref = href;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    const keep = dialog.querySelector('[data-config-keep]');
+    if (keep) keep.focus();
+    return true;
+  };
 
   const openDirtyPolicyGuard = (href) => {
     const dialog = document.querySelector('[data-policy-dirty-dialog]');
@@ -141,6 +165,13 @@
   document.body.addEventListener('htmx:responseError', showWarning);
   document.body.addEventListener('htmx:sendError', showWarning);
   document.body.addEventListener('htmx:timeout', showWarning);
+  document.body.addEventListener('htmx:beforeSwap', (event) => {
+    const xhr = event.detail && event.detail.xhr;
+    if (xhr && xhr.status === 422 && xhr.getResponseHeader('HX-Retarget') === '#config-validation') {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
   document.body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail && event.detail.successful) clearWarning();
   });
@@ -156,6 +187,12 @@
           const counter = form.querySelector('[data-dirty-count]');
           if (counter) counter.textContent = '';
         }
+        const configForm = document.querySelector('[data-config-form]');
+        if (configForm) {
+          configForm.setAttribute('data-dirty-config', 'false');
+          const counter = configForm.querySelector('[data-dirty-count]');
+          if (counter) counter.textContent = '';
+        }
       }
     }
   });
@@ -168,10 +205,12 @@
   document.body.addEventListener('input', (event) => {
     clearUniqueNameValidity(event.target);
     markPolicyDirty(event.target);
+    markConfigDirty(event.target);
   });
   document.body.addEventListener('change', (event) => {
     clearUniqueNameValidity(event.target);
     markPolicyDirty(event.target);
+    markConfigDirty(event.target);
   });
   document.body.addEventListener('submit', (event) => {
     const form = event.target.closest && event.target.closest('[data-policy-form]');
@@ -303,6 +342,29 @@
       return;
     }
     const link = event.target.closest && event.target.closest('a[href]');
+    const dirtyConfig = document.querySelector('[data-config-form][data-dirty-config="true"]');
+    if (link && dirtyConfig && !link.closest('[data-config-dirty-dialog]')) {
+      if (openDirtyConfigGuard(link.href)) {
+        event.preventDefault();
+        return;
+      }
+    }
+    const configKeep = event.target.closest && event.target.closest('[data-config-keep]');
+    if (configKeep) {
+      const dialog = configKeep.closest('[data-config-dirty-dialog]');
+      if (dialog && typeof dialog.close === 'function') dialog.close();
+      else if (dialog) dialog.removeAttribute('open');
+      pendingConfigHref = null;
+      return;
+    }
+    const configDiscard = event.target.closest && event.target.closest('[data-config-discard]');
+    if (configDiscard) {
+      if (dirtyConfig) dirtyConfig.setAttribute('data-dirty-config', 'false');
+      const href = pendingConfigHref;
+      pendingConfigHref = null;
+      if (href) window.location.assign(href);
+      return;
+    }
     const dirty = document.querySelector('[data-policy-form][data-dirty-policy="true"]');
     if (link && dirty && !link.closest('[data-policy-dirty-dialog]')) {
       if (openDirtyPolicyGuard(link.href)) {
@@ -355,7 +417,8 @@
 
 window.addEventListener("beforeunload", (event) => {
   const dirtyPolicy = document.querySelector("[data-dirty-policy='true']");
-  if (!dirtyPolicy) return;
+  const dirtyConfig = document.querySelector("[data-dirty-config='true']");
+  if (!dirtyPolicy && !dirtyConfig) return;
   event.preventDefault();
   event.returnValue = "";
 });
