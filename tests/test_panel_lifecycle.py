@@ -138,6 +138,7 @@ def test_owner_active_host_gets_explicit_revoke_form() -> None:
 
     assert page.status_code == 200
     assert f'action="/hosts/{HOST_ID}/revoke"' in page.text
+    assert 'id="decommission"' in page.text
     assert 'name="lifecycle_csrf_token"' in page.text
     assert f'name="confirmation" placeholder="REVOKE {HOST_ID}"' in page.text
 
@@ -263,6 +264,7 @@ def test_owner_lifecycle_host_gets_update_form_for_running_hub_release(monkeypat
 
     assert page.status_code == 200
     assert f'action="/hosts/{HOST_ID}/update"' in page.text
+    assert 'id="lifecycle"' in page.text
     assert ("b" * 40) in page.text
     assert 'name="archive_sha256"' in page.text
     assert f'name="confirmation" placeholder="UPDATE {HOST_ID}"' in page.text

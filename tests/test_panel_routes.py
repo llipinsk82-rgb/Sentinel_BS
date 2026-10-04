@@ -260,8 +260,9 @@ def test_activity_routes_merge_job_and_audit_and_escape_output(panel_fixture):
     scoped = client.get(f"/hosts/{host_id}/activity")
     assert scoped.status_code == 200
     assert "Alpha" in scoped.text
-    assert ">Overview<" in scoped.text
-    assert 'aria-current="page">Activity</a>' in scoped.text
+    assert "Back to Hosts" in scoped.text
+    assert ">Overview<" not in scoped.text
+    assert 'class="host-nav"' not in scoped.text
     assert "job-1" in scoped.text
 
     missing = client.get("/hosts/missing-host/activity")

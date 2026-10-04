@@ -915,35 +915,29 @@ def test_host_scoped_post_returns_to_same_surface_after_dispatch():
     assert [call[1] for call in operations.calls] == ["host_exec"]
 
 
-def test_host_detail_exposes_capability_derived_local_navigation():
+def test_host_detail_uses_simple_back_link_without_local_tab_strip():
     client = _client(subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend())
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
-    for path, label in (
-        ("/hosts/host-alpha", "Overview"),
-        ("/hosts/host-alpha/operations", "Operations"),
-        ("/hosts/host-alpha/files", "Files"),
-        ("/hosts/host-alpha/services", "Services"),
-        ("/hosts/host-alpha/git", "Git"),
-        ("/policy/host-alpha/commands", "Policy"),
-        ("/hosts/host-alpha/activity", "Activity"),
+    assert "Back to Hosts" in response.text
+    assert 'class="host-nav"' not in response.text
+    for path in (
+        "/hosts/host-alpha/operations",
+        "/hosts/host-alpha/files",
+        "/hosts/host-alpha/services",
+        "/hosts/host-alpha/git",
+        "/policy/host-alpha/commands",
     ):
-        assert path in response.text
-        assert f">{label}<" in response.text
+        assert path not in response.text
 
 
-def test_host_nav_omits_general_operations_when_host_has_no_exec_or_script_capability():
-    class FilesOnlyRegistry:
-        def public_hosts(self):
-            host = EmptyRegistry().public_hosts()[0]
-            host["capabilities"] = ["files"]
-            return [host]
-
-    client = _client(subject="owner-sub", operations=RecordingOperations(), registry=FilesOnlyRegistry(), policy_backend=_policy_backend())
-    response = client.get("/hosts/host-alpha")
-    assert response.status_code == 200
-    assert "/hosts/host-alpha/operations" not in response.text
-    assert "/hosts/host-alpha/files" in response.text
+def test_scoped_operations_uses_simple_host_header_without_local_tabs():
+    client = _client(subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend())
+    for suffix in ("operations", "files", "services", "git"):
+        response = client.get(f"/hosts/host-alpha/{suffix}")
+        assert response.status_code == 200
+        assert "Back to Hosts" in response.text
+        assert 'class="host-nav"' not in response.text
 
 
 def test_scoped_files_use_attested_policy_to_hide_write_when_no_rw_path():
@@ -1206,7 +1200,7 @@ def test_host_targeted_service_post_cannot_strip_context_to_bypass_trusted_featu
     assert operations.calls == []
 
 
-def test_host_nav_uses_attested_features_not_only_advertised_capabilities():
+def test_host_detail_does_not_reintroduce_tabs_from_attested_features():
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
@@ -1214,6 +1208,6 @@ def test_host_nav_uses_attested_features_not_only_advertised_capabilities():
     )
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
-    assert "/hosts/host-alpha/files" not in response.text
-    assert "/hosts/host-alpha/services" in response.text
-    assert "/hosts/host-alpha/git" in response.text
+    assert 'class="host-nav"' not in response.text
+    assert "/hosts/host-alpha/services" not in response.text
+    assert "/hosts/host-alpha/git" not in response.text

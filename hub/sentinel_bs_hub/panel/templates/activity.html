@@ -11,12 +11,8 @@
     <p class="muted mono">{{ scoped_host.host_id }}</p>
     <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
   </div>
-  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">All hosts</a></div>
+  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a></div>
 </header>
-  {% set nav_host_id = scoped_host.host_id %}
-  {% set nav_capabilities = scoped_host.capabilities if scoped_host.capabilities is defined else [] %}
-  {% set nav_current = 'activity' %}
-  {% include "partials/host_nav.html" %}
 {% else %}
 <header class="page-header">
   <div><p class="eyebrow">Operator history</p><h1>Activity</h1></div>

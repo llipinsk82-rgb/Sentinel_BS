@@ -83,12 +83,12 @@ def test_policy_ui_has_no_native_browser_confirmation_primitives() -> None:
     assert "data-dirty-policy" in text
 
 
-def test_host_detail_exposes_deep_link_to_policy_manager() -> None:
+def test_host_detail_has_no_permanent_local_tab_navigation() -> None:
     detail = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
-    nav = (PANEL_DIR / "templates" / "partials" / "host_nav.html").read_text(encoding="utf-8")
-    assert 'include "partials/host_nav.html"' in detail
-    assert "/policy/" in nav
-    assert "/commands" in nav
+    assert 'include "partials/host_nav.html"' not in detail
+    assert "Back to Hosts" in detail
+    assert 'id="lifecycle"' in detail
+    assert 'id="decommission"' in detail
 
 
 def test_policy_editor_contains_all_domains_and_accessible_state_regions() -> None:
@@ -186,15 +186,17 @@ def test_host_card_labels_reported_config_digest_without_claiming_attested_polic
     assert "Policy version" not in dashboard
 
 
-def test_host_scoped_surfaces_share_workspace_header_contract() -> None:
+def test_host_scoped_surfaces_use_simple_workspace_header_without_tab_strip() -> None:
     templates = (
-        PANEL_DIR / "templates" / "policy.html",
+        PANEL_DIR / "templates" / "host_detail.html",
         PANEL_DIR / "templates" / "operations.html",
         PANEL_DIR / "templates" / "activity.html",
     )
     for template in templates:
         source = template.read_text(encoding="utf-8")
         assert "host-workspace-header" in source, template.name
+        assert 'include "partials/host_nav.html"' not in source, template.name
+        assert "Back to Hosts" in source, template.name
 
 
 def test_canonical_config_template_is_one_yaml_surface_without_policy_tabs() -> None:
