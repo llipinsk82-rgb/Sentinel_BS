@@ -302,12 +302,19 @@ def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
     assert "Settings" in response.text
     assert "Dashboard" not in response.text
     assert 'class="host-card' in response.text
-    assert "Open host" in response.text
+    assert "Open host" not in response.text
     assert f"/hosts/{host_id}/activity" in response.text
+    assert f"/hosts/{host_id}/config" in response.text
     assert f'aria-current="page">Hosts</a>' in response.text
     assert f"/policy/{host_id}/commands" not in response.text
-    assert "View config" not in response.text
-    assert "Edit config" not in response.text
+    assert "View config" in response.text
+    assert "Edit config" not in response.text  # policy backend unavailable in this fixture
+    assert "Operations" not in response.text  # operations backend unavailable in this fixture
+    assert f"/hosts/{host_id}/operations" not in response.text
+    assert "Files" not in response.text
+    assert "Services" not in response.text
+    assert "Git" not in response.text
+    assert "Host details" in response.text
     assert "3.0 GiB" not in response.text
     assert "40.0 GiB" not in response.text
     assert "abababababab" not in response.text

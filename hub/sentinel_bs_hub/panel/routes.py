@@ -57,6 +57,7 @@ def _template_context(request: Request) -> dict[str, object]:
         "panel_base": request.scope.get("root_path", "").rstrip("/"),
         "operations_enabled": getattr(request.app.state, "operations_service", None) is not None,
         "policy_available": getattr(request.app.state, "policy_backend", None) is not None,
+        "lifecycle_available": getattr(request.app.state, "lifecycle_service", None) is not None,
     }
 
 

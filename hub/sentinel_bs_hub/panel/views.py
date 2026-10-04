@@ -45,6 +45,7 @@ class HostRowView:
     agent_version: str
     last_seen: str
     capability_count: int
+    capabilities: tuple[str, ...]
     config_revision: int
     os_summary: str
     resource_summary: str
@@ -434,8 +435,9 @@ def _host_row(
     label_text = str(label) if label not in {None, ""} else None
     hostname = str(host.get("hostname") or "—")
     status = str(host.get("status") or "unknown")
-    capabilities = host.get("capabilities")
-    capability_count = len(capabilities) if isinstance(capabilities, list) else 0
+    raw_capabilities = host.get("capabilities")
+    capabilities = tuple(sorted(str(item) for item in raw_capabilities if isinstance(item, str))) if isinstance(raw_capabilities, list) else ()
+    capability_count = len(capabilities)
     config_revision = host.get("config_revision")
     telemetry = _telemetry_mapping(host)
     telemetry_state, telemetry_label = _telemetry_freshness(host, now=now)
@@ -491,6 +493,7 @@ def _host_row(
         agent_version=str(host.get("agent_version") or "—"),
         last_seen=format_timestamp(host.get("last_seen_at")),  # type: ignore[arg-type]
         capability_count=capability_count,
+        capabilities=capabilities,
         config_revision=int(config_revision) if isinstance(config_revision, int) else 1,
         os_summary=os_summary,
         resource_summary=resource_summary,

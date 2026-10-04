@@ -81,6 +81,13 @@ body{background:var(--bs-canvas);color:var(--bs-text)}
 .host-card-actions .button-link{min-height:29px;padding:0 10px;border:1px solid #304052;background:#16212c;color:#dce7f1;font-size:.7rem}
 .host-card-actions .button-link:first-child{background:#e6eef5;border-color:#e6eef5;color:#0b1218}
 .host-card-foot-meta{margin-left:auto;color:#718296;font-size:.66rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.host-overflow{position:relative}
+.host-overflow>summary{list-style:none;display:grid;place-items:center;min-width:31px;min-height:29px;border:1px solid #304052;border-radius:7px;background:#16212c;color:#dce7f1;font-weight:800;cursor:pointer}
+.host-overflow>summary::-webkit-details-marker{display:none}
+.host-overflow[open]>summary{background:#202d3a}
+.host-overflow-menu{position:absolute;left:0;bottom:calc(100% + 7px);z-index:20;min-width:160px;padding:5px;border:1px solid #314151;border-radius:8px;background:#111a23;box-shadow:0 12px 30px rgba(0,0,0,.32)}
+.host-overflow-menu a{display:block;padding:7px 9px;border-radius:6px;color:#dce7f1;text-decoration:none;font-size:.72rem;white-space:nowrap}
+.host-overflow-menu a:hover,.host-overflow-menu a:focus-visible{background:#1d2a36;color:#fff}
 
 /* Host workspace mirrors the approved dense detail mockup. */
 .host-workspace-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:13px}

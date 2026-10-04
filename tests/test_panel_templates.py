@@ -139,8 +139,13 @@ def test_hosts_template_uses_compact_truthful_host_cards() -> None:
     assert "release_short" in dashboard
     assert "policy_digest" in dashboard
     assert "cpu_percent" not in dashboard
-    for label in ("Open host", "Activity", "View config"):
+    assert "Open host" not in dashboard
+    for label in ("Activity", "View config", "Edit config"):
         assert label in dashboard
+    assert '<details class="host-overflow"' in dashboard
+    assert '<summary aria-label="More actions">…</summary>' in dashboard
+    assert '/config"' in dashboard
+    assert '/config/edit"' in dashboard
 
 
 def test_activity_marks_truncated_output_explicitly() -> None:
@@ -156,11 +161,16 @@ def test_shell_does_not_invent_hub_health_and_uses_english_language() -> None:
     assert 'aria-label="Hub status"' not in base
 
 
-def test_host_cards_label_telemetry_freshness_and_do_not_offer_direct_edit_config() -> None:
+def test_host_cards_label_telemetry_freshness_and_use_capability_derived_overflow() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert "telemetry_label" in dashboard
     assert "telemetry_state" in dashboard
-    assert "Edit config" not in dashboard
+    assert "host.capabilities" in dashboard
+    for label in ("Operations", "Files", "Services", "Git", "Host details"):
+        assert label in dashboard
+    assert "host_exec" not in dashboard
+    assert "host_revoke" not in dashboard
+    assert "lifecycle_update" not in dashboard
 
 
 def test_operations_js_filters_attested_service_actions() -> None:

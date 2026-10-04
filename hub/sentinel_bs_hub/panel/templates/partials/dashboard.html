@@ -43,9 +43,20 @@
     </div>
 
     <div class="host-card-actions">
-      <a class="button-link" href="{{ panel_base }}/hosts/{{ host.host_id }}">Open host</a>
-      <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">Activity</a>
-      {% if policy_available %}<a class="button-link button-link-muted" href="{{ panel_base }}/policy/{{ host.host_id }}/commands">View config</a>{% endif %}
+      <a class="button-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">Activity</a>
+      <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config">View config</a>
+      {% if policy_available %}<a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config/edit">Edit config</a>{% endif %}
+      <details class="host-overflow">
+        <summary aria-label="More actions">…</summary>
+        <div class="host-overflow-menu">
+          <a href="{{ panel_base }}/hosts/{{ host.host_id }}">Host details</a>
+          {% if operations_enabled and ('exec' in host.capabilities or 'script_run' in host.capabilities) %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/operations">Operations</a>{% endif %}
+          {% if operations_enabled and 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files">Files</a>{% endif %}
+          {% if operations_enabled and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services">Services</a>{% endif %}
+          {% if operations_enabled and 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git">Git</a>{% endif %}
+          {% if lifecycle_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#lifecycle">Manage host</a>{% endif %}
+        </div>
+      </details>
       <span class="host-card-foot-meta">{{ host.hostname }}{% if host.resource_summary != '—' %} · {{ host.resource_summary }}{% endif %}</span>
     </div>
   </article>

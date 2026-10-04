@@ -132,8 +132,22 @@ def test_dashboard_sorts_status_then_display_name_and_counts_jobs():
     assert view.failed_jobs == 1
     assert view.hosts[0].display_name == "alpha"
     assert view.hosts[0].capability_count == 1
+    assert view.hosts[0].capabilities == ("exec",)
     assert view.hosts[0].status_class == "status-offline"
 
+
+
+
+def test_host_row_exposes_sorted_capabilities_for_native_overflow() -> None:
+    h = host(
+        "h1",
+        "os1.blackserv.eu",
+        "online",
+        capabilities=["services", "exec", "git", "files", "script_run"],
+    )
+    row = build_dashboard_view([h], []).hosts[0]
+    assert row.capabilities == ("exec", "files", "git", "script_run", "services")
+    assert row.capability_count == 5
 
 def test_unknown_status_is_safe_and_sorted_last():
     view = build_dashboard_view(
