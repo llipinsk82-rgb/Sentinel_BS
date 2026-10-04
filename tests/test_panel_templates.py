@@ -61,11 +61,11 @@ def test_panel_js_has_non_modal_refresh_failure_indicator():
     assert ".refresh-warning" in script
 
 
-def test_policy_templates_are_local_and_never_disable_autoescaping() -> None:
+def test_config_and_review_templates_are_local_and_never_disable_autoescaping() -> None:
     template_paths = [
-        PANEL_DIR / "templates" / "policy.html",
-        PANEL_DIR / "templates" / "partials" / "policy_editor.html",
+        PANEL_DIR / "templates" / "config.html",
         PANEL_DIR / "templates" / "partials" / "policy_review.html",
+        PANEL_DIR / "templates" / "partials" / "config_validation.html",
     ]
     for path in template_paths:
         text = path.read_text(encoding="utf-8")
@@ -74,13 +74,14 @@ def test_policy_templates_are_local_and_never_disable_autoescaping() -> None:
         assert "https://" not in text
 
 
-def test_policy_ui_has_no_native_browser_confirmation_primitives() -> None:
+def test_config_ui_has_no_native_browser_confirmation_primitives() -> None:
     text = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
     assert "confirm(" not in text
     assert "prompt(" not in text
     assert "alert(" not in text
-    assert "data-policy-dialog" in text
-    assert "data-dirty-policy" in text
+    assert "data-config-dirty-dialog" in text
+    assert "data-dirty-config" in text
+    assert "data-dirty-policy" not in text
 
 
 def test_host_detail_has_no_permanent_local_tab_navigation() -> None:
@@ -91,13 +92,15 @@ def test_host_detail_has_no_permanent_local_tab_navigation() -> None:
     assert 'id="decommission"' in detail
 
 
-def test_policy_editor_contains_all_domains_and_accessible_state_regions() -> None:
-    text = (PANEL_DIR / "templates" / "policy.html").read_text(encoding="utf-8")
-    for domain in ("commands", "paths", "services", "capabilities", "limits"):
-        assert f'/{domain}' in text
-    assert 'aria-live="polite"' in text
-    assert 'data-policy-status' in text
-    assert 'data-policy-version' in text
+def test_dead_structured_policy_templates_are_retired_but_review_fragment_remains() -> None:
+    assert not (PANEL_DIR / "templates" / "policy.html").exists()
+    assert not (PANEL_DIR / "templates" / "partials" / "policy_editor.html").exists()
+    assert not (PANEL_DIR / "templates" / "partials" / "host_nav.html").exists()
+    review = (PANEL_DIR / "templates" / "partials" / "policy_review.html").read_text(encoding="utf-8")
+    assert "Review policy changes" in review
+    assert "High-risk expansion" in review
+    assert "Apply policy" in review
+    assert "Review rollback" in review
 
 
 def test_high_risk_confirmation_defaults_focus_to_cancel() -> None:
@@ -107,14 +110,14 @@ def test_high_risk_confirmation_defaults_focus_to_cancel() -> None:
     assert "autofocus" in text
 
 
-def test_policy_page_has_app_owned_unsaved_changes_guard() -> None:
-    page = (PANEL_DIR / "templates" / "policy.html").read_text(encoding="utf-8")
+def test_config_page_has_app_owned_unsaved_changes_guard() -> None:
+    page = (PANEL_DIR / "templates" / "config.html").read_text(encoding="utf-8")
     script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
-    assert "data-policy-dirty-dialog" in page
+    assert "data-config-dirty-dialog" in page
     assert "Keep editing" in page
     assert "Discard changes" in page
-    assert "data-policy-dirty-dialog" in script
-    assert "data-policy-discard" in script
+    assert "data-config-dirty-dialog" in script
+    assert "data-config-discard" in script
 
 
 def test_global_shell_is_host_centric_top_navigation() -> None:

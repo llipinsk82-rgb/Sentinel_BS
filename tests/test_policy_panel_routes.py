@@ -422,7 +422,7 @@ def test_canonical_editor_replaces_structured_policy_domains(tmp_path):
         assert marker not in response.text
 
 
-def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
+def test_panel_js_has_no_structured_policy_editor_code() -> None:
     from pathlib import Path
 
     script = (
@@ -433,21 +433,19 @@ def test_policy_editor_js_serializes_structured_draft_before_review() -> None:
         / "static"
         / "panel.js"
     ).read_text(encoding="utf-8")
-    assert "syncPolicyDraft" in script
-    assert "JSON.parse" in script
-    assert "data-policy-add" in script
-    assert "data-policy-remove" in script
-    assert "data-policy-limit" in script
-    assert "Object.create(null)" in script
-    assert "seenServiceNames.has(name)" in script
-    assert "Object.defineProperty(services, name" in script
-    assert "Duplicate service name" in script
-    assert "syncPolicyDraft(form)" in script
-    assert "catch (error)" in script
-    assert "event.preventDefault()" in script
-    assert "form.reportValidity()" in script
-    assert "setCustomValidity('')" in script
-    assert "data-policy-service-name" in script
+    for marker in (
+        "syncPolicyDraft",
+        "data-policy-add",
+        "data-policy-remove",
+        "data-policy-limit",
+        "data-policy-service-name",
+        "data-policy-playbook-name",
+        "data-policy-trusted-fetch-hosts",
+        "data-dirty-policy",
+    ):
+        assert marker not in script
+    assert "data-config-form" in script
+    assert "data-dirty-config" in script
 
 
 def test_applied_state_updates_trusted_policy_version_oob(tmp_path):
@@ -800,7 +798,7 @@ def test_structured_playbooks_and_security_review_full_config(tmp_path):
     assert backend.review_config_calls[0][2] == "cf-access:owner-sub"
 
 
-def test_policy_editor_js_serializes_playbooks_and_security_into_full_config() -> None:
+def test_config_editor_uses_yaml_without_hidden_structured_json_frontend() -> None:
     from pathlib import Path
 
     script = (
@@ -811,14 +809,10 @@ def test_policy_editor_js_serializes_playbooks_and_security_into_full_config() -
         / "static"
         / "panel.js"
     ).read_text(encoding="utf-8")
-
-    assert 'textarea[name="desired_config_json"]' in script
-    assert "data-policy-playbook-name" in script
-    assert "data-policy-playbook-steps" in script
-    assert "data-policy-trusted-fetch-hosts" in script
-    assert "data-policy-security-timeout" in script
-    assert "draft.playbooks" in script
-    assert "draft.security.trusted_fetch_hosts" in script
+    assert 'textarea[name="desired_config_json"]' not in script
+    assert "draft.playbooks" not in script
+    assert "draft.security.trusted_fetch_hosts" not in script
+    assert "data-config-form" in script
 
 
 def test_applied_full_config_review_exposes_rollback_review_action(tmp_path):

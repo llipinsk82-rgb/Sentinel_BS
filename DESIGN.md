@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: "Sentinel_BS"
-description: "Compact technical operations console for controlling and observing Sentinel_BS hosts without obscuring risk, state, or provenance."
+description: "Small-fleet operations console inspired by SentinelX simplicity: truthful host cards, one YAML config editor, and explicit safety gates."
 colors:
   background: "#0D1117"
   surface: "#11161D"
@@ -19,8 +19,6 @@ colors:
   warningBorder: "#7B6530"
   dangerBg: "#3B2025"
   dangerBorder: "#743B42"
-  neutralBg: "#292E36"
-  neutralBorder: "#545B66"
 typography:
   sans:
     fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
@@ -34,14 +32,13 @@ spacing:
   page: "1.75rem"
   section: "1.25rem"
   controlGap: "0.625rem"
-  compactCellY: "0.625rem"
 components:
   topNav: {}
   hostCard: {}
+  overflowMenu: {}
+  configEditor: {}
   activityRow: {}
   statusPill: {}
-  dataTable: {}
-  field: {}
   button: {}
   dialog: {}
   banner: {}
@@ -50,150 +47,148 @@ components:
 
 # Sentinel_BS Design System
 
-## Overview
+## North star
 
-### Creative North Star
+Sentinel_BS is a private console for a fleet of roughly four to five hosts. Its UI follows the useful part of SentinelX: **few surfaces, obvious actions, one clear working area, no dashboard theatre**. The panel should look like an operator tool, not an enterprise suite assembled from every backend capability.
 
-Sentinel_BS should feel like a well-engineered cockpit from a premium technical product: dense enough for an operator, quiet enough to scan under pressure, and explicit whenever an action changes capability or privilege. The visual shorthand is **“BMW, not Boeing”**: precise instrumentation and strong hierarchy without walls of gauges, ornamental dashboards, or controls that compete for attention.
+The product remains technically powerful because the backend retains Operations, Files, Services, Git, Policy review/apply, audit, lifecycle and recovery. The frontend deliberately exposes those capabilities only when they help the current task.
 
-### Product context and register
+## Global information architecture
 
-- **Audience and primary job:** owner/operator and trusted technical administrators managing Sentinel_BS hosts, jobs, audit history, and policy configuration.
-- **Target market(s):** internal BlackServ infrastructure; this is not a public consumer surface.
-- **Locale and language policy:** current shell may contain Polish operator copy and English technical nouns. Technical identifiers, command names, systemd unit names, paths, capability keys, status values, and config keys remain verbatim. Product copy should be concise Polish where the operator is making a decision.
-- **Usage scene:** frequent desktop administration with occasional mobile inspection and bounded corrections. Operators may be under incident pressure; visual ambiguity is a safety defect.
-- **Register:** product/admin. Brand expression is subordinate to task clarity.
-- **Memorable signature:** compact dark technical surfaces with mono identifiers and highly legible risk-state framing.
-- **Restraint:** no decorative gradients, oversized cards, chart-first dashboards, glass effects, ornamental shadows, or animated chrome.
-- **Anti-references:** aircraft-style control walls, generic SaaS “card soup”, wizard-heavy cloud consoles, and security products that hide important consequences behind icon-only controls.
-- **Token ownership/runtime mapping:** the existing runtime CSS in `hub/sentinel_bs_hub/panel/static/panel.css` remains canonical for M5B implementation. This file mirrors the accepted M5A visual system and defines the intended Policy Manager extension. If a system token changes during implementation, CSS and this file must change in the same commit.
+Persistent navigation is exactly:
 
-## Colors
+`Hosts | Activity | Settings`
 
-Sentinel_BS is dark-first. Hierarchy comes from small tonal steps and borders, not heavy elevation.
+There is no persistent host-local tab strip. In particular, the normal UI does **not** show a permanent `Overview / Operations / Files / Services / Git / Policy / Activity` row.
 
-- `background` is the page canvas.
-- `surface` and `surfaceRaised` separate navigation, tables, forms, and dialogs.
-- `surfaceMuted` supports table headers and read-only metadata.
-- `border` is the default structural separator; `borderStrong` is reserved for active controls and important boundaries.
-- `text`, `textMuted`, and `textSubtle` define three text levels. Important risk copy must never use the subtle level.
-- Success, warning, and danger colors are semantic only. They always appear with text/icon/shape, never as color-only communication.
-- Permission expansion uses **warning** as its base state; clearly privileged or broadly scoped expansion may escalate to **danger** inside the confirmation surface.
-- Permission reduction is neutral or informational unless it is expected to interrupt critical operation.
-- Keyboard focus uses `focus` and must remain visible against every interactive surface.
+The normal path is:
 
-## Typography
+`Hosts -> direct host action -> focused surface -> Back to Hosts`
 
-Body and control text use the existing sans stack. Technical values use the mono stack.
+### Hosts
 
-- Page title: compact, approximately the current M5A `1.65rem` scale.
-- Section headings: around `1rem`, semibold/bold, no oversized marketing hierarchy.
-- Tables and policy lists: dense `0.80–0.86rem` text.
-- Labels and metadata: `0.70–0.76rem`, with uppercase only for short structural labels such as `CURRENT REVISION`.
-- Commands, paths, units, capability keys, revision IDs, job IDs, and literal config values use mono.
-- Long paths and identifiers wrap or expose a full-value detail affordance. Do not rely on hover-only tooltips.
+Hosts is the landing page and primary fleet view. Each host is one compact truthful card/row containing only real registry or fresh telemetry facts. Primary actions are:
 
-## Layout
+- `Activity`
+- `View config`
+- `Edit config` when the Policy backend makes editing available
+- `…` for low-frequency/specialist tools
 
-Desktop uses a compact persistent top navigation with `Hosts`, `Activity`, and `Settings`. The landing surface is the small-fleet Hosts view; choosing a host establishes context for `Overview`, `Operations`, `Files`, `Services`, `Git`, `Policy`, and `Activity`. The shell must remain practical for 4-5 hosts at 1920x1080 without pretending to be a hyperscale console.
+`Open host` is not a peer primary action. Host details remain available under overflow as a compatibility/low-frequency surface.
 
-Host cards expose only truthful current/last-known registry and telemetry facts. CPU is a count unless a real utilization source is added; RAM/disk usage bars may be derived from current total/free values. Missing or stale telemetry is explicit and never synthesized.
+The native overflow menu may expose `Operations`, `Files`, `Services`, `Git`, and host management only when corresponding runtime capability/service context makes the link meaningful. Menu visibility is presentation only; backend authorization and trusted Policy constraints remain authoritative.
 
-The Policy Manager page uses three vertical bands inside the selected-host shell:
+### Config
 
-1. **Context bar** — host identity, connectivity/state, current config revision, last refresh, and page-level actions.
-2. **Policy navigation** — Commands, Paths, Services, Capabilities, Limits. On desktop this is a compact horizontal segmented/tab-like route navigation or narrow local rail; implementation should choose the smallest option that preserves deep links and route state.
-3. **Single active editor** — one policy domain at a time, with current rows and local pending edits. The user should never face five full forms at once.
+Config is the main host-configuration experience.
 
-Desktop content width should stay compatible with existing M5A tables. Use natural document scrolling; do not introduce page-level `100vh`/`overflow:hidden` just to contain a table.
+Canonical routes are:
 
-Mobile transforms the global top navigation into an accessible compact navigation pattern and local host/policy navigation into a horizontally scrollable route row or compact select only if authored consistently. Host cards and policy rows stack when comparison is not essential; command/service/action matrices may keep horizontal scroll where relationships matter. No field, action, revision, scope, or risk signal may disappear on mobile.
+- `/hosts/{host_id}/config` — read-only View config
+- `/hosts/{host_id}/config/edit` — Edit config when allowed
 
-The apply/review action area may be sticky on desktop while the active editor is dirty, but it must not obscure focused content and must become flow-based/static when the mobile virtual keyboard is open.
+The editor is intentionally **one large annotated YAML document** representing the complete `AgentConfigV1`. This replaces the former Commands/Paths/Services/Capabilities/Limits/Playbooks/Security/Advanced tab set.
 
-## Elevation & Depth
+The document uses deterministic section headings such as:
 
-Flat by default. Use border and tonal contrast before shadow.
+- `# COMMANDS`
+- `# FILE ACCESS`
+- `# SERVICES`
+- `# FEATURES`
+- `# LIMITS`
+- `# PLAYBOOKS`
+- `# SECURITY`
 
-- Sidebar, tables, editor panels, banners, and diff regions use border-separated surfaces.
-- Dialogs may use a modest overlay plus one raised surface.
-- Sticky review/apply bars require an opaque background and top border; they must not look like floating marketing cards.
-- No glass blur, glow, neon outlines, or decorative shadow stacks.
+Useful optional examples are commented with `#`. Removing the comments makes a valid example part of the submitted semantic config; leaving comments intact changes nothing.
 
-## Shapes
+The config page has one decision path: edit YAML -> `Review changes` -> semantic diff/risk review -> explicit Apply when permitted. `Cancel` is visually secondary. There is no auto-save.
 
-- Standard controls: `DEFAULT` radius.
-- Larger panels/dialogs: `md` radius.
-- Status pills are fully rounded only because they encode state; normal buttons are not pills.
-- Table cells and list rows remain rectangular inside a rounded outer frame.
-- Risk banners use the same radius family as existing cards; risk is communicated by semantic border/background and wording, not exaggerated shape.
+### Activity
 
-## Components
+Activity is one chronological operator list, not a second dashboard. The primary row emphasizes time, operation, host, result, duration and actor. Job/correlation IDs, args, stdout/stderr and other evidence live inside an expandable `Technical details` disclosure.
 
-### Foundational visual states
+Jobs and Audit storage/provenance are unchanged. Rows may be associated only by real job/correlation evidence.
 
-All interactive components support default, hover, focus-visible, active, disabled, busy, error, and read-only where relevant.
+### Specialist tools
 
-- Busy state reserves dimensions and does not shift the label.
-- Disabled controls use real disabled semantics and include a visible reason when the action is unavailable due to host state, stale revision, validation, or applying/conflict state.
-- Background refresh never blanks working content. Existing content remains visible with a compact degraded/stale indicator.
-- Loading regions reserve stable geometry. Skeletons are not required.
+Operations, Files, Services and Git are focused specialist pages reached from a host overflow menu. They use the same broker, trusted Policy scope, validation, CSRF/Origin checks and mutation confirmation as before. They do not gain their own permanent navigation system.
 
-### Buttons and actions
+Low-frequency update/revoke controls remain on the compatibility host-details surface and are reached from overflow. They are never direct host-card mutation buttons.
 
-- One primary decision per region.
-- Primary safe action: high-contrast light button matching M5A.
-- Secondary actions: outline/ghost.
-- Permission expansion confirmation: warning emphasis; privileged/broad expansion uses danger emphasis inside confirmation only.
-- Removal/restriction actions remain neutral/outline unless they are operationally disruptive.
-- Use explicit verbs: `Review changes`, `Apply policy`, `Discard changes`, `Reload revision`, `Add command`, `Add path`, `Add service`.
-- Never use generic `OK`, `Submit`, or icon-only destructive actions.
+## Visual language
 
-### Navigation and data display
+Dark navy/charcoal surfaces, thin neutral borders and compact spacing are canonical. Green/amber/red are status and risk accents only.
 
-- Global navigation is `Hosts`, `Activity`, `Settings`; legacy Jobs/Audit/Operations routes may remain only as compatibility/deep-link surfaces.
-- Host-local navigation is capability-derived: `Overview`, `Operations`, `Files`, `Services`, `Git`, `Policy`, `Activity`.
-- Current global and local routes are visibly marked.
-- Policy domain navigation is deep-linkable and preserves the selected host.
-- Tables use semantic HTML and visible horizontal overflow where needed.
-- `config revision` is first-class metadata: always visible near host identity and again in the review/apply surface.
-- Diff uses a dedicated compact panel with Added / Removed / Changed grouping. Raw YAML is optional diagnostic detail, never the primary diff.
+Do not use:
 
-### Forms and overlays
+- gradients or glass effects;
+- large hero KPI cards;
+- decorative charts or fake history;
+- colored whole-card backgrounds for ordinary online state;
+- icon-only destructive actions;
+- multiple nested navigation bars;
+- fake CPU utilization, fake 24h statistics or synthesized telemetry.
 
-- Product forms use `novalidate`; validation is app-owned.
-- Native text inputs and numeric inputs are preferred for simple fields. Native select is acceptable only where platform-owned popup behavior is acceptable; otherwise use an established accessible authored select in a future shared primitive.
-- Permission-changing confirmation uses an app-owned dialog, never browser `confirm()`.
-- Serious permission expansion opens with focus on `Cancel`, not `Apply`.
-- Mutation failure stays in the review/dialog context; do not close and then show a transient toast.
-- Success may use a compact inline status and/or toast, but the new revision displayed on the page is the durable proof.
+CPU is a count unless a real utilization source exists. RAM/disk percentages may be derived only from current total/free telemetry. Missing or stale values remain explicitly unknown/stale.
 
-### Iconography
+## Typography and technical data
 
-No new icon library is required for M5B. Text labels are mandatory for core policy actions. If icons are introduced later, use a single simple outline family and keep icons supplementary.
+Body/control copy uses the sans stack. IDs, digests, release IDs, commands, paths and YAML use the mono stack. Technical values must remain selectable and must wrap or expose their full value without hover-only discovery.
 
-### Motion
+Titles stay compact. The hierarchy comes from spacing, weight and borders rather than oversized typography.
 
-Motion is functional only: short state transitions and dialog appearance. No continuously animated status. Respect reduced motion. Applying state may use a small indeterminate indicator, not fake percentage progress.
+## Interaction rules
 
-### Content and data visualization
+One primary decision per region. Safe navigation uses standard high-contrast/secondary buttons. Mutations are never hidden behind a generic `Save`.
 
-Policy UX uses direct technical language:
+Config editing uses:
 
-- `Privileged` means root/helper execution context; do not euphemize it.
-- `Read only` / `Read & write` instead of abstract permission codes in primary copy; retain `r` / `rw` as technical secondary text.
-- `Expands access` and `Reduces access` are explicit diff classifications.
-- Limits always show units (`seconds`, `bytes`, `jobs`).
-- Risk explanations name the exact rule and host scope.
+- `Review changes`
+- `Cancel`
+- semantic review/diff
+- `Apply policy` only from the review surface
+- app-owned high-risk confirmation with initial focus on `Cancel`
+- app-owned dirty-navigation guard
 
-## Do's and Don'ts
+Native browser `alert()`, `confirm()` and `prompt()` are forbidden.
 
-- **Do:** keep one policy domain active at a time and make the current host + revision impossible to miss.
-- **Do:** show the exact diff and risk classification before any apply.
-- **Do:** preserve readable current policy while refresh/apply work is pending.
-- **Do:** keep technical literals copyable/selectable and visually distinct in mono.
-- **Don't:** expose raw YAML as the default editor.
-- **Don't:** auto-save policy changes.
-- **Don't:** hide permission expansion inside a generic Save button.
-- **Don't:** use five dashboard columns of cards when a compact list/table communicates the same information better.
-- **Don't:** let mobile hide actions, revision, scope, or risk information.
+Review/apply security is not simplified with the UI. The following remain mandatory:
+
+- Cloudflare Access owner authorization where required;
+- CSRF validation;
+- exact Origin validation;
+- strict `AgentConfigV1` parsing/validation;
+- root-attested full `config_digest` as the trusted Policy version;
+- compare-and-swap conflict handling;
+- semantic risk classification;
+- explicit high-risk confirmation;
+- uncertain-outcome reconciliation;
+- audit evidence and rollback.
+
+A runtime `config_revision` is telemetry, not the trusted Policy/CAS authority.
+
+## Config validation and failure states
+
+The textarea is the operator's draft. Invalid YAML, duplicate keys, oversized input or schema-invalid values fail closed.
+
+For HTMX review failures, inline validation updates without replacing the textarea, so the exact draft remains available for correction. Raw parser exceptions and unsafe input are never reflected as HTML.
+
+For non-HTMX callers, the existing HTTP error contract remains intact.
+
+A successful review does not mean applied. An applied state is shown only after the existing backend flow confirms the expected root-attested digest.
+
+## Responsive behavior
+
+The same three global destinations and every required action remain reachable on mobile. Host cards stack rather than hiding data. Overflow remains keyboard/touch reachable. The YAML editor uses natural document scrolling and a practical minimum height; it must not be trapped inside a viewport-height shell.
+
+Risk, trusted Policy version, runtime revision and validation state must remain visible at narrow widths. No safety information disappears to achieve a compact layout.
+
+## Accessibility
+
+Keyboard focus must remain visible. Native disclosure controls are preferred for simple overflow/evidence interactions. Dialog focus is managed by the app; serious confirmation starts on `Cancel`. Status must never be communicated by color alone. All controls have text or accessible names.
+
+## Do / Don't
+
+**Do** keep Hosts simple, use one YAML config surface, expose specialist tools only when needed, preserve exact semantic review evidence, and distinguish fresh telemetry from stale/unknown data.
+
+**Don't** reintroduce Policy-domain tabs, permanent host tabs, card-level raw mutations, auto-save, force overwrite, fake telemetry, or a separate frontend schema that diverges from `AgentConfigV1`.

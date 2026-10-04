@@ -1,241 +1,175 @@
 # Sentinel_BS UX Contract
 
-## Product context
+## Product contract
 
-- **Audience:** owner/operator and trusted technical administrators.
-- **Primary jobs:** inspect fleet state, diagnose jobs/audit, and intentionally change host policy without silently broadening access or overwriting a newer config.
-- **Target market:** internal BlackServ infrastructure.
-- **Active locales:** current operator UI may mix concise Polish decision copy with English technical nouns/identifiers. Literal system values are never translated.
-- **Timezone/calendar policy:** operational timestamps remain UTC and use the existing M5A `YYYY-MM-DD HH:MM:SSZ` convention.
-- **Accessibility target:** WCAG 2.2 AA baseline for keyboard, focus, semantics, contrast, touch target sizing, zoom/reflow, and screen-reader naming.
+Sentinel_BS is a small-fleet operations console for the BlackServ environment. The operator should be able to understand the fleet, inspect activity, edit a host configuration and reach specialist tools without navigating a large admin suite.
 
-## Business-context sources
+The UI is intentionally simple; security is not. Backend authorization, Policy enforcement, root attestation, audit and rollback remain authoritative.
 
-This contract records UI consequences only. Security and policy behavior remains owned by code/spec sources.
+Operational timestamps remain UTC. Technical names, IDs, paths, config keys, commands and status values remain literal. Accessibility target is WCAG 2.2 AA baseline for keyboard/focus, semantics, contrast, zoom/reflow and screen-reader naming.
 
-| Domain / scope | Authoritative source | Source type | Reviewed date |
-|---|---|---|---|
-| Agent policy model | `agent/sentinel_bs_agent/policy.py` | Domain/security policy implementation | 2026-09-15 |
-| Config schema and validation | `agent/sentinel_bs_agent/config.py` | Config contract | 2026-09-15 |
-| Production policy examples | `config/production/*.yaml` | Maintained deployment config | 2026-09-15 |
-| Service/action examples | `config/examples/vps.yaml` | Maintained example config | 2026-09-15 |
-| Existing panel behavior | `docs/superpowers/specs/2026-09-14-m5a-web-panel-design.md` | Approved UX/architecture spec | 2026-09-15 |
-| Existing panel implementation | `hub/sentinel_bs_hub/panel/*` | Runtime implementation evidence | 2026-09-15 |
-| M5B Policy Manager UX | `docs/superpowers/specs/2026-09-15-m5b-policy-manager-ux-design.md` | Approved UX specification | 2026-09-15 |
+## Canonical navigation
 
-## Visual contract
+Persistent global navigation is exactly:
 
-- **Project `DESIGN.md`:** `DESIGN.md`.
-- **Token ownership model:** existing runtime CSS remains canonical; `DESIGN.md` mirrors accepted values and rationale.
-- **Runtime source:** `hub/sentinel_bs_hub/panel/static/panel.css`.
-- **Mapping rule:** any durable token change updates runtime CSS and `DESIGN.md` in the same implementation changeset.
-- **Supported theme:** dark-first current Sentinel_BS panel. No theme switch is introduced by M5B.
-- **Design review policy:** new policy UI must look native to the M5A shell; no local rebrand or standalone component language.
+`Hosts | Activity | Settings`
 
-## Canonical UI Map
+There is no persistent host-local navigation row and no Policy-domain tab row.
 
-| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
-|---|---|---|---|---|
-| Global navigation | route-backed top navigation | this contract + host-centric panel spec | Hosts / Activity / Settings | route + keyboard + mobile |
-| Host navigation | route-backed selected-host navigation | this contract + host-centric panel spec | Overview / Operations / Files / Services / Git / Policy / Activity | capability + route + keyboard |
-| Policy domain navigation | route-backed policy navigation | this contract + M5B spec | Commands / Paths / Services / Capabilities / Limits / Playbooks / Security / Advanced | route + keyboard + mobile |
-| Host card | truthful small-fleet status surface | this contract + host-centric panel spec | online / stale / attention / offline | view-model + rendering |
-| Activity row | unified job/audit operator evidence | this contract + host-centric panel spec | paired / job-only / audit-only | provenance + escaping |
-| Select/Listbox | native select where platform popup is acceptable; otherwise future shared authored primitive | this contract | native / authored | keyboard + popup when authored |
-| Form | shared Policy Editor behavior defined here | this contract + M5B spec | domain editor / review | validation + failure recovery |
-| Scrollbar | global panel stylesheet | `DESIGN.md` | geometry exceptions only | computed style/browser QA |
-| Toast/status | one panel-level live status behavior; durable mutation state remains inline | this contract | success / warning / error / info | live-region test |
-| CRUD-like policy mutation | Policy Manager review/apply flow | this contract + M5B spec | add / edit / remove / toggle / numeric change | full-flow + conflict E2E |
-| Confirmation | app-owned Policy Change dialog | this contract + M5B spec | expansion / high-risk expansion | focus + keyboard + failure E2E |
-| Diff | shared semantic Policy Diff presentation | this contract + M5B spec | added / removed / changed | deterministic view-model tests |
+Canonical user-facing routes:
 
-No table multi-selection, date input, bulk mutation, drag/reorder, or auto-save is part of M5B Policy Manager unless a later spec explicitly adds it.
+| Surface | Route | Contract |
+|---|---|---|
+| Hosts | `/` | compact small-fleet cards using truthful registry/telemetry state |
+| Activity | `/activity` | one chronological operator list |
+| Settings | `/settings` | real, non-secret Hub/panel facts only |
+| Host Activity | `/hosts/{host_id}/activity` | same Activity list filtered to one host |
+| View config | `/hosts/{host_id}/config` | read-only annotated full config |
+| Edit config | `/hosts/{host_id}/config/edit` | one annotated YAML editor when mutation is allowed |
+| Host details | `/hosts/{host_id}` | compatibility/low-frequency host and lifecycle surface |
+| Operations | `/hosts/{host_id}/operations` | specialist tool reached from overflow |
+| Files | `/hosts/{host_id}/files` | specialist tool reached from overflow |
+| Services | `/hosts/{host_id}/services` | specialist tool reached from overflow |
+| Git | `/hosts/{host_id}/git` | specialist tool reached from overflow |
 
-## Component behavior
+Legacy GET `/policy/{host_id}/{domain}` routes redirect to canonical Edit config. `/policy` redirects to the first host's canonical Edit config. Legacy mutation endpoints remain the backend review/apply mechanism and are not promoted as navigation.
 
-| Component | Default | Hover | Focus | Active | Disabled | Busy | Error |
-|---|---|---|---|---|---|---|---|
-| Primary button | high-contrast safe action | stronger contrast | visible 2px focus ring | pressed without geometry shift | real disabled + visible reason | stable label width + indicator | action remains retryable in context |
-| Secondary button | outline/ghost | surface highlight | visible focus ring | pressed | real disabled | stable | n/a |
-| Danger/warning confirm | only inside risk context | semantic emphasis | initial focus stays on Cancel for serious expansion | pressed | disabled while applying | inline busy | dialog remains open with error |
-| Text input | compact dark field | border emphasis | focus ring | n/a | read-only/disabled semantics | n/a | inline message + `aria-invalid` |
-| Numeric limit input | value + unit | border emphasis | focus ring | n/a | disabled during apply/conflict | n/a | inline positive-integer/range error |
-| Policy row | readable current rule | action highlight only | child controls focus normally | n/a | row actions disabled during apply/conflict | row preserved | row-level validation where applicable |
-| Diff row | semantic Added/Removed/Changed label + exact old/new | n/a | disclosure controls focusable | n/a | n/a | n/a | validation errors shown before review can continue |
-| Revision badge | current server/agent revision | n/a | copy/details control if added | n/a | n/a | “checking” state may appear separately | stale/conflict banner, never red badge alone |
+## Hosts contract
 
-## Policy Manager dataset behavior
+Each host card presents real host identity/status plus truthful release, last-seen, telemetry freshness, resource and reported-config facts where available.
 
-- Policy rule lists are expected to be bounded configuration sets; render all current entries in the active domain.
-- No pagination or infinite scroll in M5B.
-- Commands and Services preserve row comparison on desktop with semantic tables/list rows; narrow screens may stack each rule with repeated labels.
-- Paths are shown as compact records with full path access and explicit `Read only` / `Read & write` text.
-- Capabilities are a compact toggle/list of known feature keys; enabled/disabled state is not communicated by color alone.
-- Limits are a short form, not a table.
-- Empty state differentiates “no rules configured” from loading/error. Example: `No service rules configured for this host.`
-- Filter/search is intentionally omitted in M5B unless real fleet policies prove lists are large enough to justify it.
+Primary card actions are:
 
-## Host-centric operator contract
+- `Activity`
+- `View config`
+- `Edit config` only when the Policy backend allows the edit flow
+- native `…` overflow
 
-- The normal flow is `Hosts -> choose host -> inspect / operate / configure / review activity`. Host selection is not repeated inside host-scoped Operations/Files/Services/Git surfaces.
-- `Activity` is the primary operator history and composes Jobs + Audit without changing their backend stores. Evidence may be associated only by real job/correlation IDs; unpaired evidence remains independent.
-- Host-card primary actions are safe navigation actions: Open host, Activity, View config. Direct `Edit config` is intentionally omitted from the card because host editability requires a fresh root-attested Policy snapshot; editing begins inside Policy after that check. Raw exec/script/delete/revoke/update are not peer-level card actions.
-- Existing Policy Manager review, semantic diff, risk classification, explicit confirmation, root attestation, conflict handling, and rollback remain authoritative after the shell redesign.
-- Settings/System contains only real non-secret Hub/panel state; no fake accounts, billing, themes, or integrations.
+`Open host` is not a primary peer action. Raw exec/script/service mutation, update, revoke or delete are never direct fleet-card actions.
 
-## Flow ledger
+Overflow may expose:
 
-| Operation | Trigger | Pending | Success destination | Success feedback | Failure recovery | Focus outcome | Source ref |
-|---|---|---|---|---|---|---|---|
-| Open Policy Manager | `Policy` nav / host context link | stable page loader | selected host + default/last policy domain | current revision visible | retry banner, existing shell remains | page heading | M5B UX spec |
-| Add rule locally | `Add command/path/service` | none; local draft only | same active domain | dirty state + change count | inline validation | new editor field | M5B UX spec |
-| Edit/toggle locally | field/action control | none; local draft only | same active domain | dirty state + change count | inline validation | edited control | M5B UX spec |
-| Remove rule locally | `Remove` | none; local draft only | same active domain | rule appears as pending removal/diff | Undo before apply | next logical row/action | M5B UX spec |
-| Review | `Review changes` | local diff computation | review surface | exact diff + risk summary + base revision | validation blocks review and focuses first error | review heading / first issue | M5B UX spec |
-| Apply restrictive/equivalent change | `Apply policy` from review | pessimistic applying state | same host/domain | `Applied` + new revision | persistent inline/dialog error + retry | revision/status region | M5B UX spec |
-| Apply permission expansion | `Apply policy` -> confirmation | confirmation + pessimistic applying | same host/domain | `Applied` + new revision | dialog remains open on failure | Cancel initially; status after success | M5B UX spec |
-| Apply high-risk expansion | explicit confirm in danger-framed dialog | confirmation + pessimistic applying | same host/domain | `Applied` + new revision | dialog remains open; no auto retry | Cancel initially | M5B UX spec |
-| Conflict | server reports stale expected revision / refresh discovers newer revision | applying stops | same page, editing preserved | conflict banner, no success claim | compare/reload flow | conflict heading | M5B UX spec |
-| Discard local edits | `Discard changes` | none | same canonical revision | quiet acknowledgement; no toast required | n/a | active domain heading | M5B UX spec |
-| Cancel confirmation | `Cancel` / Escape | none | review surface with draft intact | none | n/a | originating Apply control | M5B UX spec |
+- `Operations` when the host advertises `exec` or `script_run` and the Operations backend exists;
+- `Files` for `files`;
+- `Services` for `services`;
+- `Git` for `git`;
+- `Host details` always as a compatibility surface;
+- low-frequency `Manage host` when lifecycle support exists.
 
-## Navigation and responsive behavior
+Overflow capability checks prevent dead links; they do **not** grant permission. Specialist routes still enforce trusted Policy/owner/CSRF/Origin rules.
 
-- **Route title:** `Policy — Sentinel_BS`; when a host is selected, `Policy: {host label} — Sentinel_BS`. Never include secrets or raw credentials.
-- **Route errors:** 404 means host/resource missing; 403 means operator is not allowed; 5xx shows generic retryable panel error. Existing shell navigation remains available.
-- **Host selection:** host identity is part of Policy Manager context and must remain visible while editing. Deep-link strategy is implementation-owned but must preserve selected host and active policy domain across refresh/back when architecture permits.
-- **Local policy domains:** route-backed links/tabs, not ephemeral JS-only tabs. Back/forward must be understandable.
-- **Desktop:** compact top navigation with `Hosts`, `Activity`, `Settings`; selected-host pages add route-backed local navigation while keeping the current host visible.
-- **Small-fleet target:** 4 active hosts with practical headroom for a fifth; cards use real registry/telemetry data only and avoid hyperscale pagination/dashboard patterns.
-- **Truthful telemetry:** CPU is count-only with current data; RAM/disk percentages may be derived from current totals; missing/stale values stay unknown/stale instead of being synthesized.
-- **Mobile:** global and local route navigation remains accessible and compact; all host, policy, revision, risk, and mutation actions remain reachable.
-- **Responsive rule lists:** stack independent records on narrow screens; keep horizontal table scrolling when column comparison is materially useful. Never silently hide privileged/access/subcommand/action information.
-- **Truncation:** primary paths/commands/units must remain obtainable without hover. Prefer wrap or explicit full-value disclosure/copy.
-- **Sticky action bar:** allowed for dirty desktop editors; must not obscure focus and must become non-obstructive on mobile keyboard/short viewport.
+## Config contract
 
-## Overlays and feedback
+### One semantic document
 
-- **Dialog owner:** one app-owned Policy Change confirmation dialog. No browser `alert()`, `confirm()`, or `prompt()`.
-- **Confirmation strength:** only permission expansion requires mandatory confirmation. High-risk expansion uses stronger danger framing. Restrictive/equivalent changes are still reviewed in the diff but do not require a second modal confirmation unless implementation discovers an operationally irreversible consequence.
-- **Risk levels:** `no expansion`, `expands access`, `high-risk expansion`.
-- **High-risk examples:** enabling `privileged`, adding a privileged command/service, changing path `r -> rw`, adding a broad write path such as `/`, `/etc`, `/home`, `/var`, or another policy-defined sensitive root, or enabling a capability that activates a previously unavailable mutation surface.
-- **Toast policy:** success toast/announcement may be brief, but the new revision and applied state remain inline. Critical error/conflict is never toast-only.
-- **Banner policy:** stale/conflict/degraded data uses persistent page banner until resolved. Validation stays near fields and in review summary.
-- **Unsaved changes:** dirty policy edits require a guard before route/host change or full-page navigation. `Keep editing` is default focus; `Discard changes` is explicit.
-- **Layer order:** confirmation dialog > navigation drawer/local overlay > popover/select > toast/live acknowledgement.
+View/Edit config represents the complete authoritative `AgentConfigV1`, not a parallel frontend model. The editor contains exactly one `textarea[name="desired_config_yaml"]`.
 
-## Async and resilience
+The rendered YAML is deterministic and organized by commented section markers. Comment-only examples are inert. Removing `#` from a valid example makes it part of the submitted YAML and therefore subject to the same strict `AgentConfigV1` validation and review process as every other field.
 
-- **Mutation strategy:** always pessimistic. Policy/security mutations are never optimistic.
-- **Duplicate submit:** Apply controls disable while one apply is in flight. Late/duplicate responses cannot create a second mutation.
-- **Auto-save:** forbidden for M5B policy changes.
-- **Offline/degraded:** preserve readable current policy and local unsaved edits when safe; disable Apply when authoritative revision cannot be confirmed. Do not queue policy writes offline.
-- **Retry:** read refresh may use bounded retry; apply retry is explicit after the system establishes whether the prior attempt committed. Never blindly repeat an uncertain permission mutation.
-- **Conflict:** every apply is tied to the revision shown when editing began. If current revision changed, the UI must not overwrite it silently. Preserve the operator’s draft and offer `Compare with revision {new}` / `Reload current policy`; force overwrite is not part of M5B.
-- **Background refresh:** while editor is clean, refresh may update current policy/revision. While dirty, refresh may detect a newer revision but must not replace the local draft.
-- **Session/auth expiry:** preserve non-sensitive draft through the approved re-auth path when feasible; never weaken server authorization because the UI has a draft.
-- **Applying state:** indeterminate unless the backend exposes truthful stages. Do not fake progress percentages.
+There are no primary Commands/Paths/Services/Capabilities/Limits/Playbooks/Security/Advanced editor tabs and no structured rule add/remove frontend.
 
-## Validation
+### Editing states
 
-- Config validation rules derive from `agent/sentinel_bs_agent/config.py`; UX must not invent incompatible values.
-- **Commands:** non-empty command; stored/displayed command basename; no duplicate command rule; structured rule requires at least one non-empty allowed subcommand; privileged is boolean.
-- **Paths:** absolute path; access is exactly read-only (`r`) or read-write (`rw`).
-- **Services:** non-empty name and unit; at least one supported action; actions constrained to current config contract; privileged is boolean.
-- **Capabilities:** known capability keys only as supplied by implementation/domain context; booleans; disabling a capability may leave related rules configured but inactive — the review diff must explain the effective consequence instead of silently deleting rules.
-- **Limits:** positive integers for all existing fields. UI displays semantic units and implementation-defined sensible input bounds without changing domain contract.
-- Forms use `novalidate` and app-owned messages.
-- Validate on Review/Apply and then on change for fields already in error; avoid error spam during first keystrokes.
-- Review is blocked until all local validation errors are resolved.
-- First invalid field receives focus after failed review/apply validation.
-- Raw backend/parser errors are not shown verbatim to the operator; map them to concise policy language.
+- **View:** annotated YAML is read-only.
+- **Editable:** owner sees the textarea, `Review changes` and `Cancel`.
+- **Non-owner / Policy disabled / incompatible host / reconciliation hold:** page remains readable but exposes no working YAML mutation form; the reason is visible.
+- **Dirty:** input/change marks local config dirty, clears stale review/validation fragments and activates an app-owned leave guard.
+- **Validation error:** draft remains in the textarea; concise safe error is shown inline.
+- **Review:** semantic diff, trusted base/desired digest and risk classification are shown before apply.
+- **Applying:** pessimistic; duplicate mutation is not treated as success.
+- **Applied:** only after backend confirmation/root attestation; trusted Policy version updates.
+- **Conflict/unknown:** no success claim; local evidence remains available and apply is blocked/reconciled using the existing backend workflow.
 
-## Permission and safety UX
+No auto-save and no force overwrite exist.
 
-- UI visibility is not security. Backend authorization remains authoritative.
-- If the current operator is allowed to view policy but not edit, show policy read-only and visible disabled mutation controls with a concise reason; direct mutation routes return 403.
-- Policy expansion is never hidden inside generic styling. Diff and confirmation explicitly label it.
-- `Privileged` always includes supporting text explaining that the rule may execute through the controlled privileged helper/root context.
-- Broad path warnings explain scope: a parent path permits its descendants according to agent canonical path checks.
-- Copy controls may be provided for paths/IDs/revisions; never include copied value in toast history.
+### Validation behavior
 
-## Trusted Policy version contract
+`parse_config_yaml()` / `AgentConfigV1.model_validate()` remain the semantic authority. Duplicate YAML keys and input greater than the configured 1 MiB limit fail closed.
 
-Security architecture overrides the earlier UX shorthand “revision”. Throughout this document, any `Current revision`, `Base revision`, or stale-revision wording means the **root-attested Policy version derived from `config_digest`**, not the Agent runtime `config_revision` integer.
+HTMX invalid-config review returns an inline 422 validation fragment and retargets only the validation region; the textarea is not replaced, preserving the operator draft. Unsafe submitted text is not echoed as HTML.
 
-1. Page context shows `Policy version: <short digest>` beside host status; runtime `Config rev N` may remain separately as diagnostic telemetry.
-2. Starting an edit captures `Base policy version: <short digest>` for the local draft.
-3. Review repeats the base policy version and the freshly attested current policy version.
-4. Apply may proceed only when the fresh root-attested full `config_digest` exactly equals the stored base digest.
-5. Success replaces the trusted policy version with the newly attested desired digest and clears dirty state.
-6. If a different digest appears, the UI enters **conflict**, keeps local edits, disables Apply, and does not call them saved.
-7. Digest/version values are technical metadata in mono and remain visible on mobile; the full digest is available in details/copy affordance.
-8. Agent runtime `config_revision` is telemetry only and is never presented as the security/CAS authority for Policy Manager.
+Non-HTMX callers retain the established `422 invalid config` contract.
 
-## State contract
+## Review/apply safety contract
 
-### Loading
+UI simplification must not weaken any of these controls:
 
-- Initial load reserves the host context and editor geometry.
-- Show a compact app-owned loading indicator and `Loading policy…`.
-- Do not show empty-state copy until loading completes successfully.
+1. authenticated/authorized owner check for mutation;
+2. exact Origin verification;
+3. CSRF verification;
+4. full validated `AgentConfigV1` review;
+5. root-attested full `config_digest` as trusted Policy version/CAS base;
+6. semantic diff and risk classification;
+7. explicit app-owned confirmation for expansion/high-risk expansion;
+8. initial confirmation focus on `Cancel` for serious risk;
+9. no blind retry when outcome is unknown;
+10. durable audit/reconciliation/rollback behavior.
 
-### Empty
+`config_revision` may be shown separately as runtime telemetry but never as the Policy security authority.
 
-Each domain owns a concrete empty state with the applicable add action:
+Native browser `confirm()`, `prompt()` and `alert()` are forbidden.
 
-- Commands: `No commands are allowed for this host.`
-- Paths: `No file paths are exposed to Sentinel_BS on this host.`
-- Services: `No services are manageable on this host.`
-- Capabilities: show known capabilities all disabled rather than an ambiguous blank panel.
-- Limits: limits always resolve to explicit effective values; no empty state.
+## Activity contract
 
-### Error
+Global and host-scoped Activity use the same chronological list. Primary row fields are time, operation, host, status/result, duration and actor/source context. Technical evidence is deferred to an expandable disclosure and may contain the real source, job ID, correlation ID, argument summary and escaped stdout/stderr.
 
-- Preserve shell/context.
-- Explain `Policy could not be loaded` without raw exception data.
-- Provide `Retry`.
-- If previously loaded policy exists, keep it visible as stale/read-only and label its revision/freshness.
+Jobs/Audit backend stores and provenance logic do not change. Job/audit evidence may be paired only using real job/correlation evidence; ambiguity stays unpaired. Failed rows and truncated output remain explicit.
 
-### Dirty/editing
+Activity does not invent KPIs, histories or charts.
 
-- Visible `Unsaved changes` marker + count.
-- `Review changes` becomes the primary action.
-- `Discard changes` is available but visually secondary.
-- Current/base revision stays visible.
+## Specialist tool contract
 
-### Applying
+Operations/Files/Services/Git remain focused compatibility surfaces. Host selection is fixed by the scoped route. They keep existing typed controls, trusted-Policy scope, confirmation requirements and audit path.
 
-- Freeze mutation controls, preserve diff/confirmation content, show `Applying policy…` and base revision.
-- Do not navigate away or blank the editor.
-- Do not claim a new revision until confirmed.
+A specialist page shows the host identity/current tool and a clear `Back to Hosts` link. It does not render a seven-item local host tab bar.
 
-### Applied
+Host lifecycle update/revoke stays on host details with stable `#lifecycle` and `#decommission` anchors when the corresponding forms exist. Existing owner/CSRF/Origin/exact-confirmation gates remain unchanged.
 
-- Display `Applied` with confirmed new revision.
-- Clear dirty state and diff draft.
-- Refetch/reconcile effective policy before returning all controls to idle if the backend may normalize input.
+## Truthful-data contract
 
-### Conflict
+The UI does not invent telemetry.
 
-- Persistent warning/error banner: `Policy changed from revision N to M while you were editing.`
-- Preserve local edits.
-- Disable Apply.
-- Offer `Compare with revision M`, `Reload current policy`, and a way to copy/export local diff if implementation supports it. Force overwrite is excluded from M5B.
+- CPU is a count unless a real utilization metric is present.
+- RAM/disk percentages may be derived only from current total/free telemetry.
+- stale online telemetry is explicitly labeled stale and telemetry-derived card values are withheld where the existing freshness contract requires it;
+- offline retained telemetry is labeled last-known;
+- missing data remains unknown.
 
-## Verification
+Reported config digest on a host card is labeled as reported telemetry and is not presented as a fresh root-attested Policy version.
 
-Implementation is not complete until evidence covers:
+## Responsive and keyboard contract
 
-- static project audit against `DESIGN.md` + `UX-CONTRACT.md`;
-- `git diff --check` and project test/lint gates;
-- keyboard-only review/apply/cancel/conflict flow;
-- screen-reader names for policy domains, add/remove actions, diff classification, revision and confirmation;
-- narrow mobile viewport and short viewport with sticky actions;
-- 200% zoom for representative Commands and Paths editors;
-- loading, empty, error, dirty, applying, applied, stale/conflict states;
-- permission-expansion and high-risk-expansion confirmation;
-- failed apply keeps dialog/review context and supports safe retry;
-- stale revision cannot be overwritten silently;
-- no native browser dialog and no false affordance;
-- no production mutation during UX/spec verification.
+Hosts, Activity and Settings remain reachable at narrow widths. Host cards may stack; actions and overflow may not disappear. Config metadata, risk, trusted digest and review/apply actions remain reachable on mobile.
+
+The YAML editor uses natural page scrolling. Technical IDs/paths wrap or expose full values without hover-only interaction.
+
+Every interactive control is keyboard reachable with visible focus. Native `<details>/<summary>` is preferred for overflow/evidence. App-owned dialogs preserve focus semantics and serious confirmation starts on `Cancel`.
+
+## Feedback and resilience
+
+Background refresh failure uses a non-modal warning and does not blank working content. Dirty config navigation is guarded in-app and by `beforeunload` as a final browser leave safeguard.
+
+Mutation strategy is pessimistic. Never display `Applied` merely because a request was submitted or because the client believes the document is valid. Conflict and uncertain outcomes remain durable until the trusted backend state is known.
+
+No production mutation is permitted as part of visual/spec verification alone.
+
+## Verification contract
+
+A release candidate is not accepted until automated evidence covers:
+
+- canonical Hosts/Activity/Settings shell;
+- canonical View/Edit config routes and legacy Policy redirects;
+- one YAML editor only, deterministic annotated config and strict parser behavior;
+- non-owner/disabled/legacy/reconciliation read-only states;
+- exact Origin/CSRF/owner mutation rejection;
+- semantic review/diff/high-risk confirmation/apply/rollback contracts;
+- app-owned dirty guard and no native browser confirmation primitive;
+- capability-derived overflow without direct card mutations;
+- no permanent host-local or Policy-domain tab navigation;
+- Activity provenance, escaping and truncation;
+- lifecycle compatibility/safety gates;
+- stale/missing telemetry truthfulness;
+- package/local-asset/CSP contracts;
+- full supported Python test suites, dependency check, deterministic release and strict manifest verification.
+
+Owner-browser visual acceptance of the live Hub canary is a separate release gate. Plain `/go` is not visual acceptance for fleet rollout.
