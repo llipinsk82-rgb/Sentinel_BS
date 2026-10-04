@@ -21,6 +21,7 @@ from sentinel_bs_shared.release_runtime import running_release_id
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
+from .config_editor import parse_config_yaml
 from .policy_security import (
     PolicyManagerSecuritySettings,
     PolicySecurityError,
@@ -109,53 +110,6 @@ _SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 logger = logging.getLogger(__name__)
-
-
-class _UniqueKeySafeLoader(yaml.SafeLoader):
-    pass
-
-
-def _construct_unique_mapping(loader, node, deep=False):
-    loader.flatten_mapping(node)
-    mapping = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        try:
-            if key in mapping:
-                raise yaml.constructor.ConstructorError(
-                    "while constructing a mapping",
-                    node.start_mark,
-                    f"found duplicate key: {key!r}",
-                    key_node.start_mark,
-                )
-        except TypeError as exc:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a mapping",
-                node.start_mark,
-                "found unhashable mapping key",
-                key_node.start_mark,
-            ) from exc
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-_UniqueKeySafeLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
-    _construct_unique_mapping,
-)
-
-
-def _parse_agent_config_yaml(raw: str) -> AgentConfigV1:
-    if len(raw.encode("utf-8")) > 1024 * 1024:
-        raise ValueError("config too large")
-    try:
-        decoded = yaml.load(raw, Loader=_UniqueKeySafeLoader)
-    except yaml.YAMLError as exc:
-        raise ValueError("invalid config yaml") from exc
-    try:
-        return AgentConfigV1.model_validate({} if decoded is None else decoded)
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise ValueError("invalid config") from exc
 
 
 def _with_security_headers(response):
@@ -1326,7 +1280,7 @@ def build_panel_app(
             try:
                 if full_config_yaml:
                     raw_config = _one_field(fields, "desired_config_yaml")
-                    desired_config = _parse_agent_config_yaml(raw_config)
+                    desired_config = parse_config_yaml(raw_config)
                 elif full_config_json:
                     raw_config = _one_field(fields, "desired_config_json")
                     desired_config = AgentConfigV1.model_validate_json(raw_config)
