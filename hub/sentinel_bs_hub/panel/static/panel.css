@@ -86,11 +86,13 @@ body{background:var(--bs-canvas);color:var(--bs-text)}
 .host-overflow>summary::-webkit-details-marker{display:none}
 .host-overflow[open]>summary{background:#202d3a}
 .host-overflow-menu{position:absolute;left:0;bottom:calc(100% + 7px);z-index:20;min-width:160px;padding:5px;border:1px solid #314151;border-radius:8px;background:#111a23;box-shadow:0 12px 30px rgba(0,0,0,.32)}
+.host-overflow-down .host-overflow-menu{top:calc(100% + 7px);bottom:auto}
 .host-overflow-menu a{display:block;padding:7px 9px;border-radius:6px;color:#dce7f1;text-decoration:none;font-size:.72rem;white-space:nowrap}
 .host-overflow-menu a:hover,.host-overflow-menu a:focus-visible{background:#1d2a36;color:#fff}
 
 /* Host workspace mirrors the approved dense detail mockup. */
 .host-workspace-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:13px}
+.host-workspace-back{margin-bottom:10px}
 .host-workspace-title{display:flex;align-items:center;gap:10px}
 .host-workspace-title .status-dot{margin-top:1px}
 .host-workspace-title h1{margin:0}

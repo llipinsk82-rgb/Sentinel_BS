@@ -255,3 +255,27 @@ def test_host_overflow_management_link_never_targets_optional_lifecycle_anchor()
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert "Manage host" in dashboard
     assert "#lifecycle" not in dashboard
+
+
+def test_host_scoped_surfaces_use_consistent_left_back_button() -> None:
+    templates = (
+        PANEL_DIR / "templates" / "host_detail.html",
+        PANEL_DIR / "templates" / "operations.html",
+        PANEL_DIR / "templates" / "activity.html",
+        PANEL_DIR / "templates" / "config.html",
+    )
+    for template in templates:
+        source = template.read_text(encoding="utf-8")
+        assert 'class="host-workspace-back button-link button-link-muted"' in source, template.name
+        assert source.index("host-workspace-back") < source.index("<h1"), template.name
+
+
+def test_header_specialist_menu_opens_downward_and_is_named_advanced() -> None:
+    operations = (PANEL_DIR / "templates" / "operations.html").read_text(encoding="utf-8")
+    css = (PANEL_DIR / "static" / "panel.css").read_text(encoding="utf-8")
+
+    assert '<details class="host-overflow host-overflow-down">' in operations
+    assert '<summary aria-label="Advanced specialist tools">Advanced</summary>' in operations
+    assert ".host-overflow-down .host-overflow-menu" in css
+    assert "top:calc(100% + 7px)" in css
+    assert "bottom:auto" in css

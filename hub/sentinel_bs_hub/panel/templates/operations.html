@@ -4,6 +4,7 @@
 {% if scoped_host %}
 <header class="host-workspace-header" aria-label="{{ section_title }} · {{ scoped_host.label or scoped_host.hostname }}">
   <div class="host-workspace-identity">
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
     <div class="host-workspace-title">
       <h1>{{ scoped_host.label or scoped_host.hostname }}</h1>
       <span class="status-label">{{ section_title }}</span>
@@ -12,8 +13,8 @@
     <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
   </div>
   <div class="header-actions">
-    <details class="host-overflow">
-      <summary aria-label="Specialist tools">Tools</summary>
+    <details class="host-overflow host-overflow-down">
+      <summary aria-label="Advanced specialist tools">Advanced</summary>
       <div class="host-overflow-menu">
         <a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/operations">Operations</a>
         {% if 'files' in nav_policy_features %}<a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/files">Files</a>{% endif %}
@@ -21,7 +22,6 @@
         {% if 'git' in nav_policy_features %}<a href="{{ panel_base }}/hosts/{{ scoped_host.host_id }}/git">Git</a>{% endif %}
       </div>
     </details>
-    <a class="button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
   </div>
 </header>
 {% else %}

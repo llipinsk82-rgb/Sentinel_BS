@@ -3,7 +3,7 @@
 {% block content %}
 <header class="config-header">
   <div>
-    <a class="back-link" href="{{ panel_base }}/">← Back to Hosts</a>
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
     <h1>{% if editing %}Edit{% else %}View{% endif %} config — {{ snapshot.display_name }}</h1>
     <p class="muted mono">{{ snapshot.host_id }}</p>
   </div>

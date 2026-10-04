@@ -4,6 +4,7 @@
 {% if scoped_host %}
 <header class="host-workspace-header">
   <div class="host-workspace-identity">
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
     <div class="host-workspace-title">
       <h1>{{ scoped_host.label or scoped_host.hostname }}</h1>
       <span class="status-label">Activity</span>
@@ -11,7 +12,6 @@
     <p class="muted mono">{{ scoped_host.host_id }}</p>
     <p class="host-workspace-meta"><span>{{ scoped_host.hostname }}</span></p>
   </div>
-  <div class="header-actions"><a class="button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a></div>
 </header>
 {% else %}
 <header class="page-header">
