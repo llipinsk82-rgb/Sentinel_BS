@@ -219,3 +219,19 @@ def test_panel_js_owns_generic_config_dirty_guard_and_inline_422_swap() -> None:
     assert "data-config-discard" in script
     assert "htmx:beforeSwap" in script
     assert "422" in script
+
+
+def test_activity_is_one_chronological_operator_list_with_deferred_evidence() -> None:
+    page = (PANEL_DIR / "templates" / "activity.html").read_text(encoding="utf-8")
+    rows = (PANEL_DIR / "templates" / "partials" / "activity_list.html").read_text(encoding="utf-8")
+    assert "summary-grid" not in page
+    assert "kpi" not in page.lower()
+    assert 'class="activity-primary"' in rows
+    assert 'class="activity-evidence"' in rows
+    assert "Source" in rows
+    assert "Job" in rows
+    assert "Correlation" in rows
+    assert "row.actor" in rows
+    assert "row.duration" in rows
+    assert "row.host_name" in rows
+    assert "row.operation" in rows

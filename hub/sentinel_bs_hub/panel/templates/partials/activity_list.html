@@ -1,23 +1,26 @@
 <section class="activity-list" aria-label="Activity">
 {% for row in rows %}
   <article class="activity-row">
-    <div class="activity-main">
+    <div class="activity-primary">
+      <span class="activity-time muted mono">{{ row.timestamp }}</span>
+      <strong class="activity-operation">{{ row.operation }}</strong>
+      <span class="activity-host">{{ row.host_name }}</span>
       <span class="status-pill {{ row.status_class }}">{{ row.status }}</span>
-      <strong>{{ row.operation }}</strong>
-      <span>{{ row.host_name }}</span>
-      <span class="muted">{{ row.timestamp }}</span>
-      <span class="muted">{{ row.duration }}</span>
+      <span class="activity-duration muted">{{ row.duration }}</span>
+      <span class="activity-actor muted">{{ row.actor }}</span>
     </div>
-    <div class="activity-meta mono"><span>{{ row.source }}</span><span>{{ row.job_id or '—' }}</span><span>{{ row.correlation_id or '—' }}</span><span>{{ row.actor }}</span></div>
-    {% if row.args_summary or row.stdout or row.stderr %}
-    <details>
-      <summary>Details</summary>
+    <details class="activity-evidence">
+      <summary>Technical details</summary>
+      <dl class="activity-evidence-meta">
+        <div><dt>Source</dt><dd>{{ row.source }}</dd></div>
+        <div><dt>Job</dt><dd class="mono">{{ row.job_id or '—' }}</dd></div>
+        <div><dt>Correlation</dt><dd class="mono">{{ row.correlation_id or '—' }}</dd></div>
+      </dl>
       {% if row.args_summary %}<pre>{{ row.args_summary | tojson(indent=2) }}</pre>{% endif %}
       {% if row.stdout %}<pre>{{ row.stdout }}</pre>{% endif %}
       {% if row.stderr %}<pre>{{ row.stderr }}</pre>{% endif %}
       {% if row.truncated %}<p class="output-warning">Output truncated at the configured agent limit.</p>{% endif %}
     </details>
-    {% endif %}
   </article>
 {% else %}
   <p class="empty">No activity in this view.</p>
