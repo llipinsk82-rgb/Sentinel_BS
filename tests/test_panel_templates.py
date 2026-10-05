@@ -277,5 +277,6 @@ def test_header_specialist_menu_opens_downward_and_is_named_advanced() -> None:
     assert '<details class="host-overflow host-overflow-down">' in operations
     assert '<summary aria-label="Advanced specialist tools">Advanced</summary>' in operations
     assert ".host-overflow-down .host-overflow-menu" in css
+    assert ".host-overflow-down>summary{padding:0 10px;white-space:nowrap}" in css
     assert "top:calc(100% + 7px)" in css
     assert "bottom:auto" in css
