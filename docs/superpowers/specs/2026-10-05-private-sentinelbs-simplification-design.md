@@ -56,8 +56,8 @@ Primary host actions:
 
 Overflow menu:
 - Restart agent
-- Disable / Enable host
-- Uninstall
+- Update agent
+- Revoke host
 
 No permanent host tab bar is required.
 
