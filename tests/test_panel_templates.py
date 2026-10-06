@@ -207,6 +207,22 @@ def test_config_editor_css_is_full_document_sized() -> None:
     assert "font-family:" in css
 
 
+def test_panel_css_defines_global_scrollbar_baseline() -> None:
+    css = (PANEL_DIR / "static" / "panel.css").read_text(encoding="utf-8")
+    assert "scrollbar-color:" in css
+    assert "scrollbar-width:" in css
+    assert "::-webkit-scrollbar" in css
+    assert "@media (forced-colors: active)" in css
+
+
+def test_resize_none_utility_overrides_legacy_operations_resize() -> None:
+    css = (PANEL_DIR / "static" / "panel.css").read_text(encoding="utf-8")
+    assert "textarea.resize-none{resize:none}" in css
+    assert css.index("textarea.resize-none{resize:none}") > css.index(
+        ".operations-fields textarea,.operations-payload textarea{resize:vertical"
+    )
+
+
 def test_canonical_config_template_is_one_yaml_surface_without_policy_tabs() -> None:
     page = (PANEL_DIR / "templates" / "config_edit.html").read_text(encoding="utf-8")
     assert page.count('name="desired_config_yaml"') == 1
