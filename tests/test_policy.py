@@ -51,7 +51,7 @@ limits:
     policy = snapshot.policy
 
     assert snapshot.label == "os1"
-    assert snapshot.capabilities == ["exec", "files", "git", "script_run", "services"]
+    assert snapshot.capabilities == ["exec", "files", "git", "heartbeat", "script_run", "services"]
     assert policy.limits.max_timeout_seconds == 30
     assert policy.limits.max_parallel_jobs == 3
     policy.authorize_exec(["echo", "ok"])

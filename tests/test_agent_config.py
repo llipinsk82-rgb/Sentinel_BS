@@ -183,3 +183,41 @@ def test_lifecycle_update_is_strict_managed_capability(tmp_path) -> None:
     assert snapshot.managed_config is not None
     assert snapshot.capabilities == ["heartbeat", "lifecycle_update"]
     assert snapshot.policy.capabilities == frozenset({"heartbeat", "lifecycle_update"})
+
+
+def test_managed_simple_command_prefixes_use_shared_normalization(tmp_path) -> None:
+    path = tmp_path / "config-simple-prefix.yaml"
+    path.write_text(
+        "allowed_commands:\n"
+        "  - sudo cp\n"
+        "features:\n"
+        "  exec: true\n",
+        encoding="utf-8",
+    )
+
+    snapshot = ConfigManager(path).load()
+
+    assert snapshot.policy_manager_compatible is True
+    assert snapshot.managed_config is not None
+    managed_rule = snapshot.managed_config.allowed_commands[0]
+    assert managed_rule.argv_prefixes() == (("sudo", "cp"),)
+    runtime_rule = snapshot.policy.command_rules[0]
+    assert runtime_rule.command == "sudo"
+    assert runtime_rule.allowed_subcommands == frozenset({"cp"})
+    assert runtime_rule.privileged is True
+
+
+def test_managed_config_uses_inferred_features_at_runtime(tmp_path) -> None:
+    path = tmp_path / "config-inferred-runtime.yaml"
+    path.write_text(
+        "allowed_commands:\n"
+        "  - hostname\n",
+        encoding="utf-8",
+    )
+
+    snapshot = ConfigManager(path).load()
+
+    assert snapshot.policy_manager_compatible is True
+    assert snapshot.capabilities == ["exec", "heartbeat"]
+    assert snapshot.policy.capabilities == frozenset({"exec", "heartbeat"})
+    snapshot.policy.authorize_exec(["hostname"])

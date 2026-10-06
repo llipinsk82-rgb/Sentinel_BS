@@ -1930,3 +1930,95 @@ async def test_read_non_permission_errors_do_not_escalate(tmp_path) -> None:
     assert denied.status is ExecutionStatus.FAILED
     assert denied.error_code == "policy_denied"
     assert client.requests == []
+
+
+@pytest.mark.asyncio
+async def test_simple_sudo_rule_routes_through_privileged_helper(tmp_path) -> None:
+    class RecordingPrivilegedClient:
+        def __init__(self) -> None:
+            self.requests = []
+
+        async def execute(self, request):
+            self.requests.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="privileged-simple-sudo\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    config = tmp_path / "simple-sudo.yaml"
+    config.write_text(
+        "allowed_commands:\n"
+        "  - sudo cp\n"
+        "features:\n"
+        "  exec: true\n",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+    client = RecordingPrivilegedClient()
+    executor = OperationExecutor(policy, privileged_client=client)
+
+    allowed = await executor.execute(
+        OperationRequest("exec", {"argv": ["sudo", "cp", "/a", "/b"]})
+    )
+    denied = await executor.execute(
+        OperationRequest("exec", {"argv": ["sudo", "rm", "/a"]})
+    )
+
+    assert allowed.status is ExecutionStatus.SUCCESS
+    assert allowed.stdout == "privileged-simple-sudo\n"
+    assert [request.args["argv"] for request in client.requests] == [
+        ["sudo", "cp", "/a", "/b"]
+    ]
+    assert denied.status is ExecutionStatus.FAILED
+    assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_exec_shell_metacharacters_are_plain_argv(tmp_path, monkeypatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "rm-ran"
+
+    sudo = bin_dir / "sudo"
+    sudo.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+    sudo.chmod(0o755)
+
+    cp = bin_dir / "cp"
+    cp.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    cp.chmod(0o755)
+
+    rm = bin_dir / "rm"
+    rm.write_text(f'#!/bin/sh\ntouch "{marker}"\n', encoding="utf-8")
+    rm.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+
+    config = tmp_path / "simple-sudo-shell.yaml"
+    config.write_text(
+        "allowed_commands:\n"
+        "  - sudo cp\n"
+        "features:\n"
+        "  exec: true\n",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+    result = await OperationExecutor(policy, execution_context="privileged").execute(
+        OperationRequest(
+            "exec",
+            {"argv": ["sudo", "cp", "/a", "/b", "&&", "rm", str(marker)]},
+        )
+    )
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.stdout.splitlines() == [
+        "/a",
+        "/b",
+        "&&",
+        "rm",
+        str(marker),
+    ]
+    assert marker.exists() is False

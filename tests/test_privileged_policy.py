@@ -144,3 +144,66 @@ features:
     )
     assert non_priv.error_code == "policy_denied"
     assert script.error_code == "policy_denied"
+
+
+def test_simple_sudo_prefix_authorizes_only_matching_argv(tmp_path) -> None:
+    from sentinel_bs_agent.policy import PolicyDenied
+
+    policy = _manager(
+        tmp_path,
+        """
+allowed_commands:
+  - sudo cp
+features:
+  exec: true
+""",
+    ).load().policy
+
+    first = policy.resolve_exec_rule(["sudo", "cp", "/a", "/b"])
+    second = policy.resolve_exec_rule(["sudo", "cp", "-a", "/a", "/b"])
+    assert first.privileged is True
+    assert second.privileged is True
+
+    with pytest.raises(PolicyDenied):
+        policy.resolve_exec_rule(["sudo", "rm", "/a"])
+    with pytest.raises(PolicyDenied):
+        policy.resolve_exec_rule(["cp", "/a", "/b"])
+
+
+def test_legacy_privileged_rule_keeps_non_sudo_caller_syntax(tmp_path) -> None:
+    from sentinel_bs_agent.policy import PolicyDenied
+
+    policy = _manager(
+        tmp_path,
+        """
+allowed_commands:
+  - command: pct
+    allowed_subcommands: [status, list]
+    privileged: true
+features:
+  exec: true
+""",
+    ).load().policy
+
+    assert policy.resolve_exec_rule(["pct", "status", "103"]).privileged is True
+    with pytest.raises(PolicyDenied):
+        policy.resolve_exec_rule(["sudo", "pct", "status", "103"])
+
+
+def test_longest_matching_prefix_wins(tmp_path) -> None:
+    policy = _manager(
+        tmp_path,
+        """
+allowed_commands:
+  - sudo
+  - sudo cp
+features:
+  exec: true
+""",
+    ).load().policy
+
+    rule = policy.resolve_exec_rule(["sudo", "cp", "/a", "/b"])
+
+    assert rule.command == "sudo"
+    assert rule.allowed_subcommands == frozenset({"cp"})
+    assert rule.privileged is True

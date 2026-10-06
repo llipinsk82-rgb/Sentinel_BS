@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import shlex
 from typing import Iterable
 
 
@@ -25,6 +26,25 @@ class CommandRule:
             ),
             "privileged": self.privileged,
         }
+
+    def argv_prefixes(self) -> tuple[tuple[str, ...], ...]:
+        if self.allowed_subcommands is None:
+            return ((self.command,),)
+        return tuple(
+            (self.command, *shlex.split(suffix))
+            for suffix in sorted(self.allowed_subcommands)
+        )
+
+    def match_length(self, argv: Iterable[str]) -> int | None:
+        values = tuple(argv)
+        if not values or values[0] != self.command:
+            return None
+        matches = [
+            len(prefix)
+            for prefix in self.argv_prefixes()
+            if len(values) >= len(prefix) and values[: len(prefix)] == prefix
+        ]
+        return max(matches) if matches else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +121,15 @@ class LocalPolicy:
         values = list(argv)
         if not values or not values[0].strip():
             raise PolicyDenied("empty command")
+
+        matches = [
+            (match_length, rule)
+            for rule in self.command_rules
+            if (match_length := rule.match_length(values)) is not None
+        ]
+        if matches:
+            return max(matches, key=lambda item: item[0])[1]
+
         command = Path(values[0]).name
         for rule in self.command_rules:
             if rule.command != command:
@@ -109,10 +138,6 @@ class LocalPolicy:
                 if rule.privileged:
                     raise PolicyDenied("privileged command path denied")
                 raise PolicyDenied("command path denied")
-            if rule.allowed_subcommands is None:
-                return rule
-            if len(values) >= 2 and values[1] in rule.allowed_subcommands:
-                return rule
             raise PolicyDenied("subcommand denied")
         raise PolicyDenied("command denied")
 

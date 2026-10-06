@@ -52,7 +52,16 @@ class ConfigManager:
     def load(self) -> AgentConfigSnapshot:
         try:
             raw = yaml.safe_load(self.path.read_text(encoding="utf-8"))
-            label, capabilities, policy = self._validate(raw)
+            decoded = {} if raw is None else raw
+            try:
+                managed_config = AgentConfigV1.model_validate(decoded)
+            except ValidationError:
+                managed_config = None
+                config_digest = None
+                label, capabilities, policy = self._validate(raw)
+            else:
+                config_digest = sha256_digest(managed_config)
+                label, capabilities, policy = self._validate_managed(managed_config)
         except ConfigError:
             raise
         except Exception as exc:
@@ -68,16 +77,6 @@ class ConfigManager:
             separators=(",", ":"),
         )
         capabilities_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-        managed_config: AgentConfigV1 | None
-        config_digest: str | None
-        try:
-            managed_config = AgentConfigV1.model_validate({} if raw is None else raw)
-        except ValidationError:
-            managed_config = None
-            config_digest = None
-        else:
-            config_digest = sha256_digest(managed_config)
 
         policy_manager_compatible = managed_config is not None
         if (
@@ -101,6 +100,49 @@ class ConfigManager:
         )
         self._snapshot = snapshot
         return snapshot
+
+    @staticmethod
+    def _validate_managed(
+        config: AgentConfigV1,
+    ) -> tuple[str | None, list[str], LocalPolicy]:
+        capabilities = sorted(
+            name
+            for name, enabled in config.features.model_dump(mode="python").items()
+            if enabled
+        )
+        command_rules = tuple(
+            CommandRule(
+                command=rule.command,
+                allowed_subcommands=(
+                    frozenset(rule.allowed_subcommands)
+                    if rule.allowed_subcommands is not None
+                    else None
+                ),
+                privileged=rule.privileged,
+            )
+            for rule in config.allowed_commands
+        )
+        file_rules = tuple(
+            FileRule(path=Path(rule.path), access=rule.access)
+            for rule in config.file_ops.paths
+        )
+        service_rules = tuple(
+            ServiceRule(
+                name=name,
+                unit=rule.unit,
+                actions=frozenset(rule.actions),
+                privileged=rule.privileged,
+            )
+            for name, rule in config.services.items()
+        )
+        policy = LocalPolicy(
+            capabilities=frozenset(capabilities),
+            command_rules=command_rules,
+            file_rules=file_rules,
+            service_rules=service_rules,
+            limits=PolicyLimits(**config.limits.model_dump(mode="python")),
+        )
+        return config.agent.label, capabilities, policy
 
     @classmethod
     def _validate(cls, raw: Any) -> tuple[str | None, list[str], LocalPolicy]:
