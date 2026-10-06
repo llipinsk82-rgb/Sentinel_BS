@@ -16,7 +16,6 @@
       <nav class="top-nav" aria-label="Panel">
         <a href="{{ panel_base }}/"{% if current_path == panel_base ~ '/' or '/hosts/' in current_path or '/policy/' in current_path %} aria-current="page"{% endif %}>Hosts</a>
         <a href="{{ panel_base }}/activity"{% if current_path == panel_base ~ '/activity' or current_path == panel_base ~ '/jobs' or current_path == panel_base ~ '/audit' %} aria-current="page"{% endif %}>Activity</a>
-        <a href="{{ panel_base }}/settings"{% if current_path == panel_base ~ '/settings' %} aria-current="page"{% endif %}>Settings</a>
       </nav>
       <div class="topbar-state"><span>Sentinel_BS Hub</span></div>
     </div>

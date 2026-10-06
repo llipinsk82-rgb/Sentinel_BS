@@ -47,7 +47,7 @@ from .policy_views import (
     PolicyPanelSnapshot,
     PolicyReviewView,
 )
-from .views import build_activity_rows, build_audit_rows, build_dashboard_view, build_host_view, build_job_rows, build_settings_view
+from .views import build_activity_rows, build_audit_rows, build_dashboard_view, build_host_view, build_job_rows
 
 _PANEL_DIR = Path(__file__).resolve().parent
 
@@ -686,16 +686,6 @@ def build_panel_app(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,
         )
-
-    @app.get("/settings", response_class=HTMLResponse)
-    async def settings_page(request: Request):
-        view = build_settings_view(
-            policy_manager_mode=app.state.policy_security.mode,
-            operations_enabled=app.state.operations_service is not None,
-            lifecycle_enabled=app.state.lifecycle_service is not None,
-            panel_auth_mode=app.state.panel_auth_mode,
-        )
-        return _TEMPLATES.TemplateResponse(request, "settings.html", {"view": view})
 
     @app.get("/activity", response_class=HTMLResponse)
     async def activity_page(request: Request):

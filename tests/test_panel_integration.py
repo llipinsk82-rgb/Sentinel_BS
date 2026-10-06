@@ -29,6 +29,7 @@ async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> No
 
     async with httpx.AsyncClient(transport=transport, base_url="http://hub") as client:
         panel = await client.get("/panel/")
+        settings = await client.get("/panel/settings")
         operations = await client.get("/panel/operations")
         health = await client.get("/healthz")
         hosts = await client.get("/api/hosts")
@@ -37,7 +38,8 @@ async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> No
     assert "Hosts" in panel.text
     assert 'href="/panel/" aria-current="page">Hosts</a>' in panel.text
     assert 'href="/panel/activity">Activity</a>' in panel.text
-    assert 'href="/panel/settings">Settings</a>' in panel.text
+    assert 'href="/panel/settings">Settings</a>' not in panel.text
+    assert settings.status_code == 404
     assert operations.status_code == 404
     assert health.status_code == 200
     assert health.json()["ok"] is True

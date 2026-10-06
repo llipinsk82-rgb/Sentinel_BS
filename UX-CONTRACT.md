@@ -2,7 +2,7 @@
 
 ## Product contract
 
-Sentinel_BS is a small-fleet operations console for the BlackServ environment. The operator should be able to understand the fleet, inspect activity, edit a host configuration and reach specialist tools without navigating a large admin suite.
+Sentinel_BS is a small-fleet operations console for the BlackServ environment. The operator should be able to understand the fleet, inspect activity and edit host configuration without navigating a large admin suite. ChatGPT reaches specialist capabilities through backend/MCP primitives rather than normal browser navigation.
 
 The UI is intentionally simple; security is not. Backend authorization, Policy enforcement, root attestation, audit and rollback remain authoritative.
 
@@ -12,7 +12,7 @@ Operational timestamps remain UTC. Technical names, IDs, paths, config keys, com
 
 Persistent global navigation is exactly:
 
-`Hosts | Activity | Settings`
+`Hosts | Activity`
 
 There is no persistent host-local navigation row and no Policy-domain tab row.
 
@@ -22,15 +22,10 @@ Canonical user-facing routes:
 |---|---|---|
 | Hosts | `/` | compact small-fleet cards using truthful registry/telemetry state |
 | Activity | `/activity` | one chronological operator list |
-| Settings | `/settings` | real, non-secret Hub/panel facts only |
 | Host Activity | `/hosts/{host_id}/activity` | same Activity list filtered to one host |
 | View config | `/hosts/{host_id}/config` | read-only annotated full config |
 | Edit config | `/hosts/{host_id}/config/edit` | one annotated YAML editor when mutation is allowed |
 | Host details | `/hosts/{host_id}` | compatibility/low-frequency host and lifecycle surface |
-| Operations | `/hosts/{host_id}/operations` | specialist tool reached from overflow |
-| Files | `/hosts/{host_id}/files` | specialist tool reached from overflow |
-| Services | `/hosts/{host_id}/services` | specialist tool reached from overflow |
-| Git | `/hosts/{host_id}/git` | specialist tool reached from overflow |
 
 Legacy GET `/policy/{host_id}/{domain}` routes redirect to canonical Edit config. `/policy` redirects to the first host's canonical Edit config. Legacy mutation endpoints remain the backend review/apply mechanism and are not promoted as navigation.
 
@@ -47,16 +42,7 @@ Primary card actions are:
 
 `Open host` is not a primary peer action. Raw exec/script/service mutation, update, revoke or delete are never direct fleet-card actions.
 
-Overflow may expose:
-
-- `Operations` when the host advertises `exec` or `script_run` and the Operations backend exists;
-- `Files` for `files`;
-- `Services` for `services`;
-- `Git` for `git`;
-- `Host details` always as a compatibility surface;
-- low-frequency `Manage host` when lifecycle support exists.
-
-Overflow capability checks prevent dead links; they do **not** grant permission. Specialist routes still enforce trusted Policy/owner/CSRF/Origin rules.
+Overflow exposes only real low-frequency host lifecycle actions when available: `Restart agent`, `Update agent`, and `Revoke host`. Mutation visibility never grants permission; backend owner/Origin/CSRF/trusted-Policy checks remain authoritative.
 
 ## Config contract
 
@@ -117,11 +103,9 @@ Jobs/Audit backend stores and provenance logic do not change. Job/audit evidence
 
 Activity does not invent KPIs, histories or charts.
 
-## Specialist tool contract
+## Internal capability contract
 
-Operations/Files/Services/Git remain focused compatibility surfaces. Host selection is fixed by the scoped route. They keep existing typed controls, trusted-Policy scope, confirmation requirements and audit path.
-
-A specialist page shows the host identity/current tool and a clear `Back to Hosts` link. It does not render a seven-item local host tab bar.
+Operations/Files/Services/Git remain backend/MCP capabilities for ChatGPT. They are not normal product destinations or host-card navigation. Existing direct compatibility routes may remain during migration and continue to enforce the same trusted-Policy, confirmation and audit rules.
 
 Host lifecycle update/revoke stays on host details with stable `#lifecycle` and `#decommission` anchors when the corresponding forms exist. Existing owner/CSRF/Origin/exact-confirmation gates remain unchanged.
 
@@ -139,7 +123,7 @@ Reported config digest on a host card is labeled as reported telemetry and is no
 
 ## Responsive and keyboard contract
 
-Hosts, Activity and Settings remain reachable at narrow widths. Host cards may stack; actions and overflow may not disappear. Config metadata, risk, trusted digest and review/apply actions remain reachable on mobile.
+Hosts and Activity remain reachable at narrow widths. Host cards may stack; actions and overflow may not disappear. Config metadata, risk, trusted digest and review/apply actions remain reachable on mobile.
 
 The YAML editor uses natural page scrolling. Technical IDs/paths wrap or expose full values without hover-only interaction.
 
@@ -157,7 +141,7 @@ No production mutation is permitted as part of visual/spec verification alone.
 
 A release candidate is not accepted until automated evidence covers:
 
-- canonical Hosts/Activity/Settings shell;
+- canonical Hosts/Activity shell;
 - canonical View/Edit config routes and legacy Policy redirects;
 - one YAML editor only, deterministic annotated config and strict parser behavior;
 - non-owner/disabled/legacy/reconciliation read-only states;

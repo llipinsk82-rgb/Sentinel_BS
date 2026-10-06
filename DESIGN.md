@@ -57,7 +57,7 @@ The product remains technically powerful because the backend retains Operations,
 
 Persistent navigation is exactly:
 
-`Hosts | Activity | Settings`
+`Hosts | Activity`
 
 There is no persistent host-local tab strip. In particular, the normal UI does **not** show a permanent `Overview / Operations / Files / Services / Git / Policy / Activity` row.
 
@@ -72,11 +72,11 @@ Hosts is the landing page and primary fleet view. Each host is one compact truth
 - `Activity`
 - `View config`
 - `Edit config` when the Policy backend makes editing available
-- `…` for low-frequency/specialist tools
+- `…` for low-frequency lifecycle actions
 
 `Open host` is not a peer primary action. Host details remain available under overflow as a compatibility/low-frequency surface.
 
-The native overflow menu may expose `Operations`, `Files`, `Services`, `Git`, and host management only when corresponding runtime capability/service context makes the link meaningful. Menu visibility is presentation only; backend authorization and trusted Policy constraints remain authoritative.
+The native overflow menu exposes only real low-frequency lifecycle actions: `Restart agent`, `Update agent` when available, and `Revoke host`. Operations, Files, Services and Git remain backend/MCP capabilities for ChatGPT and are not normal product navigation.
 
 ### Config
 
@@ -109,11 +109,11 @@ Activity is one chronological operator list, not a second dashboard. The primary
 
 Jobs and Audit storage/provenance are unchanged. Rows may be associated only by real job/correlation evidence.
 
-### Specialist tools
+### Internal operator capabilities
 
-Operations, Files, Services and Git are focused specialist pages reached from a host overflow menu. They use the same broker, trusted Policy scope, validation, CSRF/Origin checks and mutation confirmation as before. They do not gain their own permanent navigation system.
+Operations, Files, Services and Git remain backend/MCP primitives for ChatGPT but are not linked from the normal product UI. Existing compatibility routes may remain temporarily while they retire.
 
-Low-frequency update/revoke controls remain on the compatibility host-details surface and are reached from overflow. They are never direct host-card mutation buttons.
+Low-frequency restart/update/revoke controls remain focused host actions reached from overflow. They are never direct host-card destructive mutations.
 
 ## Visual language
 
@@ -189,6 +189,6 @@ Keyboard focus must remain visible. Native disclosure controls are preferred for
 
 ## Do / Don't
 
-**Do** keep Hosts simple, use one YAML config surface, expose specialist tools only when needed, preserve exact semantic review evidence, and distinguish fresh telemetry from stale/unknown data.
+**Do** keep Hosts simple, use one YAML config surface, keep specialist capabilities behind ChatGPT/MCP rather than normal navigation, preserve exact semantic review evidence, and distinguish fresh telemetry from stale/unknown data.
 
 **Don't** reintroduce Policy-domain tabs, permanent host tabs, card-level raw mutations, auto-save, force overwrite, fake telemetry, or a separate frontend schema that diverges from `AgentConfigV1`.

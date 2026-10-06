@@ -126,7 +126,7 @@ def test_global_shell_is_host_centric_top_navigation() -> None:
     assert 'class="top-nav"' in base
     assert '>Hosts<' in base
     assert '>Activity<' in base
-    assert '>Settings<' in base
+    assert '>Settings<' not in base
     assert 'class="sidebar"' not in base
     assert '>Dashboard<' not in base
     assert '>Jobs<' not in base
