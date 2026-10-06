@@ -54,6 +54,36 @@ class _Audit:
         return []
 
 
+class _Operations:
+    def __init__(self) -> None:
+        self.actor: str | None = None
+        self.service_calls: list[dict[str, str]] = []
+
+    def with_actor(self, actor: str):
+        self.actor = actor
+        return self
+
+    async def host_service(
+        self,
+        host_id: str,
+        service: str,
+        action: str,
+        *,
+        timeout_seconds: float = 30,
+        operation_key: str | None = None,
+    ):
+        self.service_calls.append(
+            {
+                "host_id": host_id,
+                "service": service,
+                "action": action,
+                "operation_key": operation_key or "",
+                "actor": self.actor or "",
+            }
+        )
+        return {"job_id": "job-restart", "status": "queued"}
+
+
 class _Lifecycle:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
@@ -100,6 +130,7 @@ def _client(
     status: str = "online",
     capabilities: list[str] | None = None,
     default_origin: bool = True,
+    operations: _Operations | None = None,
 ):
     lifecycle = _Lifecycle()
     security = PolicyManagerSecuritySettings(
@@ -115,6 +146,7 @@ def _client(
         audit=_Audit(),
         storage=None,
         policy_security=security,
+        operations_service=operations,
         lifecycle_service=lifecycle,
     )
     return (
@@ -128,6 +160,12 @@ def _client(
 
 def _csrf(text: str) -> str:
     match = re.search(r'name="lifecycle_csrf_token" value="([^"]+)"', text)
+    assert match is not None
+    return html.unescape(match.group(1))
+
+
+def _restart_csrf(text: str) -> str:
+    match = re.search(r'name="restart_csrf_token" value="([^"]+)"', text)
     assert match is not None
     return html.unescape(match.group(1))
 
@@ -353,3 +391,92 @@ def test_attestation_rotation_operations_are_allowed_as_audit_filters(operation:
     client, _ = _client()
     response = client.get(f"/audit?operation={operation}")
     assert response.status_code == 200
+
+
+def test_non_owner_host_card_hides_mutation_affordances() -> None:
+    operations = _Operations()
+    owner, _ = _client(
+        subject="owner-sub",
+        capabilities=["heartbeat", "services", "lifecycle_update"],
+        operations=operations,
+    )
+    reader, _ = _client(
+        subject="reader-sub",
+        capabilities=["heartbeat", "services", "lifecycle_update"],
+        operations=_Operations(),
+    )
+
+    owner_page = owner.get("/")
+    reader_page = reader.get("/")
+
+    for label in ("Edit config", "Restart agent", "Update agent", "Revoke host"):
+        assert label in owner_page.text
+        assert label not in reader_page.text
+
+
+def test_restart_agent_requires_owner_origin_and_csrf() -> None:
+    operations = _Operations()
+    client, _ = _client(
+        capabilities=["heartbeat", "services"],
+        operations=operations,
+    )
+    page = client.get(f"/hosts/{HOST_ID}")
+    token = _restart_csrf(page.text)
+
+    bad_csrf = client.post(
+        f"/hosts/{HOST_ID}/restart-agent",
+        data={"restart_csrf_token": "bad"},
+        follow_redirects=False,
+    )
+    assert bad_csrf.status_code == 403
+
+    no_origin, _ = _client(
+        capabilities=["heartbeat", "services"],
+        operations=_Operations(),
+        default_origin=False,
+    )
+    no_origin_token = _restart_csrf(no_origin.get(f"/hosts/{HOST_ID}").text)
+    bad_origin = no_origin.post(
+        f"/hosts/{HOST_ID}/restart-agent",
+        data={"restart_csrf_token": no_origin_token},
+        follow_redirects=False,
+    )
+    assert bad_origin.status_code == 403
+
+    reader, _ = _client(
+        subject="reader-sub",
+        capabilities=["heartbeat", "services"],
+        operations=_Operations(),
+    )
+    blocked = reader.post(
+        f"/hosts/{HOST_ID}/restart-agent",
+        data={"restart_csrf_token": token},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
+    assert operations.service_calls == []
+
+
+def test_restart_agent_dispatches_only_sentinel_agent_restart() -> None:
+    operations = _Operations()
+    client, _ = _client(
+        capabilities=["heartbeat", "services"],
+        operations=operations,
+    )
+    token = _restart_csrf(client.get(f"/hosts/{HOST_ID}").text)
+
+    response = client.post(
+        f"/hosts/{HOST_ID}/restart-agent",
+        data={"restart_csrf_token": token},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/hosts/{HOST_ID}"
+    assert len(operations.service_calls) == 1
+    call = operations.service_calls[0]
+    assert call["host_id"] == HOST_ID
+    assert call["service"] == "sentinel-agent"
+    assert call["action"] == "restart"
+    assert call["actor"] == "cf-access:owner-sub"
+    assert call["operation_key"].startswith("panel-restart-")

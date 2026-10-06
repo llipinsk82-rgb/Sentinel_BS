@@ -19,6 +19,7 @@ from sentinel_bs_shared.release_runtime import running_release_id
 
 from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
+from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from .config_editor import ConfigEditorError, parse_config_yaml, render_annotated_config
 from .policy_security import (
@@ -176,6 +177,17 @@ class PolicyPanelBackend(Protocol):
 def _request_subject(request: Request) -> str:
     value = request.scope.get("sentinel_bs.panel_subject")
     return value if isinstance(value, str) else ""
+
+
+def _owner_actions_allowed(request: Request) -> bool:
+    subject = _request_subject(request)
+    if not subject:
+        return False
+    try:
+        request.app.state.policy_security.require_owner(subject)
+    except PolicySecurityError:
+        return False
+    return True
 
 
 def _origin_headers(request: Request) -> list[bytes]:
@@ -555,7 +567,11 @@ def build_panel_app(
     async def dashboard(request: Request):
         hosts = registry.public_hosts()
         view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
-        return _TEMPLATES.TemplateResponse(request, "dashboard.html", {"view": view})
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "dashboard.html",
+            {"view": view, "owner_actions": _owner_actions_allowed(request)},
+        )
 
     @app.get("/hosts/{host_id}", response_class=HTMLResponse)
     async def host_detail(request: Request, host_id: str):
@@ -571,33 +587,41 @@ def build_panel_app(
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
         lifecycle_can_update = False
+        restart_csrf_token = ""
+        restart_can_run = False
         lifecycle_update_release_id = running_release_id()
         subject = _request_subject(request)
+        owner_actions = _owner_actions_allowed(request)
+        active_host = str(host.get("status") or "") not in {"disabled", "revoked"}
+        capabilities = host.get("capabilities")
+
         if (
-            app.state.lifecycle_service is not None
-            and str(host.get("status") or "") not in {"disabled", "revoked"}
-            and subject
+            owner_actions
+            and active_host
+            and app.state.operations_service is not None
+            and isinstance(capabilities, list)
+            and "services" in capabilities
         ):
-            try:
-                app.state.policy_security.require_owner(subject)
-            except PolicySecurityError:
-                pass
-            else:
-                lifecycle_can_revoke = True
-                lifecycle_csrf_token = issue_operations_csrf(
-                    app.state.lifecycle_csrf_secret, subject
-                )
-                capabilities = host.get("capabilities")
-                telemetry = host.get("telemetry")
-                agent_release_id = (
-                    telemetry.get("release_id") if isinstance(telemetry, dict) else None
-                )
-                lifecycle_can_update = (
-                    isinstance(capabilities, list)
-                    and "lifecycle_update" in capabilities
-                    and lifecycle_update_release_id is not None
-                    and agent_release_id != lifecycle_update_release_id
-                )
+            restart_can_run = True
+            restart_csrf_token = issue_operations_csrf(
+                app.state.operations_csrf_secret, subject
+            )
+
+        if owner_actions and active_host and app.state.lifecycle_service is not None:
+            lifecycle_can_revoke = True
+            lifecycle_csrf_token = issue_operations_csrf(
+                app.state.lifecycle_csrf_secret, subject
+            )
+            telemetry = host.get("telemetry")
+            agent_release_id = (
+                telemetry.get("release_id") if isinstance(telemetry, dict) else None
+            )
+            lifecycle_can_update = (
+                isinstance(capabilities, list)
+                and "lifecycle_update" in capabilities
+                and lifecycle_update_release_id is not None
+                and agent_release_id != lifecycle_update_release_id
+            )
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
@@ -607,7 +631,51 @@ def build_panel_app(
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
+                "restart_can_run": restart_can_run,
+                "restart_csrf_token": restart_csrf_token,
             },
+        )
+
+    @app.post("/hosts/{host_id}/restart-agent")
+    async def host_restart_agent(request: Request, host_id: str):
+        service = app.state.operations_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        actor = _owner_mutation_actor(request, app.state.policy_security)
+        fields = await _urlencoded_fields(request)
+        token = _one_field(fields, "restart_csrf_token")
+        try:
+            verify_operations_csrf(app.state.operations_csrf_secret, subject, token)
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+
+        host = _find_host(registry.public_hosts(), host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        capabilities = host.get("capabilities")
+        if (
+            str(host.get("status") or "") in {"disabled", "revoked"}
+            or not isinstance(capabilities, list)
+            or "services" not in capabilities
+        ):
+            raise HTTPException(status_code=409, detail="agent restart unavailable")
+
+        try:
+            await service.with_actor(actor).host_service(
+                host_id,
+                "sentinel-agent",
+                "restart",
+                operation_key=f"panel-restart-{secrets.token_hex(12)}",
+            )
+        except (MCPToolError, KeyError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="agent restart failed") from exc
+
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
+            status_code=303,
         )
 
     @app.post("/hosts/{host_id}/revoke")
@@ -1401,7 +1469,11 @@ def build_panel_app(
     async def dashboard_fragment(request: Request):
         hosts = registry.public_hosts()
         view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
-        return _TEMPLATES.TemplateResponse(request, "partials/dashboard.html", {"view": view})
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "partials/dashboard.html",
+            {"view": view, "owner_actions": _owner_actions_allowed(request)},
+        )
 
     @app.get("/fragments/jobs", response_class=HTMLResponse)
     async def jobs_fragment(request: Request):

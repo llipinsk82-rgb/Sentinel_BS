@@ -134,22 +134,26 @@ def test_global_shell_is_host_centric_top_navigation() -> None:
     assert '>Operations<' not in base
 
 
-def test_hosts_template_uses_compact_truthful_host_cards() -> None:
+def test_hosts_card_is_minimal_operator_surface() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert 'class="host-card' in dashboard
     assert "memory_used_percent" in dashboard
     assert "storage_used_percent" in dashboard
     assert "release_short" in dashboard
-    assert "policy_digest" in dashboard
+    assert "policy_digest" not in dashboard
+    assert "Reported config digest" not in dashboard
     assert "cpu_percent" not in dashboard
     assert "Open host" not in dashboard
-    for label in ("Activity", "View config"):
+    for label in ("View activity", "View config", "Edit config"):
         assert label in dashboard
-    assert "Edit config" not in dashboard
+    for label in ("Operations", "Files", "Services", "Git", "Host details", "Manage host"):
+        assert label not in dashboard
     assert '<details class="host-overflow"' in dashboard
     assert '<summary aria-label="More actions">…</summary>' in dashboard
     assert '/config"' in dashboard
-    assert '/config/edit"' not in dashboard
+    assert '/config/edit"' in dashboard
+    for label in ("Restart agent", "Update agent", "Revoke host"):
+        assert label in dashboard
 
 
 def test_activity_marks_truncated_output_explicitly() -> None:
@@ -165,18 +169,13 @@ def test_shell_does_not_invent_hub_health_and_uses_english_language() -> None:
     assert 'aria-label="Hub status"' not in base
 
 
-def test_host_cards_label_telemetry_freshness_and_use_capability_derived_overflow() -> None:
+def test_host_cards_keep_truthful_telemetry_and_owner_gated_actions() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert "telemetry_label" in dashboard
     assert "telemetry_state" in dashboard
+    assert "owner_actions" in dashboard
     assert "host.capabilities" in dashboard
-    for label in ("Operations", "Host details"):
-        assert label in dashboard
-    for label in ("Files", "Services", "Git"):
-        assert label not in dashboard
-    assert "host_exec" not in dashboard
-    assert "host_revoke" not in dashboard
-    assert "lifecycle_update" not in dashboard
+    assert "lifecycle_update" in dashboard
 
 
 def test_operations_js_filters_attested_service_actions() -> None:
@@ -184,12 +183,6 @@ def test_operations_js_filters_attested_service_actions() -> None:
     assert "syncPolicyServiceActions" in script
     assert "data-policy-service-select" in script
     assert "data-policy-service-actions" in script
-
-
-def test_host_card_labels_reported_config_digest_without_claiming_attested_policy_version() -> None:
-    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
-    assert "Reported config digest" in dashboard
-    assert "Policy version" not in dashboard
 
 
 def test_host_scoped_surfaces_use_simple_workspace_header_without_tab_strip() -> None:
@@ -251,10 +244,11 @@ def test_activity_is_one_chronological_operator_list_with_deferred_evidence() ->
     assert "row.operation" in rows
 
 
-def test_host_overflow_management_link_never_targets_optional_lifecycle_anchor() -> None:
+def test_host_overflow_targets_only_real_lifecycle_anchors() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
-    assert "Manage host" in dashboard
-    assert "#lifecycle" not in dashboard
+    assert "#agent-restart" in dashboard
+    assert "#lifecycle" in dashboard
+    assert "#decommission" in dashboard
 
 
 def test_host_scoped_surfaces_use_consistent_left_back_button() -> None:

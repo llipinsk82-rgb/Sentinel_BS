@@ -16,6 +16,18 @@
 <div id="host-live" hx-get="{{ panel_base }}/fragments/hosts/{{ view.host.host_id }}" hx-trigger="every 10s" hx-swap="innerHTML">
   {% include "partials/host_jobs.html" %}
 </div>
+{% if restart_can_run %}
+<section id="agent-restart" class="stack lifecycle-stack">
+  <div class="notice warning">
+    <strong>Restart agent</strong>
+    <p>Restart the Sentinel_BS Agent service on this host.</p>
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/restart-agent">
+      <input type="hidden" name="restart_csrf_token" value="{{ restart_csrf_token }}">
+      <button type="submit">Restart agent</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 {% if lifecycle_can_update %}
 <section id="lifecycle" class="stack lifecycle-stack">
   <div class="notice warning">
