@@ -129,6 +129,66 @@ def test_signed_apply_renders_unrestricted_nonprivileged_commands_in_legacy_stri
     assert AgentConfigV1.model_validate(rendered) == desired
 
 
+def test_signed_apply_writes_minimal_yaml_without_changing_digest(tmp_path):
+    from sentinel_bs_shared.policy_crypto import PolicyApplyAuthorizationV2
+
+    root, config, authority, current, _, _ = setup(tmp_path)
+    desired = AgentConfigV1.model_validate(
+        {
+            "agent": {"label": "os2"},
+            "allowed_commands": ["hostname", "sudo cp"],
+            "file_ops": {"paths": [{"path": "/opt", "access": "rw"}]},
+            "services": {
+                "sentinel-agent": {
+                    "unit": "sentinel-bs-agent.service",
+                    "actions": ["status"],
+                    "privileged": True,
+                }
+            },
+            "playbooks": {
+                "health": {
+                    "description": "Inspect health.",
+                    "when": "Health is requested.",
+                    "steps": ["Run hostname."],
+                }
+            },
+        }
+    )
+    authorization = PolicyApplyAuthorizationV2(
+        request_id=str(uuid4()),
+        review_id=str(uuid4()),
+        host_id=HOST_ID,
+        authority_key_id=key_id_for_public_key(authority.public_key()),
+        expected_config_digest=sha256_digest(current),
+        desired_config_digest=sha256_digest(desired),
+        desired_config_document=desired,
+        base_attestation_digest="a" * 64,
+        issued_at=NOW - 1,
+        expires_at=NOW + 30,
+        operator_subject="owner",
+        risk_class="high_risk",
+        confirmation_digest="44" * 32,
+    )
+    envelope = sign_model(
+        authority,
+        authorization,
+        key_id=key_id_for_public_key(authority.public_key()),
+    )
+
+    status, digest = call(envelope, root, config)
+
+    assert status == "helper_success"
+    assert digest == sha256_digest(desired)
+    raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert raw["allowed_commands"] == ["hostname", "sudo cp"]
+    assert "limits" not in raw
+    assert "security" not in raw
+    assert "features" not in raw
+    reloaded = AgentConfigV1.model_validate(raw)
+    assert reloaded == desired
+    assert sha256_digest(reloaded) == sha256_digest(desired)
+
+
 def test_replay_ledger_write_failure_after_config_commit_is_unknown(tmp_path, monkeypatch):
     import sentinel_bs_agent.policy_trust as pt
 

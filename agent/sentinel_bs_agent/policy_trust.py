@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from sentinel_bs_shared.config_yaml import render_minimal_agent_config
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
 from sentinel_bs_shared.policy_crypto import (
     PolicyStateAttestationSignedV1,
@@ -2316,16 +2317,9 @@ def apply_signed_policy(
             mode = stat.S_IMODE(info.st_mode)
             if mode & 0o022:
                 raise PolicyTrustError("config file is writable by group or other")
-            rendered_document = desired.model_dump(mode="json")
-            rendered_document["allowed_commands"] = [
-                rule.command
-                if rule.allowed_subcommands is None and not rule.privileged
-                else rule.model_dump(mode="json")
-                for rule in desired.allowed_commands
-            ]
             rendered = yaml.safe_dump(
-                rendered_document,
-                sort_keys=True,
+                render_minimal_agent_config(desired),
+                sort_keys=False,
                 allow_unicode=True,
             ).encode("utf-8")
 

@@ -402,13 +402,13 @@ def test_canonical_editor_replaces_structured_policy_domains(tmp_path):
     response = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert response.status_code == 200
     assert 'name="desired_config_yaml"' in response.text
-    assert "# COMMANDS" in response.text
-    assert "# FILE ACCESS" in response.text
-    assert "# SERVICES" in response.text
-    assert "# FEATURES" in response.text
-    assert "# LIMITS" in response.text
-    assert "# PLAYBOOKS" in response.text
-    assert "# SECURITY" in response.text
+    assert "allowed_commands:" in response.text
+    assert "file_ops:" in response.text
+    assert "services:" in response.text
+    assert "playbooks:" in response.text
+    assert "security:" in response.text
+    assert "# COMMANDS" not in response.text
+    assert "# Example - remove # to enable:" not in response.text
     for marker in (
         "data-policy-command",
         "data-policy-path",
@@ -1055,8 +1055,9 @@ def test_canonical_config_view_and_edit_routes_use_one_annotated_yaml_surface(tm
     assert "Policy version aaaaaaaa" in view.text
     assert "Config rev 7" in view.text
     assert '<textarea name="desired_config_yaml"' not in view.text
-    assert "# COMMANDS" in view.text
-    assert "# Example - remove # to enable:" in view.text
+    assert "allowed_commands:" in view.text
+    assert "# COMMANDS" not in view.text
+    assert "# Example - remove # to enable:" not in view.text
 
     edit = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert edit.status_code == 200
@@ -1064,7 +1065,8 @@ def test_canonical_config_view_and_edit_routes_use_one_annotated_yaml_surface(tm
     assert edit.text.count('name="desired_config_yaml"') == 1
     assert "Review changes" in edit.text
     assert "Cancel" in edit.text
-    assert "# COMMANDS" in edit.text
+    assert "allowed_commands:" in edit.text
+    assert "# COMMANDS" not in edit.text
     assert backend.snapshot_value.config.agent.label == "Alpha"
 
 

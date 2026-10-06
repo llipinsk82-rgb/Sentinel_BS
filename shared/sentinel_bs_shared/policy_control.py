@@ -315,9 +315,28 @@ class PolicyDocumentV1(_StrictModel):
         ]
         if len(set(prefixes)) != len(prefixes):
             raise ValueError("duplicate command rule")
+
+        unrestricted: list[CommandRuleV1] = []
+        restricted: dict[tuple[str, bool], set[str]] = {}
+        for rule in value:
+            if rule.allowed_subcommands is None:
+                unrestricted.append(rule)
+                continue
+            key = (rule.command, bool(rule.privileged))
+            restricted.setdefault(key, set()).update(rule.allowed_subcommands)
+
+        normalized = list(unrestricted)
+        normalized.extend(
+            CommandRuleV1(
+                command=command,
+                allowed_subcommands=tuple(sorted(subcommands)),
+                privileged=privileged,
+            )
+            for (command, privileged), subcommands in restricted.items()
+        )
         return tuple(
             sorted(
-                value,
+                normalized,
                 key=lambda item: (
                     item.argv_prefixes(),
                     item.privileged,

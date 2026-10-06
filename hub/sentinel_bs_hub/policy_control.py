@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import secrets
+import shlex
 import sqlite3
 import time
 from collections.abc import Callable
@@ -53,6 +54,32 @@ _HIGH_RISK_RW_ROOTS = frozenset({"/", "/boot", "/etc", "/usr", "/var", "/root", 
 _POLICY_CLOCK_SKEW_SECONDS = 30
 _POLICY_LIVE_RECONCILE_RETRY_DELAYS = (0.5, 2.0, 5.0)
 
+
+def _command_permissions(policy: PolicyDocumentV1) -> dict[tuple[str, ...], bool]:
+    return {
+        prefix: bool(rule.privileged)
+        for rule in policy.allowed_commands
+        for prefix in rule.argv_prefixes()
+    }
+
+
+def _command_prefix_covers(
+    base_prefix: tuple[str, ...],
+    desired_prefix: tuple[str, ...],
+) -> bool:
+    return (
+        len(base_prefix) <= len(desired_prefix)
+        and desired_prefix[: len(base_prefix)] == base_prefix
+    )
+
+
+def _command_diff_map(policy: PolicyDocumentV1) -> dict[str, dict[str, bool]]:
+    return {
+        shlex.join(prefix): {"privileged": privileged}
+        for prefix, privileged in _command_permissions(policy).items()
+    }
+
+
 def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> str:
     """Return the highest deterministic risk introduced by desired vs base."""
     risk = "no_expansion"
@@ -61,12 +88,15 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
         if high: risk = "high_risk"
         elif risk == "no_expansion": risk = "expands_access"
 
-    old_cmd={x.command:x for x in base.allowed_commands}
-    for rule in desired.allowed_commands:
-        prior=old_cmd.get(rule.command)
-        if prior is None: expand(rule.privileged)
-        elif rule.privileged and not prior.privileged: expand(True)
-        elif prior.allowed_subcommands is not None and (rule.allowed_subcommands is None or not set(rule.allowed_subcommands) <= set(prior.allowed_subcommands)): expand(rule.privileged)
+    base_commands = _command_permissions(base)
+    for desired_prefix, privileged in _command_permissions(desired).items():
+        covered = any(
+            base_privileged == privileged
+            and _command_prefix_covers(base_prefix, desired_prefix)
+            for base_prefix, base_privileged in base_commands.items()
+        )
+        if not covered:
+            expand(privileged)
 
     old_paths={x.path:x for x in base.file_ops.paths}
     for rule in desired.file_ops.paths:
@@ -298,8 +328,8 @@ def semantic_policy_diff(
 
     compare_maps(
         "commands",
-        {rule.command: rule for rule in base.allowed_commands},
-        {rule.command: rule for rule in desired.allowed_commands},
+        _command_diff_map(base),
+        _command_diff_map(desired),
     )
     compare_maps(
         "paths",

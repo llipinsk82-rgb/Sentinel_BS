@@ -21,6 +21,55 @@ def test_risk_high_for_privileged_or_broad_rw_root():
     assert classify_policy_risk(base,p(features={'lifecycle_update':True}))=='high_risk'
 
 
+def test_command_prefix_risk_uses_permission_coverage() -> None:
+    assert classify_policy_risk(
+        p(allowed_commands=["sudo cp"]),
+        p(allowed_commands=["sudo"]),
+    ) == "high_risk"
+    assert classify_policy_risk(
+        p(allowed_commands=["sudo"]),
+        p(allowed_commands=["sudo cp"]),
+    ) == "no_expansion"
+    assert classify_policy_risk(
+        p(),
+        p(allowed_commands=["sudo systemctl restart nginx"]),
+    ) == "high_risk"
+    assert classify_policy_risk(
+        p(),
+        p(allowed_commands=["git status"]),
+    ) == "expands_access"
+
+
+def test_command_prefix_diff_uses_human_argv_keys() -> None:
+    from sentinel_bs_hub.policy_control import semantic_policy_diff
+
+    changed = semantic_policy_diff(
+        p(allowed_commands=["sudo cp"]),
+        p(allowed_commands=["sudo systemctl restart nginx"]),
+    )
+    assert [(row.action, row.key) for row in changed if row.domain == "commands"] == [
+        ("remove", "sudo cp"),
+        ("add", "sudo systemctl restart nginx"),
+    ]
+
+    legacy_to_simple = semantic_policy_diff(
+        p(
+            allowed_commands=[
+                {
+                    "command": "pct",
+                    "allowed_subcommands": ["status"],
+                    "privileged": True,
+                }
+            ]
+        ),
+        p(allowed_commands=["sudo pct status"]),
+    )
+    assert {row.key for row in legacy_to_simple if row.domain == "commands"} == {
+        "pct status",
+        "sudo pct status",
+    }
+
+
 
 import pytest
 

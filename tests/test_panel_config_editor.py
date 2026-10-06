@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 
 from sentinel_bs_hub.panel.config_editor import (
     ConfigEditorError,
@@ -73,66 +74,69 @@ def _full_config() -> AgentConfigV1:
     )
 
 
-def test_annotated_config_round_trips_authoritative_agent_config() -> None:
-    config = _full_config()
+def test_minimal_config_renders_simple_command_strings() -> None:
+    config = AgentConfigV1.model_validate(
+        {
+            "allowed_commands": [
+                {
+                    "command": "git",
+                    "allowed_subcommands": ["status", "log"],
+                    "privileged": False,
+                },
+                "sudo cp",
+                "sudo",
+            ]
+        }
+    )
 
     rendered = render_annotated_config(config)
+    payload = yaml.safe_load(rendered)
 
+    assert payload["allowed_commands"] == ["git log", "git status", "sudo", "sudo cp"]
     assert parse_config_yaml(rendered) == config
 
 
-def test_annotated_config_is_deterministic_and_contains_all_section_markers() -> None:
+def test_legacy_privileged_rule_renders_structured_without_syntax_change() -> None:
+    config = AgentConfigV1.model_validate(
+        {
+            "allowed_commands": [
+                {
+                    "command": "pct",
+                    "allowed_subcommands": ["status", "list"],
+                    "privileged": True,
+                }
+            ]
+        }
+    )
+
+    rendered = render_annotated_config(config)
+    payload = yaml.safe_load(rendered)
+
+    assert payload["allowed_commands"] == [
+        {
+            "command": "pct",
+            "allowed_subcommands": ["list", "status"],
+            "privileged": True,
+        }
+    ]
+    assert "sudo pct" not in rendered
+    assert parse_config_yaml(rendered) == config
+
+
+def test_minimal_config_omits_derived_defaults_and_round_trips() -> None:
     config = _full_config()
 
     first = render_annotated_config(config)
     second = render_annotated_config(config)
+    payload = yaml.safe_load(first)
 
     assert first == second
-    markers = (
-        "# AGENT",
-        "# COMMANDS",
-        "# FILE ACCESS",
-        "# SERVICES",
-        "# FEATURES",
-        "# LIMITS",
-        "# PLAYBOOKS",
-        "# SECURITY",
-    )
-    positions = [first.index(marker) for marker in markers]
-    assert positions == sorted(positions)
-    assert "# Example - remove # to enable:" in first
-
-
-def test_commented_examples_are_semantically_inert() -> None:
-    config = _full_config()
-
-    rendered = render_annotated_config(config)
-    parsed = parse_config_yaml(rendered)
-
-    assert parsed == config
-    assert "#  - command: journalctl" in rendered
-    assert all(rule.command != "journalctl" for rule in parsed.allowed_commands)
-
-
-def test_uncommented_valid_example_enters_semantic_config() -> None:
-    rendered = render_annotated_config(_full_config())
-    commented = (
-        "#  - command: journalctl\n"
-        "#    allowed_subcommands:\n"
-        "#      - --version\n"
-        "#    privileged: false"
-    )
-    active = (
-        "  - command: journalctl\n"
-        "    allowed_subcommands:\n"
-        "      - --version\n"
-        "    privileged: false"
-    )
-    assert commented in rendered
-
-    parsed = parse_config_yaml(rendered.replace(commented, active, 1))
-
-    assert any(rule.command == "journalctl" for rule in parsed.allowed_commands)
+    assert parse_config_yaml(first) == config
+    assert "limits" not in payload
+    assert payload["features"] == {"git": True}
+    assert payload["security"] == {"trusted_fetch_hosts": ["github.com"]}
+    assert "# COMMANDS" not in first
+    assert "# Example - remove # to enable:" not in first
 
 
 def test_parse_config_yaml_rejects_duplicate_keys() -> None:
@@ -161,30 +165,3 @@ def test_schema_error_reports_safe_field_path_when_available() -> None:
     assert exc_info.value.public_message == "Invalid config"
     assert exc_info.value.path == "features.exec"
     assert str(exc_info.value) == "Invalid config (features.exec)"
-
-
-def _uncomment_enable_examples(raw: str) -> str:
-    result: list[str] = []
-    enabling = False
-    for line in raw.splitlines():
-        if line == "# Example - remove # to enable:":
-            enabling = True
-            result.append(line)
-            continue
-        if enabling and line.startswith("#  "):
-            result.append(line[1:])
-            continue
-        enabling = False
-        result.append(line)
-    return "\n".join(result) + "\n"
-
-
-def test_empty_collection_examples_can_be_uncommented_without_rewriting_parent_keys() -> None:
-    rendered = render_annotated_config(AgentConfigV1())
-
-    parsed = parse_config_yaml(_uncomment_enable_examples(rendered))
-
-    assert [rule.command for rule in parsed.allowed_commands] == ["journalctl"]
-    assert [(rule.path, rule.access) for rule in parsed.file_ops.paths] == [("/var/log", "r")]
-    assert tuple(parsed.services) == ("nginx",)
-    assert tuple(parsed.playbooks) == ("inspect_logs",)

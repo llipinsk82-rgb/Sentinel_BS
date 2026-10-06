@@ -5,6 +5,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from sentinel_bs_shared.config_yaml import render_minimal_agent_config
 from sentinel_bs_shared.policy_control import AgentConfigV1
 
 _MAX_CONFIG_BYTES = 1024 * 1024
@@ -199,22 +200,10 @@ def _empty_collection_section(name: str, value: Any) -> tuple[str, ...] | None:
 
 
 def render_annotated_config(config: AgentConfigV1) -> str:
-    payload = config.model_dump(mode="json", exclude_none=False)
-    blocks: list[str] = []
-    for name in _SECTION_ORDER:
-        title = _SECTION_TITLES[name]
-        block = [
-            "# ============================================================",
-            f"# {title}",
-            "# ============================================================",
-        ]
-        empty_collection = _empty_collection_section(name, payload[name])
-        if empty_collection is not None:
-            block.extend(empty_collection)
-        else:
-            block.append(_dump_section(name, payload[name]))
-            example = _SECTION_EXAMPLES.get(name)
-            if example:
-                block.extend(("", *example))
-        blocks.append("\n".join(block))
-    return "\n\n".join(blocks).rstrip() + "\n"
+    return yaml.dump(
+        render_minimal_agent_config(config),
+        Dumper=_IndentedSafeDumper,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
