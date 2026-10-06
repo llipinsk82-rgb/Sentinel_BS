@@ -481,7 +481,8 @@ async def test_service_persists_same_session_expected_digest_as_not_applied(tmp_
 
 def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> None:
     privileged_command = p(
-        allowed_commands=[{"command": "systemctl", "privileged": True}]
+        allowed_commands=[{"command": "systemctl", "privileged": True}],
+        features={"exec": False},
     )
     assert classify_policy_risk(
         privileged_command,
@@ -498,7 +499,8 @@ def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> 
                 "actions": ["restart"],
                 "privileged": True,
             }
-        }
+        },
+        features={"services": False},
     )
     assert classify_policy_risk(
         privileged_service,
@@ -514,7 +516,10 @@ def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> 
         ),
     ) == "high_risk"
 
-    write_path = p(file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]})
+    write_path = p(
+        file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]},
+        features={"files": False},
+    )
     assert classify_policy_risk(
         write_path,
         p(
@@ -526,7 +531,7 @@ def test_capability_activation_escalates_dormant_privileged_or_write_rules() -> 
         write_path,
         p(
             file_ops={"paths": [{"path": "/srv/app", "access": "rw"}]},
-            features={"git": True},
+            features={"files": False, "git": True},
         ),
     ) == "high_risk"
 

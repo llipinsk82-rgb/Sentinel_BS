@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import unicodedata
 from typing import Annotated, Any, Literal
 
@@ -112,9 +113,22 @@ class CommandRuleV1(_StrictModel):
     @model_validator(mode="before")
     @classmethod
     def accept_simple_string(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return {"command": value, "allowed_subcommands": None, "privileged": False}
-        return value
+        if not isinstance(value, str):
+            return value
+        try:
+            tokens = shlex.split(value)
+        except ValueError as exc:
+            raise ValueError("invalid command rule") from exc
+        if not tokens:
+            raise ValueError("command must not be blank")
+        command = tokens[0]
+        suffix = tokens[1:]
+        privileged = command == "sudo"
+        return {
+            "command": command,
+            "allowed_subcommands": [shlex.join(suffix)] if suffix else None,
+            "privileged": privileged,
+        }
 
     @field_validator("command", mode="before")
     @classmethod
@@ -135,6 +149,20 @@ class CommandRuleV1(_StrictModel):
         if len(set(normalized)) != len(normalized):
             raise ValueError("duplicate allowed_subcommand")
         return tuple(sorted(normalized))
+
+    def argv_prefixes(self) -> tuple[tuple[str, ...], ...]:
+        if self.allowed_subcommands is None:
+            return ((self.command,),)
+        prefixes: list[tuple[str, ...]] = []
+        for suffix in self.allowed_subcommands:
+            try:
+                tokens = tuple(shlex.split(suffix))
+            except ValueError as exc:
+                raise ValueError("invalid allowed_subcommand") from exc
+            if not tokens:
+                raise ValueError("allowed_subcommand must not be blank")
+            prefixes.append((self.command, *tokens))
+        return tuple(prefixes)
 
 
 class PathRuleV1(_StrictModel):
@@ -249,6 +277,30 @@ class PolicyDocumentV1(_StrictModel):
     features: FeatureSetV1 = Field(default_factory=FeatureSetV1)
     limits: LimitsV1 = Field(default_factory=LimitsV1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def infer_missing_operational_features(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        raw_features = payload.get("features", {})
+        if not isinstance(raw_features, dict):
+            return payload
+        features = dict(raw_features)
+        file_ops = payload.get("file_ops", {})
+        file_paths = file_ops.get("paths", []) if isinstance(file_ops, dict) else []
+        services = payload.get("services", {})
+        inferred = {
+            "exec": bool(payload.get("allowed_commands", [])),
+            "files": bool(file_paths),
+            "services": bool(services) if isinstance(services, dict) else False,
+            "heartbeat": True,
+        }
+        for name, enabled in inferred.items():
+            features.setdefault(name, enabled)
+        payload["features"] = features
+        return payload
+
     @field_validator("allowed_commands")
     @classmethod
     def validate_commands(
@@ -256,10 +308,24 @@ class PolicyDocumentV1(_StrictModel):
     ) -> tuple[CommandRuleV1, ...]:
         if len(value) > 256:
             raise ValueError("too many command rules")
-        commands = [rule.command for rule in value]
-        if len(set(commands)) != len(commands):
+        prefixes = [
+            prefix
+            for rule in value
+            for prefix in rule.argv_prefixes()
+        ]
+        if len(set(prefixes)) != len(prefixes):
             raise ValueError("duplicate command rule")
-        return tuple(sorted(value, key=lambda item: item.command))
+        return tuple(
+            sorted(
+                value,
+                key=lambda item: (
+                    item.argv_prefixes(),
+                    item.privileged,
+                    item.command,
+                    item.allowed_subcommands or (),
+                ),
+            )
+        )
 
     @field_validator("services", mode="before")
     @classmethod

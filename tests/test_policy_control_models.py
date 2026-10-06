@@ -34,7 +34,7 @@ def test_agent_config_v1_defaults_are_explicit_and_strict() -> None:
         "files": False,
         "services": False,
         "git": False,
-        "heartbeat": False,
+        "heartbeat": True,
         "lifecycle_update": False,
     }
     assert config.limits.model_dump() == {
@@ -116,6 +116,114 @@ def test_agent_config_v1_normalizes_commands_and_rejects_duplicate_semantics() -
                 ]
             }
         )
+
+
+def test_simple_command_strings_normalize_to_effective_argv_prefixes() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {
+            "allowed_commands": [
+                "hostname",
+                "git status",
+                "sudo cp",
+                "sudo systemctl restart nginx",
+                "sudo",
+            ]
+        }
+    )
+
+    prefixes = {
+        prefix
+        for rule in config.allowed_commands
+        for prefix in rule.argv_prefixes()
+    }
+    assert ("hostname",) in prefixes
+    assert ("git", "status") in prefixes
+    assert ("sudo", "cp") in prefixes
+    assert ("sudo", "systemctl", "restart", "nginx") in prefixes
+    assert ("sudo",) in prefixes
+    bare_sudo = next(
+        rule for rule in config.allowed_commands if rule.argv_prefixes() == (("sudo",),)
+    )
+    assert bare_sudo.privileged is True
+
+
+def test_command_prefixes_preserve_quoted_argument_boundaries() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {"allowed_commands": ["git log --format='subject with spaces'"]}
+    )
+    assert config.allowed_commands[0].argv_prefixes() == (
+        ("git", "log", "--format=subject with spaces"),
+    )
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate({"allowed_commands": ['git "unterminated']})
+
+
+def test_duplicate_effective_command_prefix_is_rejected() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    with pytest.raises(ValidationError):
+        AgentConfigV1.model_validate(
+            {"allowed_commands": ["git status", 'git "status"']}
+        )
+
+    distinct = AgentConfigV1.model_validate(
+        {"allowed_commands": ["git status", "git log"]}
+    )
+    assert {
+        prefix
+        for rule in distinct.allowed_commands
+        for prefix in rule.argv_prefixes()
+    } == {("git", "status"), ("git", "log")}
+
+
+def test_managed_config_infers_only_missing_operational_features() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    minimal = AgentConfigV1.model_validate(
+        {
+            "allowed_commands": ["hostname"],
+            "file_ops": {"paths": [{"path": "/opt", "access": "rw"}]},
+            "services": {
+                "sentinel-agent": {
+                    "unit": "sentinel-bs-agent.service",
+                    "actions": ["status"],
+                    "privileged": True,
+                }
+            },
+        }
+    )
+
+    assert minimal.features.exec is True
+    assert minimal.features.files is True
+    assert minimal.features.services is True
+    assert minimal.features.heartbeat is True
+    assert minimal.features.script_run is False
+    assert minimal.features.git is False
+    assert minimal.features.lifecycle_update is False
+
+
+def test_explicit_feature_false_overrides_inference() -> None:
+    policy_control = import_module("sentinel_bs_shared.policy_control")
+    AgentConfigV1 = policy_control.AgentConfigV1
+
+    config = AgentConfigV1.model_validate(
+        {
+            "allowed_commands": ["hostname"],
+            "features": {"exec": False, "heartbeat": False},
+        }
+    )
+
+    assert config.features.exec is False
+    assert config.features.heartbeat is False
 
 
 def test_agent_config_v1_rejects_invalid_service_actions_and_duplicates() -> None:
