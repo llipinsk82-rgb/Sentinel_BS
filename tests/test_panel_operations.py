@@ -1217,25 +1217,21 @@ def test_host_detail_does_not_reintroduce_tabs_or_attest_unused_policy_state():
     assert "/hosts/host-alpha/git" not in response.text
 
 
-def test_dashboard_overflow_hides_specialist_links_disabled_by_trusted_policy():
+def test_dashboard_never_exposes_specialist_tool_navigation():
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
-        policy_backend=_policy_backend(
-            feature_overrides={"files": False, "services": False, "git": False}
-        ),
+        policy_backend=_policy_backend(),
     )
 
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "/hosts/host-alpha/operations" in response.text
-    assert "/hosts/host-alpha/files" not in response.text
-    assert "/hosts/host-alpha/services" not in response.text
-    assert "/hosts/host-alpha/git" not in response.text
+    for route in ("operations", "files", "services", "git"):
+        assert f"/hosts/host-alpha/{route}" not in response.text
 
 
-def test_dashboard_overflow_hides_policy_scoped_links_when_trusted_policy_is_unavailable():
+def test_dashboard_stays_clean_when_trusted_policy_is_unavailable():
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
@@ -1245,13 +1241,11 @@ def test_dashboard_overflow_hides_policy_scoped_links_when_trusted_policy_is_una
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "/hosts/host-alpha/operations" in response.text
-    assert "/hosts/host-alpha/files" not in response.text
-    assert "/hosts/host-alpha/services" not in response.text
-    assert "/hosts/host-alpha/git" not in response.text
+    for route in ("operations", "files", "services", "git"):
+        assert f"/hosts/host-alpha/{route}" not in response.text
 
 
-def test_dashboard_and_fragment_do_not_attest_policy_for_overflow_links():
+def test_dashboard_and_fragment_do_not_attest_policy_for_hidden_specialist_links():
     backend = _policy_backend()
     client = _client(
         subject="owner-sub",
@@ -1265,10 +1259,9 @@ def test_dashboard_and_fragment_do_not_attest_policy_for_overflow_links():
     assert dashboard.status_code == 200
     assert fragment.status_code == 200
     assert backend.snapshot_calls == 0
-    assert "/hosts/host-alpha/operations" in dashboard.text
-    assert "/hosts/host-alpha/files" not in dashboard.text
-    assert "/hosts/host-alpha/services" not in dashboard.text
-    assert "/hosts/host-alpha/git" not in dashboard.text
+    for response in (dashboard, fragment):
+        for route in ("operations", "files", "services", "git"):
+            assert f"/hosts/host-alpha/{route}" not in response.text
 
 
 def test_scoped_operations_exposes_only_trusted_specialist_tool_links():

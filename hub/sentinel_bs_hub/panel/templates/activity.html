@@ -18,7 +18,7 @@
   <div><p class="eyebrow">Operator history</p><h1>Activity</h1></div>
 </header>
 {% endif %}
-<form class="filters" method="get" action="{% if scoped_host %}{{ panel_base }}/hosts/{{ selected_host }}/activity{% else %}{{ panel_base }}/activity{% endif %}">
+<form class="filters" method="get" action="{% if scoped_host %}{{ panel_base }}/hosts/{{ selected_host }}/activity{% else %}{{ panel_base }}/activity{% endif %}" novalidate>
   {% if not scoped_host %}
   <label>Host<select name="host_id"><option value="">All</option>{% for host in hosts %}<option value="{{ host.host_id }}"{% if selected_host == host.host_id %} selected{% endif %}>{{ host.label or host.hostname }}</option>{% endfor %}</select></label>
   {% endif %}

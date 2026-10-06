@@ -276,3 +276,24 @@ def test_header_specialist_menu_opens_downward_and_is_named_advanced() -> None:
     assert ".host-overflow-down>summary{padding:0 10px;white-space:nowrap}" in css
     assert "top:calc(100% + 7px)" in css
     assert "bottom:auto" in css
+
+
+def test_normal_panel_has_no_specialist_tool_navigation() -> None:
+    normal_templates = (
+        PANEL_DIR / "templates" / "base.html",
+        PANEL_DIR / "templates" / "dashboard.html",
+        PANEL_DIR / "templates" / "partials" / "dashboard.html",
+        PANEL_DIR / "templates" / "activity.html",
+        PANEL_DIR / "templates" / "config_view.html",
+        PANEL_DIR / "templates" / "config_edit.html",
+        PANEL_DIR / "templates" / "enroll.html",
+    )
+    combined = "\n".join(path.read_text(encoding="utf-8") for path in normal_templates)
+    for route in ("/operations", "/files", "/services", "/git"):
+        assert route not in combined
+    for label in ("Host details", "Manage host", "Policy Manager"):
+        assert label not in combined
+
+    activity = (PANEL_DIR / "templates" / "activity.html").read_text(encoding="utf-8")
+    assert 'class="filters"' in activity
+    assert "novalidate" in activity
