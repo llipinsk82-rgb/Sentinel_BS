@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_agent.policy import PolicyDenied
@@ -26,18 +27,53 @@ def test_vm_production_profiles_have_expected_safe_control_plane(name: str, labe
         policy.authorize_exec(["bash", "-lc", "id"])
 
 
-def test_proxmox_production_profile_keeps_destructive_operations_denied() -> None:
-    snapshot = ConfigManager(PROD / "proxmox.yaml").load()
+def test_proxmox_profile_uses_explicit_simple_sudo_prefixes() -> None:
+    profile = PROD / "proxmox.yaml"
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    expected = {
+        "sudo pct list",
+        "sudo pct status",
+        "sudo pct start",
+        "sudo pct reboot",
+        "sudo qm list",
+        "sudo qm status",
+        "sudo qm start",
+        "sudo qm reboot",
+        "sudo pvesh get",
+        "sudo pvesm status",
+    }
+
+    assert expected <= set(raw["allowed_commands"])
+    assert all(isinstance(rule, str) for rule in raw["allowed_commands"])
+    assert "sudo" not in raw["allowed_commands"]
+
+    snapshot = ConfigManager(profile).load()
     policy = snapshot.policy
     assert snapshot.label == "proxmox"
-    assert policy.authorize_exec(["pvesh", "get", "/nodes"]) is None
-    pvesh = next(rule for rule in policy.command_rules if rule.command == "pvesh")
-    assert pvesh.privileged is True
-    for argv in (["pct", "destroy", "103"], ["qm", "destroy", "100"]):
+    for command in expected:
+        policy.authorize_exec(command.split())
+
+    for argv in (
+        ["sudo", "pct", "destroy", "103"],
+        ["sudo", "qm", "destroy", "100"],
+        ["pct", "status", "103"],
+        ["pvesh", "get", "/nodes"],
+    ):
         with pytest.raises(PolicyDenied):
             policy.authorize_exec(argv)
     with pytest.raises(PolicyDenied):
         policy.authorize_write("/etc/pve/storage.cfg")
+
+
+def test_all_production_profiles_allow_agent_restart() -> None:
+    for name in ("os1", "os2", "franek", "proxmox"):
+        snapshot = ConfigManager(PROD / f"{name}.yaml").load()
+        service = next(
+            rule for rule in snapshot.policy.service_rules
+            if rule.name == "sentinel-agent"
+        )
+        assert "restart" in service.actions
+        assert service.privileged is True
 
 
 def test_all_production_profiles_are_policy_manager_compatible() -> None:

@@ -6,18 +6,16 @@ allowed_commands:
   - uptime
   - df
   - free
-  - command: pct
-    allowed_subcommands: [list, status, start, reboot]
-    privileged: true
-  - command: qm
-    allowed_subcommands: [list, status, start, reboot]
-    privileged: true
-  - command: pvesh
-    allowed_subcommands: [get]
-    privileged: true
-  - command: pvesm
-    allowed_subcommands: [status]
-    privileged: true
+  - sudo pct list
+  - sudo pct status
+  - sudo pct start
+  - sudo pct reboot
+  - sudo qm list
+  - sudo qm status
+  - sudo qm start
+  - sudo qm reboot
+  - sudo pvesh get
+  - sudo pvesm status
 
 file_ops:
   paths:
@@ -29,7 +27,7 @@ file_ops:
 services:
   sentinel-agent:
     unit: sentinel-bs-agent.service
-    actions: [status, is-active, is-enabled]
+    actions: [status, is-active, is-enabled, restart]
     privileged: true
 
 features:
