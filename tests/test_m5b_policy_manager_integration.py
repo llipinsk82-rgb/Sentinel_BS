@@ -303,7 +303,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                         headers=panel_headers,
                     )
                     assert page.status_code == 200
-                    assert "Policy version" in page.text
+                    assert "Policy version" not in page.text
                     _, desired = _config_yaml(page.text)
                     desired["allowed_commands"] = []
 

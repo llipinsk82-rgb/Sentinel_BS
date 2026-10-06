@@ -4,7 +4,7 @@
     <strong id="policy-version" class="mono" data-policy-version hx-swap-oob="outerHTML">Policy version {{ apply_state.observed_config_digest[:8] }}</strong>
     <div class="policy-banner policy-banner-success" role="status"><strong>Applied</strong><span>Fresh root attestation matches the reviewed policy.</span></div>
     {% if review.rollback_available %}
-    <form class="policy-review-actions" hx-post="{{ panel_base }}/policy/{{ review.host_id }}/rollback/review" hx-target="#policy-review" hx-swap="innerHTML">
+    <form class="policy-review-actions" novalidate hx-post="{{ panel_base }}/policy/{{ review.host_id }}/rollback/review" hx-target="#policy-review" hx-swap="innerHTML">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="source_review_id" value="{{ review.review_id }}">
       <button type="submit" class="button-secondary">Review rollback</button>
@@ -47,7 +47,7 @@
       <p>{% if review.risk == 'high_risk' %}This change expands a privileged or broad mutation surface. Review the diff before applying.{% else %}This change expands what Sentinel_BS may access. Confirm only after reviewing the diff.{% endif %}</p>
       <div class="policy-dialog-actions">
         <button type="button" class="button-secondary" autofocus data-policy-dialog-cancel>Cancel</button>
-        <form hx-post="{{ panel_base }}/policy/{{ review.host_id }}/apply" hx-target="#policy-review" hx-swap="innerHTML">
+        <form novalidate hx-post="{{ panel_base }}/policy/{{ review.host_id }}/apply" hx-target="#policy-review" hx-swap="innerHTML">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="review_id" value="{{ review.review_id }}">
           <input type="hidden" name="confirmation_token" value="{{ review.confirmation_token }}">
@@ -57,7 +57,7 @@
     </div>
   </dialog>
   {% else %}
-  <form class="policy-review-actions" hx-post="{{ panel_base }}/policy/{{ review.host_id }}/apply" hx-target="#policy-review" hx-swap="innerHTML">
+  <form class="policy-review-actions" novalidate hx-post="{{ panel_base }}/policy/{{ review.host_id }}/apply" hx-target="#policy-review" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="review_id" value="{{ review.review_id }}">
     <button type="submit" class="button-primary">Apply policy</button>

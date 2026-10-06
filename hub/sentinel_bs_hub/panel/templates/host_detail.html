@@ -21,7 +21,7 @@
   <div class="notice warning">
     <strong>Restart agent</strong>
     <p>Restart the Sentinel_BS Agent service on this host.</p>
-    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/restart-agent">
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/restart-agent" novalidate>
       <input type="hidden" name="restart_csrf_token" value="{{ restart_csrf_token }}">
       <button type="submit">Restart agent</button>
     </form>
@@ -33,7 +33,7 @@
   <div class="notice warning">
     <strong>Update Agent release</strong>
     <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. The deterministic archive must already be staged on the host.</p>
-    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update">
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update" novalidate>
       <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
       <label>Pre-staged archive SHA-256
         <input name="archive_sha256" autocomplete="off" spellcheck="false" required>
@@ -51,7 +51,7 @@
   <div class="notice warning">
     <strong>Decommission host</strong>
     <p>Revocation is permanent for the current Agent credential. Re-enrollment requires a new enrollment flow.</p>
-    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/revoke">
+    <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/revoke" novalidate>
       <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
       <label>Type <code>REVOKE {{ view.host.host_id }}</code> to confirm
         <input name="confirmation" placeholder="REVOKE {{ view.host.host_id }}" autocomplete="off" required>

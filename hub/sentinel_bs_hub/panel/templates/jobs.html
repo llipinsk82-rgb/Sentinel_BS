@@ -2,7 +2,7 @@
 {% block title %}Jobs · Sentinel_BS{% endblock %}
 {% block content %}
 <header class="page-header"><div><p class="eyebrow">Operations</p><h1>Jobs</h1></div></header>
-<form class="filters" method="get" action="{{ panel_base }}/jobs">
+<form class="filters" method="get" action="{{ panel_base }}/jobs" novalidate>
   <label>Host<select name="host_id"><option value="">All</option>{% for host in hosts %}<option value="{{ host.host_id }}"{% if selected_host == host.host_id %} selected{% endif %}>{{ host.label or host.hostname }}</option>{% endfor %}</select></label>
   <label>Status<select name="status"><option value="">All</option>{% for value in ['queued','dispatched','running','success','failed','timed_out','cancelled'] %}<option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
   <label>Limit<input type="number" name="limit" min="1" max="500" value="{{ limit }}"></label>
