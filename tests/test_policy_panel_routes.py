@@ -261,11 +261,9 @@ def test_policy_mode_off_has_read_only_canonical_config_and_no_mutation_routes(t
     page = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert page.status_code == 200
     assert "Policy Manager is disabled" in page.text
-    assert "Policy version aaaaaaaa" in page.text
-    assert "Config rev 7" in page.text
     assert "Review changes" not in page.text
     assert 'name="desired_config_yaml"' not in page.text
-    assert backend.snapshot_value.policy.allowed_commands[0].command in html.unescape(page.text)
+    assert "View config" in page.text
 
     legacy = client.get(f"/policy/{HOST_ID}/commands", follow_redirects=False)
     assert legacy.status_code == 307
@@ -274,19 +272,35 @@ def test_policy_mode_off_has_read_only_canonical_config_and_no_mutation_routes(t
     assert client.post(f"/policy/{HOST_ID}/apply").status_code in {404, 405}
 
 
-def test_owner_canonical_config_editor_is_single_surface_and_escapes_hostile_values(tmp_path):
+def test_view_config_renders_human_summary_without_default_noise(tmp_path):
+    client, _ = _client(tmp_path)
+    response = client.get(f"/hosts/{HOST_ID}/config")
+    assert response.status_code == 200
+    for heading in ("Commands", "File access", "Services", "Playbooks"):
+        assert heading in response.text
+    assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
+    assert "<img src=x onerror=alert(1)>" not in response.text
+    assert "/opt/sandbox" in response.text
+    assert "read / write" in response.text
+    assert "demo.service" in response.text
+    assert "Inspect host health." in response.text
+    for heading in ("Features", "Limits", "Security"):
+        assert f">{heading}<" not in response.text
+
+
+def test_edit_config_is_one_yaml_surface_with_review_and_cancel(tmp_path):
     client, _ = _client(tmp_path)
     response = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert response.status_code == 200
-    assert "Policy version aaaaaaaa" in response.text
-    assert "Config rev 7" in response.text
+    assert "Edit config — Alpha" in response.text
     assert response.text.count('name="desired_config_yaml"') == 1
     assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
     assert "<img src=x onerror=alert(1)>" not in response.text
     assert "Review changes" in response.text
+    assert "Cancel" in response.text
+    assert "Review validates the full YAML before apply." in response.text
     assert 'data-config-yaml' in response.text
-    for label in ("Commands", "Paths", "Services", "Capabilities", "Limits", "Playbooks", "Security", "Advanced"):
-        assert f">{label}<" not in response.text
+    assert 'class="config-meta"' not in response.text
 
 
 def test_legacy_host_is_visible_but_read_only_with_reason(tmp_path):
@@ -1038,7 +1052,8 @@ def test_canonical_config_page_uses_simple_host_config_shell(tmp_path):
     assert page.status_code == 200
     assert "← Back to Hosts" in page.text
     assert "Edit config — Alpha" in page.text
-    assert "Policy version aaaaaaaa" in page.text
+    assert "Review validates the full YAML before apply." in page.text
+    assert "Policy version" not in page.text
     assert 'name="desired_config_yaml"' in page.text
     assert "Overview" not in page.text
     assert 'aria-current="page">Policy</a>' not in page.text
@@ -1046,18 +1061,19 @@ def test_canonical_config_page_uses_simple_host_config_shell(tmp_path):
         assert f'/policy/{HOST_ID}/{domain}' not in page.text
 
 
-def test_canonical_config_view_and_edit_routes_use_one_annotated_yaml_surface(tmp_path):
+def test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface(tmp_path):
     client, backend = _client(tmp_path)
 
     view = client.get(f"/hosts/{HOST_ID}/config")
     assert view.status_code == 200
     assert "View config — Alpha" in view.text
-    assert "Policy version aaaaaaaa" in view.text
-    assert "Config rev 7" in view.text
+    assert "Commands" in view.text
+    assert "File access" in view.text
+    assert "Services" in view.text
+    assert "Playbooks" in view.text
     assert '<textarea name="desired_config_yaml"' not in view.text
-    assert "allowed_commands:" in view.text
-    assert "# COMMANDS" not in view.text
-    assert "# Example - remove # to enable:" not in view.text
+    assert "allowed_commands:" not in view.text
+    assert "Policy version" not in view.text
 
     edit = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert edit.status_code == 200

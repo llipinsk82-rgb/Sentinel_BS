@@ -40,7 +40,7 @@ def test_templates_use_only_local_assets_and_safe_rendering():
     non_policy = [
         path
         for path in templates
-        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html", "config.html"}
+        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html", "config_view.html", "config_edit.html"}
     ]
     legacy = "\n".join(path.read_text(encoding="utf-8") for path in non_policy).lower()
     assert "hx-post" not in legacy
@@ -63,7 +63,8 @@ def test_panel_js_has_non_modal_refresh_failure_indicator():
 
 def test_config_and_review_templates_are_local_and_never_disable_autoescaping() -> None:
     template_paths = [
-        PANEL_DIR / "templates" / "config.html",
+        PANEL_DIR / "templates" / "config_view.html",
+        PANEL_DIR / "templates" / "config_edit.html",
         PANEL_DIR / "templates" / "partials" / "policy_review.html",
         PANEL_DIR / "templates" / "partials" / "config_validation.html",
     ]
@@ -111,7 +112,7 @@ def test_high_risk_confirmation_defaults_focus_to_cancel() -> None:
 
 
 def test_config_page_has_app_owned_unsaved_changes_guard() -> None:
-    page = (PANEL_DIR / "templates" / "config.html").read_text(encoding="utf-8")
+    page = (PANEL_DIR / "templates" / "config_edit.html").read_text(encoding="utf-8")
     script = (PANEL_DIR / "static" / "panel.js").read_text(encoding="utf-8")
     assert "data-config-dirty-dialog" in page
     assert "Keep editing" in page
@@ -207,7 +208,7 @@ def test_config_editor_css_is_full_document_sized() -> None:
 
 
 def test_canonical_config_template_is_one_yaml_surface_without_policy_tabs() -> None:
-    page = (PANEL_DIR / "templates" / "config.html").read_text(encoding="utf-8")
+    page = (PANEL_DIR / "templates" / "config_edit.html").read_text(encoding="utf-8")
     assert page.count('name="desired_config_yaml"') == 1
     assert "data-config-form" in page
     assert "data-config-yaml" in page
@@ -256,7 +257,8 @@ def test_host_scoped_surfaces_use_consistent_left_back_button() -> None:
         PANEL_DIR / "templates" / "host_detail.html",
         PANEL_DIR / "templates" / "operations.html",
         PANEL_DIR / "templates" / "activity.html",
-        PANEL_DIR / "templates" / "config.html",
+        PANEL_DIR / "templates" / "config_view.html",
+        PANEL_DIR / "templates" / "config_edit.html",
     )
     for template in templates:
         source = template.read_text(encoding="utf-8")

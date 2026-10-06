@@ -21,7 +21,12 @@ from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
-from .config_editor import ConfigEditorError, parse_config_yaml, render_annotated_config
+from .config_editor import (
+    ConfigEditorError,
+    build_config_summary,
+    parse_config_yaml,
+    render_annotated_config,
+)
 from .policy_security import (
     PolicyManagerSecuritySettings,
     PolicySecurityError,
@@ -1241,24 +1246,30 @@ def build_panel_app(
             if snapshot.config is not None
             else ""
         )
+        config_summary = (
+            build_config_summary(snapshot.config)
+            if snapshot.config is not None
+            else None
+        )
         return {
             "host": host,
             "snapshot": snapshot,
             "editing": editing,
             "csrf_token": csrf_token,
             "annotated_config": annotated_config,
+            "config_summary": config_summary,
             "policy_enabled": security.mode == "enabled",
         }
 
     @app.get("/hosts/{host_id}/config", response_class=HTMLResponse)
     async def config_view(request: Request, host_id: str):
         context = await _config_page_context(request, host_id, editing=False)
-        return _TEMPLATES.TemplateResponse(request, "config.html", context)
+        return _TEMPLATES.TemplateResponse(request, "config_view.html", context)
 
     @app.get("/hosts/{host_id}/config/edit", response_class=HTMLResponse)
     async def config_edit(request: Request, host_id: str):
         context = await _config_page_context(request, host_id, editing=True)
-        return _TEMPLATES.TemplateResponse(request, "config.html", context)
+        return _TEMPLATES.TemplateResponse(request, "config_edit.html", context)
 
     @app.get("/policy")
     async def policy_index(request: Request):

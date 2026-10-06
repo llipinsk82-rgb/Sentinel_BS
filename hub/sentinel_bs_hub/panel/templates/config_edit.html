@@ -1,24 +1,14 @@
 {% extends "base.html" %}
-{% block title %}{% if editing %}Edit{% else %}View{% endif %} config: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
+{% block title %}Edit config: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
 {% block content %}
 <header class="config-header">
   <div>
     <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
-    <h1>{% if editing %}Edit{% else %}View{% endif %} config — {{ snapshot.display_name }}</h1>
-    <p class="muted mono">{{ snapshot.host_id }}</p>
+    <h1>Edit config — {{ snapshot.display_name }}</h1>
+    <p class="muted">Review validates the full YAML before apply.</p>
   </div>
-  {% if not editing %}
-    {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
-  {% else %}
-    <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">View config</a>
-  {% endif %}
+  <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">View config</a>
 </header>
-
-<section class="config-meta" aria-label="Config state">
-  <span><strong id="policy-version" data-policy-version>Policy version {{ snapshot.version_label }}</strong></span>
-  <span>{% if snapshot.config_revision %}Config rev {{ snapshot.config_revision }}{% else %}Config rev unavailable{% endif %}</span>
-  {% if host.agent_version %}<span>Agent {{ host.agent_version }}</span>{% endif %}
-</section>
 
 {% if snapshot.read_only_reason %}
 <div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
@@ -40,12 +30,8 @@
 
 {% if snapshot.config is none %}
 <section class="config-editor-shell"><p class="policy-empty">No authoritative config is available for this host.</p></section>
-{% elif editing and snapshot.editable and csrf_token %}
+{% elif snapshot.editable and csrf_token %}
 <section class="config-editor-shell">
-  <div class="config-warning" role="note">
-    <strong>Authoritative host config</strong>
-    <span>Review validates the full document and shows the semantic diff before any apply is possible.</span>
-  </div>
   <form class="config-form" data-config-form data-dirty-config="false"
         hx-post="{{ panel_base }}/policy/{{ snapshot.host_id }}/review"
         hx-target="#policy-review" hx-swap="innerHTML">
@@ -64,7 +50,7 @@
 </section>
 {% else %}
 <section class="config-editor-shell config-editor-readonly">
-  <pre class="config-yaml-readonly"><code>{{ annotated_config }}</code></pre>
+  <p class="policy-empty">This config is read only.</p>
 </section>
 {% endif %}
 
@@ -79,7 +65,7 @@
 </form>
 {% endif %}
 
-{% if editing and snapshot.editable %}
+{% if snapshot.editable %}
 <dialog class="policy-dialog" data-config-dirty-dialog>
   <div class="policy-dialog-card">
     <h3>Unsaved config changes</h3>

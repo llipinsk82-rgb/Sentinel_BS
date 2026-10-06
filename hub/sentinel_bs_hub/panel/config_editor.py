@@ -1,75 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
-
 import yaml
 from pydantic import ValidationError
 
-from sentinel_bs_shared.config_yaml import render_minimal_agent_config
+from sentinel_bs_shared.config_yaml import render_command_rule_items, render_minimal_agent_config
 from sentinel_bs_shared.policy_control import AgentConfigV1
 
 _MAX_CONFIG_BYTES = 1024 * 1024
-_SECTION_ORDER = (
-    "agent",
-    "allowed_commands",
-    "file_ops",
-    "services",
-    "features",
-    "limits",
-    "playbooks",
-    "security",
-)
-_SECTION_TITLES = {
-    "agent": "AGENT",
-    "allowed_commands": "COMMANDS",
-    "file_ops": "FILE ACCESS",
-    "services": "SERVICES",
-    "features": "FEATURES",
-    "limits": "LIMITS",
-    "playbooks": "PLAYBOOKS",
-    "security": "SECURITY",
-}
-_SECTION_EXAMPLES: dict[str, tuple[str, ...]] = {
-    "allowed_commands": (
-        "# Example - remove # to enable:",
-        "#  - command: journalctl",
-        "#    allowed_subcommands:",
-        "#      - --version",
-        "#    privileged: false",
-    ),
-    "file_ops": (
-        "# Example - remove # to enable:",
-        "#    - path: /var/log",
-        "#      access: r",
-    ),
-    "services": (
-        "# Example - remove # to enable:",
-        "#  nginx:",
-        "#    unit: nginx.service",
-        "#    actions:",
-        "#      - status",
-        "#    privileged: false",
-    ),
-    "features": (
-        "# Example: change an existing feature value above only when the host policy allows it.",
-    ),
-    "limits": (
-        "# Example: adjust an existing numeric limit above; validation remains authoritative.",
-    ),
-    "playbooks": (
-        "# Example - remove # to enable:",
-        "#  inspect_logs:",
-        "#    description: Inspect recent logs.",
-        "#    when: Log diagnostics are requested.",
-        "#    steps:",
-        "#      - Run journalctl.",
-        "#    requires: []",
-        "#    notes: []",
-    ),
-    "security": (
-        "# Example: edit trusted_fetch_hosts above to add only explicitly trusted hostnames.",
-    ),
-}
 
 
 class ConfigEditorError(ValueError):
@@ -150,53 +87,46 @@ def parse_config_yaml(raw: str) -> AgentConfigV1:
         raise ConfigEditorError("Invalid config") from exc
 
 
-def _dump_section(name: str, value: Any) -> str:
-    return yaml.dump(
-        {name: value},
-        Dumper=_IndentedSafeDumper,
-        sort_keys=False,
-        allow_unicode=True,
-        default_flow_style=False,
-    ).rstrip()
 
+def build_config_summary(config: AgentConfigV1) -> dict[str, object]:
+    commands: list[str] = []
+    for rule in config.allowed_commands:
+        for item in render_command_rule_items(rule):
+            if isinstance(item, str):
+                commands.append(item)
+                continue
+            command = str(item.get("command") or "")
+            subcommands = item.get("allowed_subcommands")
+            if isinstance(subcommands, list) and subcommands:
+                commands.extend(f"{command} {subcommand}" for subcommand in subcommands)
+            elif command:
+                commands.append(command)
 
-def _empty_collection_section(name: str, value: Any) -> tuple[str, ...] | None:
-    if name == "allowed_commands" and not value:
-        return (
-            "allowed_commands: [",
-            "# Example - remove # to enable:",
-            "#  {command: journalctl, allowed_subcommands: [--version], privileged: false}",
-            "]",
-        )
-    if name == "file_ops" and isinstance(value, dict) and not value.get("paths"):
-        return (
-            "file_ops:",
-            "  paths: [",
-            "# Example - remove # to enable:",
-            "#    {path: /var/log, access: r}",
-            "  ]",
-        )
-    if name == "services" and not value:
-        return (
-            "services: {",
-            "# Example - remove # to enable:",
-            "#  nginx: {unit: nginx.service, actions: [status], privileged: false}",
-            "}",
-        )
-    if name == "playbooks" and not value:
-        return (
-            "playbooks: {",
-            "# Example - remove # to enable:",
-            "#  inspect_logs: {",
-            '#    description: "Inspect recent logs.",',
-            '#    when: "Log diagnostics are requested.",',
-            '#    steps: ["Run journalctl."],',
-            "#    requires: [],",
-            "#    notes: []",
-            "#  }",
-            "}",
-        )
-    return None
+    return {
+        "commands": tuple(commands),
+        "paths": tuple(
+            {
+                "path": rule.path,
+                "access": "read / write" if rule.access == "rw" else "read",
+            }
+            for rule in config.file_ops.paths
+        ),
+        "services": tuple(
+            {
+                "name": name,
+                "unit": rule.unit,
+                "actions": tuple(rule.actions),
+            }
+            for name, rule in config.services.items()
+        ),
+        "playbooks": tuple(
+            {
+                "name": name,
+                "description": playbook.description,
+            }
+            for name, playbook in config.playbooks.items()
+        ),
+    }
 
 
 def render_annotated_config(config: AgentConfigV1) -> str:

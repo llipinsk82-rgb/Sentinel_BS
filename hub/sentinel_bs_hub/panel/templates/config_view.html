@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}View config: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="config-header">
+  <div>
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
+    <h1>View config — {{ snapshot.display_name }}</h1>
+    <p class="muted mono">{{ snapshot.host_id }}</p>
+  </div>
+  {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
+</header>
+
+{% if snapshot.read_only_reason %}
+<div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
+  <strong>Read only</strong><span>{{ snapshot.read_only_reason }}</span>
+</div>
+{% endif %}
+
+{% if snapshot.config is none or config_summary is none %}
+<section class="config-summary"><p class="policy-empty">No authoritative config is available for this host.</p></section>
+{% else %}
+<div class="config-summary">
+  <section class="config-summary-section">
+    <h2>Commands</h2>
+    {% if config_summary.commands %}
+    <div class="chips">{% for command in config_summary.commands %}<code>{{ command }}</code>{% endfor %}</div>
+    {% else %}<p class="muted">No commands allowed.</p>{% endif %}
+  </section>
+
+  <section class="config-summary-section">
+    <h2>File access</h2>
+    {% if config_summary.paths %}
+    <div class="config-summary-list">
+      {% for item in config_summary.paths %}
+      <div><code>{{ item.path }}</code><span>{{ item.access }}</span></div>
+      {% endfor %}
+    </div>
+    {% else %}<p class="muted">No file access configured.</p>{% endif %}
+  </section>
+
+  <section class="config-summary-section">
+    <h2>Services</h2>
+    {% if config_summary.services %}
+    <div class="config-summary-list">
+      {% for item in config_summary.services %}
+      <div><strong>{{ item.name }}</strong><code>{{ item.unit }}</code><span>{{ item.actions | join(', ') }}</span></div>
+      {% endfor %}
+    </div>
+    {% else %}<p class="muted">No managed services configured.</p>{% endif %}
+  </section>
+
+  <section class="config-summary-section">
+    <h2>Playbooks</h2>
+    {% if config_summary.playbooks %}
+    <div class="config-summary-list">
+      {% for item in config_summary.playbooks %}
+      <div><strong>{{ item.name }}</strong><span>{{ item.description }}</span></div>
+      {% endfor %}
+    </div>
+    {% else %}<p class="muted">No playbooks configured.</p>{% endif %}
+  </section>
+</div>
+{% endif %}
+{% endblock %}
