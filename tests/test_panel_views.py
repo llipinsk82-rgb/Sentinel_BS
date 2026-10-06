@@ -445,11 +445,35 @@ def test_host_card_view_exposes_truthful_release_policy_and_resource_usage() -> 
     ).hosts[0]
 
     assert row.release_short == "aaaaaaaaaaaa"
+    assert row.update_available is False
     assert row.policy_digest == "abababababab"
     assert row.policy_summary == "7 commands · 4 paths · 3 services"
     assert row.memory_used_percent == 75
     assert row.storage_used_percent == 60
     assert not hasattr(row, "cpu_percent")
+
+
+def test_host_card_marks_update_available_only_for_fresh_release_mismatch() -> None:
+    now = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    h = host(
+        "h1",
+        "os1.blackserv.eu",
+        "online",
+        label="os1",
+        capabilities=["lifecycle_update"],
+    )
+    h["telemetry"] = {"release_id": "a" * 40}
+    h["telemetry_updated_at"] = now
+
+    mismatched = build_dashboard_view(
+        [h], [], now=now, expected_release_id="b" * 40
+    ).hosts[0]
+    aligned = build_dashboard_view(
+        [h], [], now=now, expected_release_id="a" * 40
+    ).hosts[0]
+
+    assert mismatched.update_available is True
+    assert aligned.update_available is False
 
 
 def test_host_card_resource_usage_is_unknown_when_totals_are_missing_or_zero() -> None:

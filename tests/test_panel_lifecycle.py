@@ -409,9 +409,25 @@ def test_non_owner_host_card_hides_mutation_affordances() -> None:
     owner_page = owner.get("/")
     reader_page = reader.get("/")
 
-    for label in ("Edit config", "Restart agent", "Update agent", "Revoke host"):
+    for label in ("Edit config", "Restart agent", "Revoke host"):
         assert label in owner_page.text
         assert label not in reader_page.text
+    assert "Update agent" not in owner_page.text
+    assert "Update agent" not in reader_page.text
+
+
+def test_revoked_host_card_hides_lifecycle_mutation_affordances() -> None:
+    client, _ = _client(
+        status="revoked",
+        capabilities=["heartbeat", "services", "lifecycle_update"],
+        operations=_Operations(),
+    )
+
+    page = client.get("/")
+
+    assert page.status_code == 200
+    for label in ("Restart agent", "Update agent", "Revoke host"):
+        assert label not in page.text
 
 
 def test_restart_agent_requires_owner_origin_and_csrf() -> None:

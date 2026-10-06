@@ -41,12 +41,13 @@
       <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config">View config</a>
       {% if owner_actions %}
       <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ host.host_id }}/config/edit">Edit config</a>
-      {% if (operations_enabled and 'services' in host.capabilities) or lifecycle_available %}
+      {% set lifecycle_active = host.status not in ['disabled', 'revoked'] %}
+      {% if lifecycle_active and ((operations_enabled and 'services' in host.capabilities) or lifecycle_available) %}
       <details class="host-overflow">
         <summary aria-label="More actions">…</summary>
         <div class="host-overflow-menu">
           {% if operations_enabled and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#agent-restart">Restart agent</a>{% endif %}
-          {% if lifecycle_available and 'lifecycle_update' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#lifecycle">Update agent</a>{% endif %}
+          {% if lifecycle_available and 'lifecycle_update' in host.capabilities and host.update_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#lifecycle">Update agent</a>{% endif %}
           {% if lifecycle_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#decommission">Revoke host</a>{% endif %}
         </div>
       </details>

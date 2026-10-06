@@ -17,7 +17,7 @@
 
   <h2>Enroll the Agent</h2>
   <p class="muted">Run this on a host where the Sentinel_BS release is already installed or staged.</p>
-  <pre class="enroll-command"><code>printf '%s\n' '{{ enrollment_token }}' | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url {{ hub_http_url }} --policy-trust-dir /etc/sentinel-bs --token-stdin</code></pre>
+  <pre class="enroll-command"><code>read -rsp 'Enrollment token: ' SENTINEL_BS_TOKEN; printf '\n'; printf '%s\n' "$SENTINEL_BS_TOKEN" | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url {{ hub_http_url }} --policy-trust-dir /etc/sentinel-bs --token-stdin; unset SENTINEL_BS_TOKEN</code></pre>
   {% else %}
   <h2>One-time enrollment</h2>
   <p class="muted">Generate a token only when the target host is ready. The token expires after 10 minutes.</p>

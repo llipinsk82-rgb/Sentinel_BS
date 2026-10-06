@@ -475,8 +475,11 @@ def test_enroll_post_mints_one_short_lived_token_without_url_leak() -> None:
     assert response.status_code == 200
     assert issuer.ttls == [600]
     assert issuer.token in response.text
+    assert response.text.count(issuer.token) == 1
     assert "10 minutes" in response.text
     assert "--token-stdin" in response.text
+    assert "read -rsp" in response.text
+    assert "$SENTINEL_BS_TOKEN" in response.text
     assert f"--token {issuer.token}" not in response.text
     assert issuer.token not in str(response.request.url)
     assert response.headers["cache-control"] == "no-store"
