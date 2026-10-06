@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import html
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +10,7 @@ from fastapi.testclient import TestClient
 from sentinel_bs_hub.audit import AuditEvent, AuditLog
 from sentinel_bs_hub.jobs import JobStatus, JobStore
 from sentinel_bs_hub.models import HostRecord, HostStatus
+from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
 from sentinel_bs_hub.panel.routes import build_panel_app
 from sentinel_bs_hub.registry import HostRegistry
 from sentinel_bs_hub.storage import SQLiteStorage
@@ -302,7 +305,7 @@ def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
     assert "Files" not in response.text
     assert "Services" not in response.text
     assert "Git" not in response.text
-    assert "Host details" in response.text
+    assert "Host details" not in response.text
     assert "3.0 GiB" not in response.text
     assert "40.0 GiB" not in response.text
     assert "abababababab" not in response.text
@@ -327,7 +330,7 @@ def test_mockup_visual_contract_uses_compact_fleet_rows_and_host_workspace(panel
     assert 'class="fleet-metric fleet-metric-cpu"' in hosts.text
     assert 'class="fleet-metric fleet-metric-ram"' in hosts.text
     assert 'class="fleet-metric fleet-metric-disk"' in hosts.text
-    assert 'class="fleet-policy"' in hosts.text
+    assert 'class="fleet-policy"' not in hosts.text
 
     detail = client.get(f"/hosts/{host_id}")
     assert detail.status_code == 200
@@ -342,3 +345,138 @@ def test_settings_route_is_retired(panel_fixture):
     response = client.get("/settings")
     assert response.status_code == 404
     assert "Page not found" in response.text
+
+
+class _EnrollmentIssuer:
+    def __init__(self, token: str = "tok-secret-once") -> None:
+        self.token = token
+        self.ttls: list[int] = []
+
+    def create_token(self, ttl_seconds: int = 600) -> str:
+        self.ttls.append(ttl_seconds)
+        return self.token
+
+
+class _EmptyRegistry:
+    def public_hosts(self):
+        return []
+
+
+class _EmptyJobs:
+    def list_recent(self, *, host_id=None, limit=50):
+        return []
+
+
+class _EmptyAudit:
+    def recent(self, *, host_id=None, operation=None, limit=100):
+        return []
+
+
+class _PanelSubjectMiddleware:
+    def __init__(self, app, subject: str | None):
+        self.app = app
+        self.subject = subject
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and self.subject is not None:
+            scope = dict(scope)
+            scope["sentinel_bs.panel_subject"] = self.subject
+        await self.app(scope, receive, send)
+
+
+def _enroll_client(
+    *,
+    subject: str | None = "owner-sub",
+    default_origin: bool = True,
+    issuer: _EnrollmentIssuer | None = None,
+):
+    issuer = issuer or _EnrollmentIssuer()
+    security = PolicyManagerSecuritySettings(
+        mode="enabled",
+        public_origin="https://hub.example",
+        owner_subjects=frozenset({"owner-sub"}),
+        csrf_secret=b"c" * 32,
+        signing_key_file=None,
+    )
+    app = build_panel_app(
+        registry=_EmptyRegistry(),
+        jobs=_EmptyJobs(),
+        audit=_EmptyAudit(),
+        storage=None,
+        policy_security=security,
+        enrollment_service=issuer,
+    )
+    client = TestClient(
+        _PanelSubjectMiddleware(app, subject),
+        headers={"Origin": "https://hub.example"} if default_origin else {},
+    )
+    return client, issuer
+
+
+def _enrollment_csrf(text: str) -> str:
+    match = re.search(r'name="enrollment_csrf_token" value="([^"]+)"', text)
+    assert match is not None
+    return html.unescape(match.group(1))
+
+
+def test_enroll_get_never_mints_secret() -> None:
+    client, issuer = _enroll_client()
+
+    hosts = client.get("/")
+    response = client.get("/enroll")
+
+    assert hosts.status_code == 200
+    assert "Enroll host" in hosts.text
+    assert response.status_code == 200
+    assert "Generate enrollment token" in response.text
+    assert issuer.token not in response.text
+    assert issuer.ttls == []
+
+
+def test_enroll_post_requires_owner_origin_and_csrf() -> None:
+    client, issuer = _enroll_client()
+    token = _enrollment_csrf(client.get("/enroll").text)
+
+    bad_csrf = client.post(
+        "/enroll",
+        data={"enrollment_csrf_token": "bad"},
+    )
+    assert bad_csrf.status_code == 403
+
+    no_origin, _ = _enroll_client(
+        issuer=issuer,
+        default_origin=False,
+    )
+    no_origin_token = _enrollment_csrf(no_origin.get("/enroll").text)
+    bad_origin = no_origin.post(
+        "/enroll",
+        data={"enrollment_csrf_token": no_origin_token},
+    )
+    assert bad_origin.status_code == 403
+
+    reader, _ = _enroll_client(subject="reader-sub", issuer=issuer)
+    blocked = reader.post(
+        "/enroll",
+        data={"enrollment_csrf_token": token},
+    )
+    assert blocked.status_code == 403
+    assert issuer.ttls == []
+
+
+def test_enroll_post_mints_one_short_lived_token_without_url_leak() -> None:
+    client, issuer = _enroll_client()
+    csrf = _enrollment_csrf(client.get("/enroll").text)
+
+    response = client.post(
+        "/enroll",
+        data={"enrollment_csrf_token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert issuer.ttls == [600]
+    assert issuer.token in response.text
+    assert "10 minutes" in response.text
+    assert "--token-stdin" in response.text
+    assert f"--token {issuer.token}" not in response.text
+    assert issuer.token not in str(response.request.url)
+    assert response.headers["cache-control"] == "no-store"

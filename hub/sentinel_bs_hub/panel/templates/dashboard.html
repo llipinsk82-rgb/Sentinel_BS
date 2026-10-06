@@ -3,7 +3,10 @@
 {% block content %}
 <header class="page-header fleet-header">
   <div><p class="eyebrow">Sentinel_BS fleet</p><h1>Hosts</h1><p class="muted page-lead">Enrolled hosts and their last verified operating state.</p></div>
-  <div class="fleet-counts"><strong>{{ view.online_hosts }} online</strong><span>{{ view.attention_hosts }} attention</span><span>{{ view.total_hosts }} total</span></div>
+  <div class="fleet-header-actions">
+    {% if owner_actions and enrollment_available %}<a class="button-link" href="{{ panel_base }}/enroll">Enroll host</a>{% endif %}
+    <div class="fleet-counts"><strong>{{ view.online_hosts }} online</strong><span>{{ view.attention_hosts }} attention</span><span>{{ view.total_hosts }} total</span></div>
+  </div>
 </header>
 {% include "partials/dashboard.html" %}
 {% endblock %}

@@ -64,6 +64,7 @@ def _template_context(request: Request) -> dict[str, object]:
         "operations_enabled": getattr(request.app.state, "operations_service", None) is not None,
         "policy_available": getattr(request.app.state, "policy_backend", None) is not None,
         "lifecycle_available": getattr(request.app.state, "lifecycle_service", None) is not None,
+        "enrollment_available": getattr(request.app.state, "enrollment_service", None) is not None,
     }
 
 
@@ -140,6 +141,10 @@ class AuditReader(Protocol):
         operation: str | None = None,
         limit: int = 100,
     ) -> list[AuditEvent]: ...
+
+
+class EnrollmentIssuer(Protocol):
+    def create_token(self, ttl_seconds: int = 600) -> str: ...
 
 
 class HostLifecycle(Protocol):
@@ -513,6 +518,7 @@ def build_panel_app(
     policy_backend: PolicyPanelBackend | None = None,
     operations_service=None,
     lifecycle_service: HostLifecycle | None = None,
+    enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -524,9 +530,11 @@ def build_panel_app(
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
+    app.state.enrollment_service = enrollment_service
     app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
     app.state.lifecycle_csrf_secret = secrets.token_bytes(32) if lifecycle_service is not None else b""
+    app.state.enrollment_csrf_secret = secrets.token_bytes(32) if enrollment_service is not None else b""
     app.mount("/static", StaticFiles(directory=_PANEL_DIR / "static"), name="static")
 
     @app.middleware("http")
@@ -576,6 +584,61 @@ def build_panel_app(
             request,
             "dashboard.html",
             {"view": view, "owner_actions": _owner_actions_allowed(request)},
+        )
+
+    @app.get("/enroll", response_class=HTMLResponse)
+    async def enrollment_page(request: Request):
+        service = app.state.enrollment_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="enrollment unavailable")
+        subject = _request_subject(request)
+        try:
+            app.state.policy_security.require_owner(subject)
+        except PolicySecurityError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        csrf_token = issue_operations_csrf(
+            app.state.enrollment_csrf_secret, subject
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "enroll.html",
+            {
+                "enrollment_csrf_token": csrf_token,
+                "enrollment_token": None,
+                "hub_http_url": app.state.policy_security.public_origin or "",
+            },
+        )
+
+    @app.post("/enroll", response_class=HTMLResponse)
+    async def enrollment_create(request: Request):
+        service = app.state.enrollment_service
+        if service is None:
+            raise HTTPException(status_code=404, detail="enrollment unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        _owner_mutation_actor(request, app.state.policy_security)
+        fields = await _urlencoded_fields(request)
+        token = _one_field(fields, "enrollment_csrf_token")
+        try:
+            verify_operations_csrf(
+                app.state.enrollment_csrf_secret, subject, token
+            )
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+
+        enrollment_token = service.create_token(ttl_seconds=600)
+        next_csrf = issue_operations_csrf(
+            app.state.enrollment_csrf_secret, subject
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "enroll.html",
+            {
+                "enrollment_csrf_token": next_csrf,
+                "enrollment_token": enrollment_token,
+                "hub_http_url": app.state.policy_security.public_origin or "",
+            },
         )
 
     @app.get("/hosts/{host_id}", response_class=HTMLResponse)

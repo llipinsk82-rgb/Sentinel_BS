@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Enroll host · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="config-header">
+  <div>
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
+    <h1>Enroll host</h1>
+    <p class="muted">Create a one-time token for a host you control.</p>
+  </div>
+</header>
+
+<section class="enroll-card">
+  {% if enrollment_token %}
+  <h2>Enrollment token</h2>
+  <p class="muted">Valid for 10 minutes and accepted once.</p>
+  <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
+
+  <h2>Enroll the Agent</h2>
+  <p class="muted">Run this on a host where the Sentinel_BS release is already installed or staged.</p>
+  <pre class="enroll-command"><code>printf '%s\n' '{{ enrollment_token }}' | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url {{ hub_http_url }} --policy-trust-dir /etc/sentinel-bs --token-stdin</code></pre>
+  {% else %}
+  <h2>One-time enrollment</h2>
+  <p class="muted">Generate a token only when the target host is ready. The token expires after 10 minutes.</p>
+  {% endif %}
+
+  <form method="post" action="{{ panel_base }}/enroll" novalidate>
+    <input type="hidden" name="enrollment_csrf_token" value="{{ enrollment_csrf_token }}">
+    <button type="submit" class="button-primary">Generate enrollment token</button>
+  </form>
+</section>
+{% endblock %}
