@@ -50,6 +50,7 @@ class HostRowView:
     os_summary: str
     resource_summary: str
     release_short: str
+    update_available: bool
     policy_digest: str
     policy_summary: str
     memory_used_percent: int | None
@@ -465,6 +466,13 @@ def _host_row(
     config = _config_mapping(host) if telemetry_state == "fresh" else {}
     release_id = card_telemetry.get("release_id")
     release_short = release_id[:12] if isinstance(release_id, str) and release_id else "—"
+    update_available = bool(
+        isinstance(release_id, str)
+        and release_id
+        and isinstance(expected_release_id, str)
+        and expected_release_id
+        and release_id != expected_release_id
+    )
     config_digest = config.get("config_digest")
     policy_digest = config_digest[:12] if isinstance(config_digest, str) and config_digest else "—"
     policy_values = (
@@ -498,6 +506,7 @@ def _host_row(
         os_summary=os_summary,
         resource_summary=resource_summary,
         release_short=release_short,
+        update_available=update_available,
         policy_digest=policy_digest,
         policy_summary=policy_summary,
         memory_used_percent=_used_percent(card_telemetry.get("memory_total_bytes"), card_telemetry.get("memory_available_bytes")),
