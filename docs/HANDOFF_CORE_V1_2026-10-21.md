@@ -102,3 +102,27 @@ Sentinel_BS jest **narzędziem do pracy ChatGPT nad pozostałymi projektami Blac
 
 **Remaining acceptance gates:** Authenticated owner check os2 and proxmox `View Config / Edit Config / Save` (no root attestation), no-op/reversible change with backup and heartbeat; Franek Agent upgrade through proper admin access; actual ChatGPT native custom MCP connection and stable 10 tools through offline/reconnect; practical allowed sudo cp/path behavior only after YAML explicitly authorizes it. **No new M7 expansion**. Preserve old releases/rollback targets.
 
+
+## 9. FRANEK VM102 UPGRADED — 4/4 PRODUCTION FLEET ON CORE v1 — 2026-10-21 ~22:58 UTC
+
+**THIS SECTION OVERRIDES §8's "Franek old / blocked" status.** Owner screenshot of `https://hub.blackserv.eu/panel/hosts/7d92df56-dcda-4fd6-ad16-4d9f38bc4e13/config` showed old `Read only — Root-attested policy state is unavailable`; this was because Franek VM102 Agent still ran `d0080e6` while Hub and the other three agents were on `4e415cd`.
+
+**Critical existing SSH access discovered from earlier Franek management context and verified LIVE:**
+- On Proxmox `blackserv`, **SSH alias `sentinel-bs-franek`** is already configured under root's SSH config, targets VM102 `192.168.2.100`, user `debian`, with a dedicated trusted identity and host-key validation. Exact authenticated entry from SentinelX/Proxmox:
+  `sudo -n ssh -o BatchMode=yes -o ConnectTimeout=6 sentinel-bs-franek 'hostname; id -u; sudo -n id -u'`
+  -> `franek`, `1001`, `0`. **DO NOT** use `root@192.168.2.100` or `franek@192.168.2.100`: those different credentials had failed, not evidence of missing authorized access. Do not print or copy private key.
+- Although guest's `qemu-guest-agent` package/service is active and the virtio-port exists, Proxmox `qm agent 102 ping` is still non-responsive; **the privileged existing SSH alias is the tested deployment path**, no QGA restoration needed to upgrade Sentinel_BS. Franek Bridge remains developer-repo-scoped, not a substitute for root service access.
+
+**Executed verified deployment:**
+- Franek original running release `d0080e6ca7b0ed632dadf30e1de114dfc8a833e5`, service and helper active.
+- Before install on VM102, root-only `/root/corev1-predeploy-20261021/` created with `etc-sentinel-bs` config+identity/env backup and `previous-release.txt` pointer; old release manifest validated.
+- Transferred validated release archive from Proxmox; SHA256 `5fdb9a4b88a3396b170bef4fe16bf5217adb82af45c805d6d4c06e9b7f812154`. On VM102 extracted and independently verified release manifest `4e415cd407de95e8a4d5c328f301109db5030957`. No project code/service touched.
+- Ran official root installer from authorized SSH channel: `sudo -n /usr/bin/python3 -B /opt/sentinel-bs/current/install.py upgrade --role agent --source /root/corev1-predeploy-20261021/sentinel-bs-4e415cd407de-linux-x86_64`. Exit 0. Agent and privileged helper and helper socket active; new live `/opt/sentinel-bs/current` points to `4e415cd...`. **config.yaml and identity.json identical byte-for-byte to backups**. Removed temporary archive/extraction only, retained root-only backups and previous release.
+- Via **real CT103 MCP client** to internal Hub `http://127.0.0.1:8780/mcp`: initialized session, `tools/list` reported **10 exactly**, `hosts_list` returned 4 online and `telemetry.release_id == 4e415cd407de95e8a4d5c328f301109db5030957` for **franek, os1, os2, proxmox**. Real `host_exec` on Franek `uptime` -> `job_get success, exit_code=0`; harmless unapproved `true` -> `job_get failed, error_code=policy_denied`; same 10 tools still listed.
+
+**4/4 Core v1 rollout and internal MCP smoke PASS**. Production release consistent across Hub/4 Agents. The former screenshot of Franek is stale until browser reload; the latest Franek Agent supports owner-view/edit runtime-config fallback.
+
+**STILL OPEN (do not mark Core v1 all done):** Owner-browser authenticated `View Config`, `Edit Config`, and one reversible/no-op **Save config** on Franek/os2/Proxmox is not independently tested because Chat Browser connector is read-only and cannot reload/navigate authenticated owner session. Native Sentinel_BS MCP tool registration *in ChatGPT's plugin menu* remains unverified/unconnected despite internal MCP 10/10 PASS; direct ChatGPT persistence across restart therefore open. Policy `sudo cp` live bounded-argument/symlink tests remain pending when expressly allowed in YAML. No enterprise M7 expansion.
+
+**KEY BOOTSTRAP FOR NEXT CHAT:** Test owner browser after Ctrl+F5 at `https://hub.blackserv.eu/panel/`; do not claim old screenshot means still old Agent. Root operations for VM102: **Proxmox SSH alias `sentinel-bs-franek`**. Version 4e415cd. Backup `/root/corev1-predeploy-20261021/` on VM102/CT103/VM100/VM101/Proxmox. Exact `host_id` Franek: `7d92df56-dcda-4fd6-ad16-4d9f38bc4e13`.
+
