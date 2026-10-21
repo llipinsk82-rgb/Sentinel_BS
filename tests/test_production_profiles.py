@@ -31,33 +31,34 @@ def test_proxmox_profile_uses_explicit_simple_sudo_prefixes() -> None:
     profile = PROD / "proxmox.yaml"
     raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
     expected = {
-        "sudo pct list",
-        "sudo pct status",
-        "sudo pct start",
-        "sudo pct reboot",
-        "sudo qm list",
-        "sudo qm status",
-        "sudo qm start",
-        "sudo qm reboot",
-        "sudo pvesh get",
-        "sudo pvesm status",
+        "pct list",
+        "pct status",
+        "pct start",
+        "pct reboot",
+        "qm list",
+        "qm status",
+        "qm start",
+        "qm reboot",
+        "pvesh get",
+        "pvesm status",
     }
 
-    assert expected <= set(raw["allowed_commands"])
-    assert all(isinstance(rule, str) for rule in raw["allowed_commands"])
-    assert "sudo" not in raw["allowed_commands"]
+    # Proxmox uses structured, restricted commands instead of blanket sudo.
+    assert "sudo" not in [rule for rule in raw["allowed_commands"] if isinstance(rule, str)]
+    assert any(isinstance(rule, dict) and rule.get("command") == "pct" for rule in raw["allowed_commands"])
 
     snapshot = ConfigManager(profile).load()
     policy = snapshot.policy
     assert snapshot.label == "proxmox"
     for command in expected:
-        policy.authorize_exec(command.split())
+        rule = policy.resolve_exec_rule(command.split())
+        assert rule.privileged is True
 
     for argv in (
         ["sudo", "pct", "destroy", "103"],
         ["sudo", "qm", "destroy", "100"],
-        ["pct", "status", "103"],
-        ["pvesh", "get", "/nodes"],
+        ["sudo", "pct", "status", "103"],
+        ["pvesh", "create", "/nodes"],
     ):
         with pytest.raises(PolicyDenied):
             policy.authorize_exec(argv)

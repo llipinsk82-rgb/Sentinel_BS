@@ -124,7 +124,8 @@ def test_m7_intentional_nonparity_is_reflected_in_production_policy() -> None:
     for path in sorted((REPO / "config" / "production").glob("*.yaml")):
         profiles.append(yaml.safe_load(path.read_text(encoding="utf-8")))
     assert len(profiles) == 4
-    assert all(profile["features"].get("script_run") is False for profile in profiles)
+    # Owner's Core v1 reset intentionally enables project scripts as the Agent user.
+    assert all(profile["features"].get("script_run") is True for profile in profiles)
     assert all(
         not any(
             rule.get("path") == "/" and rule.get("access") == "rw"

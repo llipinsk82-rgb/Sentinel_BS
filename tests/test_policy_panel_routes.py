@@ -1106,7 +1106,8 @@ def test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface(tmp_path)
     assert "Services" in view.text
     assert "Playbooks" in view.text
     assert '<textarea name="desired_config_yaml"' not in view.text
-    assert "allowed_commands:" not in view.text
+    assert "allowed_commands:" in view.text
+    assert "# - rm " in view.text
     assert "Policy version" not in view.text
 
     edit = client.get(f"/hosts/{HOST_ID}/config/edit")

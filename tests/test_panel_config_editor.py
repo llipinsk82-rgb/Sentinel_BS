@@ -92,7 +92,7 @@ def test_minimal_config_renders_simple_command_strings() -> None:
     rendered = render_annotated_config(config)
     payload = yaml.safe_load(rendered)
 
-    assert payload["allowed_commands"] == ["git log", "git status", "sudo", "sudo cp"]
+    assert set(payload["allowed_commands"]) == {"git log", "git status", "sudo", "sudo cp"}
     assert parse_config_yaml(rendered) == config
 
 
@@ -132,11 +132,12 @@ def test_minimal_config_omits_derived_defaults_and_round_trips() -> None:
 
     assert first == second
     assert parse_config_yaml(first) == config
-    assert "limits" not in payload
-    assert payload["features"] == {"git": True}
-    assert payload["security"] == {"trusted_fetch_hosts": ["github.com"]}
-    assert "# COMMANDS" not in first
-    assert "# Example - remove # to enable:" not in first
+    assert payload["limits"]["max_timeout_seconds"] == 120
+    assert payload["features"]["git"] is True
+    assert payload["security"]["trusted_fetch_hosts"] == ["github.com"]
+    assert "# - rm " in first
+    assert "# - sudo rm " in first
+    assert "# - {path: /, access: rw}" in first
 
 
 def test_parse_config_yaml_rejects_duplicate_keys() -> None:
@@ -165,3 +166,27 @@ def test_schema_error_reports_safe_field_path_when_available() -> None:
     assert exc_info.value.public_message == "Invalid config"
     assert exc_info.value.path == "features.exec"
     assert str(exc_info.value) == "Invalid config (features.exec)"
+
+def test_commented_command_is_off_until_uncommented() -> None:
+    config = AgentConfigV1.model_validate(
+        {"allowed_commands": ["uptime"], "features": {"exec": True}}
+    )
+    shown = render_annotated_config(config)
+    assert "# - rm " in shown
+    assert [rule.command for rule in parse_config_yaml(shown).allowed_commands] == ["uptime"]
+
+    enabled = shown.replace("  # - rm  # OFF", "  - rm  # ON", 1)
+    assert {rule.command for rule in parse_config_yaml(enabled).allowed_commands} == {
+        "uptime", "rm"
+    }
+    disabled = enabled.replace("  - rm  # ON", "  # - rm  # OFF", 1)
+    assert parse_config_yaml(disabled) == config
+
+
+def test_rendering_empty_lists_stays_valid_yaml() -> None:
+    config = AgentConfigV1.model_validate({})
+    shown = render_annotated_config(config)
+    assert "allowed_commands: []" in shown
+    assert "  paths: []" in shown
+    assert "services: {}" in shown
+    assert parse_config_yaml(shown) == config

@@ -19,12 +19,10 @@
 {% if snapshot.config is none or config_summary is none %}
 <section class="config-summary"><p class="policy-empty">No authoritative config is available for this host.</p></section>
 {% else %}
-{% if snapshot.runtime_config_unattested %}
 <section class="config-summary">
-  <h2>Runtime YAML (not root-attested)</h2>
+  <h2>{% if snapshot.runtime_config_unattested %}Runtime YAML (not root-attested){% else %}YAML config{% endif %}</h2>
   <pre class="config-yaml config-yaml-readonly">{{ annotated_config }}</pre>
 </section>
-{% endif %}
 <div class="config-summary">
   <section class="config-summary-section">
     <h2>Commands</h2>

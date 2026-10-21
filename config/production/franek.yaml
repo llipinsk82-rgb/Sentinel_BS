@@ -1,42 +1,173 @@
+# ============================================================================
+# Sentinel_BS | FRANEK | PROFIL DO PRACY NAD PROJEKTAMI
+# ============================================================================
+# EDYCJA: usun "# " przed wpisem, aby WLACZYC; dodaj "# ", aby WYLACZYC.
+# Po zapisie panelu sprawdz liste uprawnien i dzialanie Agenta.
+# Nie kopiuj profilu innego hosta bez dopasowania sciezek i uslug.
+#
+# UWAGA: file_ops.paths jest egzekwowane dla host_read/host_edit i
+# obslugiwanych form cp/sudo cp. Pozostale komendy exec i script_run NIE sa
+# pelnym sandboxem katalogow — uruchamiaja sie z prawami konta Agenta.
+# Dotyczy to takze python3, node, npm i skryptow. Nie dodawaj szerokiego sudo.
+# ============================================================================
+
 agent:
   label: franek
 
+# ============================================================================
+# POLECENIA | host_exec
+# ============================================================================
 allowed_commands:
-  - hostname
-  - uptime
-  - df
-  - free
-  - journalctl
 
+  # --- DIAGNOSTYKA HOSTA — stan serwera, zasoby, identyfikacja ---
+  - hostname  # nazwa hosta
+  - uptime  # czas pracy i obciążenie
+  - df  # miejsce na dyskach
+  - du  # rozmiary katalogów
+  - free  # pamięć RAM
+  - pwd  # bieżący katalog
+  - whoami  # konto wykonujące polecenia
+  - id  # UID i grupy
+  - ps  # procesy
+  - pgrep  # wyszukiwanie procesów
+  # - lsof  # OFF | otwarte pliki i porty
+
+  # --- PLIKI — odczyt i wyszukiwanie ---
+  - ls  # zawartość katalogu
+  # - tree  # OFF | drzewo katalogów (jeśli zainstalowane)
+  - cat  # pokaż plik
+  - head  # pierwsze linie
+  - tail  # ostatnie linie
+  - grep  # wyszukiwanie treści
+  - find  # wyszukiwanie plików
+  - stat  # metadane
+  - realpath  # rozwiązanie ścieżki
+  - diff  # porównywanie
+  - sort  # sortowanie
+  - wc  # zliczanie
+  # - jq  # OFF | JSON (jeśli zainstalowane)
+  - sed  # transformacja tekstu
+  - awk  # filtry tekstu
+
+  # --- PLIKI — tworzenie i kopiowanie ---
+  - cp  # kopiuj (kontrola ścieżek src/dst)
+  - touch  # utwórz pusty plik
+  # - mkdir  # OFF | utwórz katalog; UWAGA: exec nie ogranicza tu ścieżek
+  # - mv  # OFF | przenieś; UWAGA: exec nie ogranicza tu ścieżek
+  # - tee  # OFF | zapisz tekst; UWAGA: exec nie ogranicza tu ścieżek
+  # - rm  # OFF | USUWANIE; domyślnie OFF
+  # - chmod  # OFF | uprawnienia; domyślnie OFF
+  # - chown  # OFF | właściciel; domyślnie OFF
+  # - ln  # OFF | dowiązania; domyślnie OFF
+
+  # --- KOD / TESTY / BUDOWANIE ---
+  - git  # repozytoria (host_git także ma osobne reguły)
+  - python3  # Python; wykonuje dowolny kod jako konto Agenta
+  - pytest  # testy Pythona
+  - ruff  # lint / format
+  # - pip3  # OFF | instalator bibliotek; domyślnie OFF
+  - make  # build / zadania projektu
+  - node  # Node.js; uruchamia kod
+  - npm  # pakiety i build JS
+  - npx  # narzędzia JS
+  - uv  # Python package manager
+  # - bash  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
+  # - sh  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
+
+  # --- SIEĆ / LOGI / SYSTEM ---
+  - journalctl  # logi systemd
+  # - systemctl  # OFF | inspekcja/usługi — preferuj host_service
+  - ip  # interfejsy i trasy
+  - ss  # gniazda TCP/UDP
+  - ping  # test sieci
+  - curl  # HTTP/API (możliwy download)
+  # - wget  # OFF | pobieranie — domyślnie OFF
+  - dig  # DNS
+  - nslookup  # DNS
+  # - ssh  # OFF | zdalne logowanie — domyślnie OFF
+  # - scp  # OFF | zdalny transfer — domyślnie OFF
+  # - rsync  # OFF | synchronizacja — domyślnie OFF
+  # - docker  # OFF | kontenery — domyślnie OFF
+  # - apt  # OFF | pakiety systemowe — domyślnie OFF
+
+  # --- SUDO — ZAWSZE ODDZIELNE, WĄSKIE WPISY ---
+  # - "sudo cp"  # OFF | root tylko dla cp, NIE dla każdego sudo; ścieżki ograniczone
+  # - "sudo mkdir"  # OFF | root tworzy katalog — exec nie ogranicza ścieżek; OFF
+  # - "sudo mv"  # OFF | root przenosi pliki — OFF
+  # - "sudo rm"  # OFF | root usuwa — OFF
+  # - "sudo chown"  # OFF | root zmienia właściciela — OFF
+  # - "sudo chmod"  # OFF | root zmienia prawa — OFF
+  # - "sudo systemctl"  # OFF | root zarządza usługami — użyj host_service; OFF
+  # - "sudo apt"  # OFF | root zarządza pakietami — OFF
+  # - "sudo bash"  # OFF | pełna powłoka root — OFF
+  # - "sudo python3"  # OFF | pełny interpreter root — OFF
+
+# ============================================================================
+# SCIEZKI | file_ops | r = odczyt, rw = odczyt i zapis
+# ============================================================================
+# /opt znaczy /opt + podkatalogi; / znaczy SWIADOMIE caly system plikow.
+# Katalogi w host_edit i host_read nie przekraczaja podanych granic.
 file_ops:
   paths:
-    - path: /etc
+    - path: /etc  # konfiguracja systemu: tylko odczyt
       access: r
-    - path: /var/log
+    - path: /var/log  # logi
       access: r
-    - path: /opt
+    - path: /opt  # repozytoria i aplikacje BlackServ
       access: rw
-    - path: /srv
+    - path: /srv  # projekty i dane aplikacji
       access: rw
-    - path: /var/www
+    - path: /var/www  # aplikacje WWW
       access: rw
-    - path: /home/debian
+    - path: /home/debian  # workspace konta debian
       access: rw
+    - path: /home/franek  # projekty użytkownika Franek
+      access: rw
+    # - path: /             # OFF | caly dysk, takze zamontowane partycje
+    #   access: rw
+    # - path: /root         # OFF | katalog admina
+    #   access: rw
+    # - path: /var/lib      # OFF | dane systemowe/uslug
+    #   access: rw
+    # - path: /tmp          # OFF | pliki tymczasowe
+    #   access: rw
 
+# ============================================================================
+# USLUGI | host_service | uprawnienia oddzielne od host_exec
+# ============================================================================
 services:
   sentinel-agent:
     unit: sentinel-bs-agent.service
     actions: [status, is-active, is-enabled, restart]
     privileged: true
+  # nginx:                       # OFF | odkomentuj jesli unit istnieje
+  #   unit: nginx.service
+  #   actions: [status, is-active, reload, restart]
+  #   privileged: true
+  # docker:                      # OFF | odkomentuj jesli unit istnieje
+  #   unit: docker.service
+  #   actions: [status, is-active, restart]
+  #   privileged: true
+  # postgresql:                  # OFF | odkomentuj jesli unit istnieje
+  #   unit: postgresql.service
+  #   actions: [status, is-active, restart]
+  #   privileged: true
 
+# ============================================================================
+# FUNKCJE | lista 10 narzedzi MCP pozostaje stala takze po restarcie
+# ============================================================================
 features:
-  script_run: false
-  services: true
   exec: true
   files: true
   git: true
+  services: true
   heartbeat: true
+  script_run: true  # skrypty jako konto Agenta; NIE sprawdza allowed_commands
+  lifecycle_update: false
 
+# ============================================================================
+# LIMITY | osobno dla kazdego hosta
+# ============================================================================
 limits:
   max_timeout_seconds: 120
   max_output_bytes: 65536
@@ -45,31 +176,44 @@ limits:
   max_parallel_jobs: 2
   job_cache_size: 128
 
-# Operator/model guidance only; does not grant authority.
+# ============================================================================
+# PLAYBOOKS: wskazowki dla ChatGPT (nie powoduja dodania uprawnien)
+# ============================================================================
 playbooks:
   inspect_host_health:
-    description: Collect a bounded host health snapshot using already-allowed commands.
-    when: The operator asks whether the host is healthy, slow, or low on resources.
+    description: Sprawdzenie stanu hosta bez wprowadzania zmian.
+    when: Uzytkownik pyta o zasoby, obciazenie albo stan dyskow.
     steps:
-      - Run uptime, free, and df using host_exec.
-      - Compare the results before drawing a conclusion.
-      - Report findings before proposing any mutation.
+      - Wykonaj uptime, free oraz df przez host_exec.
+      - Porownaj wyniki i wskaz problemy zamiast automatycznie je naprawiac.
     requires:
-      - uptime, free, and df must remain in allowed_commands.
-    notes:
-      - This playbook does not authorize additional commands.
+      - uptime, free oraz df musza pozostawac wlaczone.
   agent_status:
-    description: Inspect the Sentinel_BS Agent service without changing it.
-    when: The operator asks whether the Sentinel_BS Agent is connected or healthy.
+    description: Diagnostyka i ewentualny restart Agenta Sentinel_BS.
+    when: Uzytkownik pyta o polaczenie Agenta lub chce przeladowac YAML.
     steps:
-      - Query sentinel-agent with status.
-      - Query sentinel-agent with is-active if a concise state is needed.
+      - Wywolaj host_service z nazwa sentinel-agent i akcja is-active.
+      - Po zmianie YAML wywolaj restart tylko, gdy potrzeba przeladowania.
+      - Sprawdz automatyczny reconnect oraz liste stale dostepnych narzedzi MCP.
     requires:
-      - sentinel-agent must remain declared in services.
+      - Usluga sentinel-agent jest wpisana w services.
+  project_work:
+    description: Zwykle prace programistyczne na projekcie hosta.
+    when: Uzytkownik zleca prace w /opt, /srv, /var/www lub katalogu projektu.
+    steps:
+      - Sprawdz dozwolone sciezki oraz Git status przed zmianami.
+      - Uzywaj host_read, host_edit, host_git i testow w katalogu projektu.
+      - Nie wykonuj niedozwolonych operacji na innych katalogach.
+      - Zapisz wynik testow i commit oraz sprawdz status uslug jesli trzeba.
+    requires:
+      - Katalog projektu musi byc dostepny zgodnie z file_ops.paths.
     notes:
-      - Do not restart unless the service policy explicitly allows restart.
+      - script_run i interpreter nie sa zamkniete automatycznie w file_ops.paths.
 
-# Remote fetch is disabled by default on production hosts.
+# ============================================================================
+# SIEC / POBIERANIE | tylko zaufane hosty dla host_edit file_url
+# ============================================================================
 security:
   trusted_fetch_hosts: []
   file_url_timeout_seconds: 15
+  # trusted_fetch_hosts: [github.com]  # wymaga zamiany linii powyzej
