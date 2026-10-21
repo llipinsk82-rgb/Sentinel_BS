@@ -1950,11 +1950,18 @@ async def test_simple_sudo_rule_routes_through_privileged_helper(tmp_path) -> No
             )
 
     config = tmp_path / "simple-sudo.yaml"
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
     config.write_text(
         "allowed_commands:\n"
         "  - sudo cp\n"
+        "file_ops:\n"
+        "  paths:\n"
+        f"    - path: {tmp_path}\n"
+        "      access: rw\n"
         "features:\n"
-        "  exec: true\n",
+        "  exec: true\n"
+        "  files: true\n",
         encoding="utf-8",
     )
     policy = ConfigManager(config).load().policy
@@ -1962,7 +1969,7 @@ async def test_simple_sudo_rule_routes_through_privileged_helper(tmp_path) -> No
     executor = OperationExecutor(policy, privileged_client=client)
 
     allowed = await executor.execute(
-        OperationRequest("exec", {"argv": ["sudo", "cp", "/a", "/b"]})
+        OperationRequest("exec", {"argv": ["sudo", "cp", str(source), str(destination)]})
     )
     denied = await executor.execute(
         OperationRequest("exec", {"argv": ["sudo", "rm", "/a"]})
@@ -1971,7 +1978,7 @@ async def test_simple_sudo_rule_routes_through_privileged_helper(tmp_path) -> No
     assert allowed.status is ExecutionStatus.SUCCESS
     assert allowed.stdout == "privileged-simple-sudo\n"
     assert [request.args["argv"] for request in client.requests] == [
-        ["sudo", "cp", "/a", "/b"]
+        ["sudo", "cp", str(source), str(destination)]
     ]
     assert denied.status is ExecutionStatus.FAILED
     assert denied.error_code == "policy_denied"
@@ -2001,24 +2008,145 @@ async def test_exec_shell_metacharacters_are_plain_argv(tmp_path, monkeypatch) -
     config.write_text(
         "allowed_commands:\n"
         "  - sudo cp\n"
+        "file_ops:\n"
+        "  paths:\n"
+        f"    - path: {tmp_path}\n"
+        "      access: rw\n"
         "features:\n"
-        "  exec: true\n",
+        "  exec: true\n"
+        "  files: true\n",
         encoding="utf-8",
     )
     policy = ConfigManager(config).load().policy
     result = await OperationExecutor(policy, execution_context="privileged").execute(
         OperationRequest(
             "exec",
-            {"argv": ["sudo", "cp", "/a", "/b", "&&", "rm", str(marker)]},
+            {
+                "argv": [
+                    "sudo",
+                    "cp",
+                    str(tmp_path / "source"),
+                    str(tmp_path / "destination"),
+                    "&&",
+                    "rm",
+                    str(marker),
+                ]
+            },
         )
     )
 
-    assert result.status is ExecutionStatus.SUCCESS
-    assert result.stdout.splitlines() == [
-        "/a",
-        "/b",
-        "&&",
-        "rm",
-        str(marker),
-    ]
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
     assert marker.exists() is False
+
+
+@pytest.mark.asyncio
+async def test_explicit_sudo_cp_enforces_source_destination_and_supported_options(tmp_path) -> None:
+    source_root = tmp_path / "etc"
+    destination_root = tmp_path / "opt"
+    source_root.mkdir()
+    destination_root.mkdir()
+    source = source_root / "input"
+    source.write_text("input", encoding="utf-8")
+
+    config = tmp_path / "cp-policy.yaml"
+    config.write_text(
+        "allowed_commands:\n"
+        "  - sudo cp\n"
+        "file_ops:\n"
+        "  paths:\n"
+        f"    - path: {source_root}\n"
+        "      access: r\n"
+        f"    - path: {destination_root}\n"
+        "      access: rw\n"
+        "features:\n"
+        "  exec: true\n"
+        "  files: true\n",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+
+    class RecordingPrivilegedClient:
+        def __init__(self) -> None:
+            self.requests = []
+
+        async def execute(self, request):
+            self.requests.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="copied\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    client = RecordingPrivilegedClient()
+    executor = OperationExecutor(policy, privileged_client=client)
+    allowed = await executor.execute(
+        OperationRequest(
+            "exec",
+            {
+                "argv": [
+                    "sudo",
+                    "cp",
+                    "-a",
+                    f"--target-directory={destination_root}",
+                    str(source),
+                ]
+            },
+        )
+    )
+    denied_destination = await executor.execute(
+        OperationRequest("exec", {"argv": ["sudo", "cp", str(source), str(source_root / "copy")]})
+    )
+    denied_relative = await executor.execute(
+        OperationRequest("exec", {"argv": ["sudo", "cp", "relative", str(destination_root)]})
+    )
+    denied_unknown_option = await executor.execute(
+        OperationRequest("exec", {"argv": ["sudo", "cp", "--made-up", str(source), str(destination_root)]})
+    )
+
+    assert allowed.status is ExecutionStatus.SUCCESS
+    assert denied_destination.error_code == "policy_denied"
+    assert denied_relative.error_code == "policy_denied"
+    assert denied_unknown_option.error_code == "policy_denied"
+    assert len(client.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_sudo_cp_denies_symlink_escape_before_privileged_route(tmp_path) -> None:
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    escaped_source = allowed / "escaped-source"
+    escaped_source.symlink_to(outside / "secret")
+    config = tmp_path / "cp-symlink-policy.yaml"
+    config.write_text(
+        "allowed_commands:\n"
+        "  - sudo cp\n"
+        "file_ops:\n"
+        "  paths:\n"
+        f"    - path: {allowed}\n"
+        "      access: rw\n"
+        "features:\n"
+        "  exec: true\n"
+        "  files: true\n",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+
+    class UnexpectedPrivilegedClient:
+        async def execute(self, request):
+            raise AssertionError("symlink-escaping cp must not be routed")
+
+    result = await OperationExecutor(policy, privileged_client=UnexpectedPrivilegedClient()).execute(
+        OperationRequest(
+            "exec",
+            {"argv": ["sudo", "cp", str(escaped_source), str(allowed / "destination")]},
+        )
+    )
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"

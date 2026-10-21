@@ -144,6 +144,128 @@ class LocalPolicy:
     def authorize_exec(self, argv: Iterable[str]) -> None:
         self.resolve_exec_rule(argv)
 
+    def authorize_cp_paths(self, argv: Iterable[str], rule: CommandRule) -> None:
+        """Authorize filesystem operands for an explicitly allowed cp command.
+
+        This intentionally covers only rules which explicitly name ``cp`` (or
+        ``sudo cp``).  It is not a general filesystem sandbox for host_exec.
+        """
+        values = tuple(argv)
+        if rule.command == "cp" and values[:1] == ("cp",):
+            operands = values[1:]
+        elif (
+            rule.command == "sudo"
+            and any(prefix[:2] == ("sudo", "cp") for prefix in rule.argv_prefixes())
+            and values[:2] == ("sudo", "cp")
+        ):
+            operands = values[2:]
+        else:
+            return
+
+        sources, destination = self._parse_cp_operands(operands)
+        for source in sources:
+            self.authorize_read(source)
+        self.authorize_write(destination)
+
+    @staticmethod
+    def _parse_cp_operands(operands: tuple[str, ...]) -> tuple[tuple[str, ...], str]:
+        """Parse the bounded cp forms whose filesystem operands we enforce.
+
+        Accept only GNU cp switches which either have no operand or the
+        target-directory switch.  Unknown switches and relative operands are
+        denied rather than guessed about.
+        """
+        positionals: list[str] = []
+        target_directory: str | None = None
+        index = 0
+        options = True
+        short_without_argument = frozenset("adfHiLlnPpRrsuvxTZ")
+        long_without_argument = frozenset(
+            {
+                "--archive",
+                "--attributes-only",
+                "--backup",
+                "--copy-contents",
+                "--context",
+                "--debug",
+                "--dereference",
+                "--force",
+                "--interactive",
+                "--link",
+                "--no-clobber",
+                "--no-dereference",
+                "--no-preserve",
+                "--no-target-directory",
+                "--one-file-system",
+                "--parents",
+                "--preserve",
+                "--recursive",
+                "--remove-destination",
+                "--reflink",
+                "--sparse",
+                "--strip-trailing-slashes",
+                "--symbolic-link",
+                "--update",
+                "--verbose",
+            }
+        )
+        long_with_value = frozenset(
+            {"--backup", "--context", "--preserve", "--reflink", "--sparse", "--suffix", "--update"}
+        )
+
+        while index < len(operands):
+            value = operands[index]
+            if options and value == "--":
+                options = False
+            elif options and value.startswith("--"):
+                option, separator, option_value = value.partition("=")
+                if option == "--target-directory":
+                    if separator:
+                        target_directory = option_value
+                    else:
+                        index += 1
+                        if index >= len(operands):
+                            raise PolicyDenied("cp target directory is missing")
+                        target_directory = operands[index]
+                elif option in long_without_argument and not separator:
+                    pass
+                elif option in long_with_value and separator and option_value:
+                    pass
+                else:
+                    raise PolicyDenied("cp option denied")
+            elif options and value.startswith("-") and value != "-":
+                short = value[1:]
+                if "t" in short:
+                    target_index = short.index("t")
+                    if any(letter not in short_without_argument - {"t"} for letter in short[:target_index]):
+                        raise PolicyDenied("cp option denied")
+                    target_directory = short[target_index + 1 :]
+                    if not target_directory:
+                        index += 1
+                        if index >= len(operands):
+                            raise PolicyDenied("cp target directory is missing")
+                        target_directory = operands[index]
+                elif not short or any(letter not in short_without_argument for letter in short):
+                    raise PolicyDenied("cp option denied")
+            else:
+                positionals.append(value)
+            index += 1
+
+        if target_directory is not None:
+            if not positionals:
+                raise PolicyDenied("cp source is missing")
+            sources = tuple(positionals)
+            destination = target_directory
+        else:
+            if len(positionals) < 2:
+                raise PolicyDenied("cp requires source and destination")
+            sources = tuple(positionals[:-1])
+            destination = positionals[-1]
+
+        if not all(Path(path).is_absolute() for path in (*sources, destination)):
+            raise PolicyDenied("cp paths must be absolute")
+        return sources, destination
+
     def authorize_script(self, interpreter: str) -> None:
         self.require_capability("script_run")
         command = Path(interpreter).name
