@@ -166,6 +166,9 @@ class LocalPolicy:
         for source in sources:
             self.authorize_read(source)
         self.authorize_write(destination)
+        if Path(destination).is_dir():
+            for source in sources:
+                self.authorize_write(Path(destination) / Path(source).name)
 
     @staticmethod
     def _parse_cp_operands(operands: tuple[str, ...]) -> tuple[tuple[str, ...], str]:
@@ -197,7 +200,6 @@ class LocalPolicy:
                 "--no-preserve",
                 "--no-target-directory",
                 "--one-file-system",
-                "--parents",
                 "--preserve",
                 "--recursive",
                 "--remove-destination",

@@ -2150,3 +2150,38 @@ async def test_explicit_sudo_cp_denies_symlink_escape_before_privileged_route(tm
 
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_sudo_cp_destination_directory_does_not_follow_outside_target_symlink(tmp_path):
+    source_root = tmp_path / "etc"
+    destination_root = tmp_path / "opt"
+    outside = tmp_path / "outside"
+    source_root.mkdir()
+    destination_root.mkdir()
+    outside.mkdir()
+    source = source_root / "input"
+    source.write_text("safe", encoding="utf-8")
+    directory = destination_root / "dest"
+    directory.mkdir()
+    (directory / "input").symlink_to(outside / "victim")
+
+    config = tmp_path / "cp-symlink-destination.yaml"
+    config.write_text(
+        "allowed_commands:\n  - sudo cp\nfile_ops:\n  paths:\n"
+        f"    - path: {source_root}\n      access: r\n"
+        f"    - path: {destination_root}\n      access: rw\n"
+        "features:\n  exec: true\n  files: true\n",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+
+    class UnexpectedPrivilegedClient:
+        async def execute(self, request):
+            raise AssertionError("symlink target outside allowed paths must not be reached")
+
+    result = await OperationExecutor(policy, privileged_client=UnexpectedPrivilegedClient()).execute(
+        OperationRequest("exec", {"argv": ["sudo", "cp", "-a", str(source), str(directory)]})
+    )
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "policy_denied"
