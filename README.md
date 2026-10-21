@@ -115,6 +115,13 @@ allowed_commands:
 
 Domyślny profil nie dopuszcza `pct destroy`, `qm destroy`, wipe storage ani kasowania backupów.
 
+Jeżeli `allowed_commands` jawnie zawiera `cp` lub `sudo cp`, `host_exec` sprawdza
+każdy absolutny operand źródłowy przez `file_ops.paths` jako odczyt, a katalog/docelowy
+operand jako zapis; niedozwolone opcje i ścieżki względne są odrzucane. To jest
+ograniczony adapter dla `cp`, nie ogólna izolacja systemu plików dla innych poleceń
+`host_exec`. Sprawdzenie rozwiązuje istniejące symlinki przed uruchomieniem, ale nie
+jest kontenerową ochroną przed równoległą podmianą ścieżki po autoryzacji.
+
 ## Rollback
 
 ```bash

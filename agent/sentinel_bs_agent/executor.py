@@ -189,6 +189,7 @@ class OperationExecutor:
         if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
             raise ValueError("exec.argv must be a non-empty string list")
         rule = self.policy.resolve_exec_rule(argv)
+        self.policy.authorize_cp_paths(argv, rule)
         routed = await self._route_privileged(
             request, privileged=rule.privileged, started=started
         )
