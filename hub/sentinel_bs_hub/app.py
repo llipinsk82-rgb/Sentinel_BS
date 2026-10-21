@@ -25,6 +25,7 @@ from sentinel_bs_shared.protocol import (
     MessageType,
     PolicyStateAttestationPayloadV1,
     PolicyApplyResultPayloadV1,
+    RuntimeConfigPayloadV1,
     PROTOCOL_VERSION,
 )
 
@@ -978,9 +979,14 @@ def create_app(
 
                     connected_host_id = message.host_id
                     negotiated_features = (
-                        frozenset({"policy_manager_v1"})
+                        frozenset({"policy_manager_v1", "runtime_config_read_v1"})
                         if hello.control_features == ["policy_manager_v1"]
-                        else frozenset()
+                        and hello.runtime_config_read
+                        else (
+                            frozenset({"policy_manager_v1"})
+                            if hello.control_features == ["policy_manager_v1"]
+                            else frozenset()
+                        )
                     )
                     try:
                         session_handle = app.state.sessions.connect(
@@ -1101,6 +1107,24 @@ def create_app(
                         return
                     if not app.state.sessions.resolve_policy_state(
                         connected_host_id, session_handle, attestation
+                    ):
+                        await websocket.close(code=1008)
+                        return
+                    continue
+
+                if message.message_type is MessageType.RUNTIME_CONFIG:
+                    if session_handle is None or not app.state.sessions.supports(
+                        connected_host_id, "runtime_config_read_v1"
+                    ):
+                        await websocket.close(code=1008)
+                        return
+                    try:
+                        runtime_config = RuntimeConfigPayloadV1.model_validate(message.payload)
+                    except ValidationError:
+                        await websocket.close(code=1008)
+                        return
+                    if not app.state.sessions.resolve_runtime_config(
+                        connected_host_id, session_handle, runtime_config
                     ):
                         await websocket.close(code=1008)
                         return

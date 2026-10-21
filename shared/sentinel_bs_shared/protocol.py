@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
+from .policy_control import AgentConfigV1
 from .policy_crypto import SignatureEnvelopeV1
 
 PROTOCOL_VERSION = 1
@@ -30,6 +31,8 @@ class MessageType(StrEnum):
     POLICY_STATE_ATTESTATION = "policy_state_attestation"
     POLICY_APPLY = "policy_apply"
     POLICY_APPLY_RESULT = "policy_apply_result"
+    RUNTIME_CONFIG_READ = "runtime_config_read"
+    RUNTIME_CONFIG = "runtime_config"
 
 
 class HostConfigSummaryPayload(BaseModel):
@@ -91,6 +94,9 @@ class HelloPayload(BaseModel):
     capabilities_hash: str
     config_revision: int = Field(ge=1)
     control_features: list[str] = Field(default_factory=list)
+    # Kept separate from the policy-control acknowledgement so pre-runtime-config
+    # hubs still negotiate policy_manager_v1 exactly as before.
+    runtime_config_read: StrictBool = False
     telemetry: HostTelemetryPayload | None = None
 
 
@@ -181,6 +187,31 @@ class PolicyStateAttestationPayloadV1(_StrictPayload):
     @field_validator("challenge_id", mode="before")
     @classmethod
     def validate_challenge_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+
+class RuntimeConfigReadPayloadV1(_StrictPayload):
+    """Authenticated, non-authoritative request for the agent's loaded config."""
+
+    version: Literal["runtime-config-read-v1"] = "runtime-config-read-v1"
+    request_id: str
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+
+class RuntimeConfigPayloadV1(_StrictPayload):
+    """Reply to RuntimeConfigReadPayloadV1; it carries no credentials or trust material."""
+
+    version: Literal["runtime-config-v1"] = "runtime-config-v1"
+    request_id: str
+    config: AgentConfigV1
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
         return _canonical_uuid(value)
 
 

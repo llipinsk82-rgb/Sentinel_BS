@@ -9,7 +9,9 @@ from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
 from sentinel_bs_shared.protocol import (
     Envelope, MessageType, PolicyStateAttestationPayloadV1, PolicyStateChallengePayloadV1,
     PolicyApplyPayloadV1, PolicyApplyResultPayloadV1,
+    RuntimeConfigPayloadV1,
 )
+from sentinel_bs_shared.policy_control import AgentConfigV1
 
 class WS:
     def __init__(self): self.sent=[]
@@ -70,3 +72,22 @@ async def test_stale_session_cannot_resolve_policy_apply():
     assert sessions.resolve_policy_apply("h",old,result) is False
     assert sessions.resolve_policy_apply("h",current,result) is True
     await task
+
+
+@pytest.mark.asyncio
+async def test_runtime_config_read_is_request_id_and_generation_bound():
+    sessions = AgentSessionRegistry()
+    ws = WS()
+    old = sessions.connect("h", ws, control_features=frozenset({"runtime_config_read_v1"}))
+    task = asyncio.create_task(sessions.request_runtime_config("h", timeout=1))
+    await asyncio.sleep(0)
+    request_id = ws.sent[-1].payload["request_id"]
+    assert ws.sent[-1].message_type is MessageType.RUNTIME_CONFIG_READ
+    config = AgentConfigV1.model_validate({})
+    reply = RuntimeConfigPayloadV1(request_id=request_id, config=config)
+    assert sessions.disconnect("h", old) is True
+    with pytest.raises(SessionUnavailable):
+        await task
+    current = sessions.connect("h", WS(), control_features=frozenset({"runtime_config_read_v1"}))
+    assert sessions.resolve_runtime_config("h", old, reply) is False
+    assert sessions.resolve_runtime_config("h", current, reply) is False

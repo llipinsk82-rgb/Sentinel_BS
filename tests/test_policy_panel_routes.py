@@ -159,7 +159,9 @@ class _Backend:
         self.apply_calls = []
         self.ack_calls = []
 
-    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+    async def snapshot(
+        self, host_id: str, *, allow_runtime_config: bool = False
+    ) -> PolicyPanelSnapshot:
         assert host_id == HOST_ID
         return self.snapshot_value
 
@@ -506,6 +508,38 @@ async def test_hub_backend_snapshot_is_read_only_while_durable_apply_incident_is
     assert snapshot.state == "unknown"
     assert snapshot.read_only_reason is not None
     assert "active policy apply" in snapshot.read_only_reason.lower()
+
+
+@pytest.mark.asyncio
+async def test_owner_runtime_config_fallback_is_read_only_when_root_attestation_is_unavailable():
+    config = _Backend().snapshot_value.config
+
+    class _Storage:
+        def get_active_policy_apply_for_host(self, host_id: str):
+            return None
+
+    class _Sessions:
+        async def request_runtime_config(self, host_id: str):
+            assert host_id == HOST_ID
+            return SimpleNamespace(config=config)
+
+    class _Service:
+        storage = _Storage()
+        sessions = _Sessions()
+
+        async def attest(self, host_id: str):
+            from sentinel_bs_hub.policy_control import PolicyControlUnavailable
+            raise PolicyControlUnavailable("policy trust unavailable")
+
+    backend = HubPolicyPanelBackend(_Service(), _Registry())
+    hidden = await backend.snapshot(HOST_ID)
+    shown = await backend.snapshot(HOST_ID, allow_runtime_config=True)
+
+    assert hidden.config is None
+    assert shown.config == config
+    assert shown.runtime_config_unattested is True
+    assert shown.editable is False
+    assert "editing requires root-attested" in (shown.read_only_reason or "")
 
 
 def test_active_policy_incident_blocks_forged_review_post(tmp_path):
@@ -1092,6 +1126,24 @@ def test_canonical_config_is_read_only_for_non_owner_and_legacy_host(tmp_path):
     assert page.status_code == 200
     assert "Your account has read-only access" in page.text
     assert 'name="desired_config_yaml"' not in page.text
+
+
+def test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml(tmp_path):
+    client, backend = _client(tmp_path, editable=False)
+    backend.snapshot_value = replace(
+        backend.snapshot_value,
+        policy=None,
+        config_digest=None,
+        read_only_reason="Runtime config is shown without root attestation; editing requires root-attested policy state",
+        runtime_config_unattested=True,
+    )
+    view = client.get(f"/hosts/{HOST_ID}/config")
+    edit = client.get(f"/hosts/{HOST_ID}/config/edit")
+
+    assert "Runtime YAML (not root-attested)" in view.text
+    assert "allowed_commands:" in view.text
+    assert "editing requires root-attested" in view.text
+    assert 'name="desired_config_yaml"' not in edit.text
     assert "Review changes" not in page.text
 
     legacy, _ = _client(

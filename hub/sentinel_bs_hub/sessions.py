@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from typing import Callable
+from uuid import uuid4
 
 from fastapi import WebSocket
 
@@ -13,6 +14,8 @@ from sentinel_bs_shared.protocol import (
     PolicyStateChallengePayloadV1,
     PolicyApplyPayloadV1,
     PolicyApplyResultPayloadV1,
+    RuntimeConfigPayloadV1,
+    RuntimeConfigReadPayloadV1,
 )
 
 
@@ -54,6 +57,9 @@ class AgentSessionRegistry:
         self._policy_apply_waiters: dict[
             tuple[str, int, str], asyncio.Future[PolicyApplyResultPayloadV1]
         ] = {}
+        self._runtime_config_waiters: dict[
+            tuple[str, int, str], asyncio.Future[RuntimeConfigPayloadV1]
+        ] = {}
 
     def set_on_remove(self, callback: SessionRemovalCallback | None) -> None:
         self._on_remove = callback
@@ -73,9 +79,21 @@ class AgentSessionRegistry:
         if session is not None and current is not session:
             return None
         del self._sessions[host_id]
+        self._fail_generation_waiters(host_id, current.handle.generation)
         if self._on_remove is not None:
             self._on_remove(host_id, current.handle)
         return current
+
+    def _fail_generation_waiters(self, host_id: str, generation: int) -> None:
+        """Wake in-flight callers immediately; late replies are fenced by generation."""
+        for waiters in (
+            self._policy_state_waiters,
+            self._policy_apply_waiters,
+            self._runtime_config_waiters,
+        ):
+            for key, waiter in tuple(waiters.items()):
+                if key[:2] == (host_id, generation) and not waiter.done():
+                    waiter.set_exception(SessionUnavailable(host_id, invalidated_current=True))
 
     def connect(
         self,
@@ -180,6 +198,46 @@ class AgentSessionRegistry:
             return False
         key = (host_id, handle.generation, payload.request_id)
         waiter = self._policy_apply_waiters.get(key)
+        if waiter is None or waiter.done():
+            return False
+        waiter.set_result(payload)
+        return True
+
+    async def request_runtime_config(
+        self, host_id: str, *, timeout: float = 5.0
+    ) -> RuntimeConfigPayloadV1:
+        session = self._sessions.get(host_id)
+        if session is None or "runtime_config_read_v1" not in session.control_features:
+            raise SessionUnavailable(host_id)
+        request_id = str(uuid4())
+        key = (host_id, session.handle.generation, request_id)
+        waiter: asyncio.Future[RuntimeConfigPayloadV1] = asyncio.get_running_loop().create_future()
+        self._runtime_config_waiters[key] = waiter
+        try:
+            request = RuntimeConfigReadPayloadV1(request_id=request_id)
+            await self.send(
+                host_id,
+                Envelope.new(
+                    MessageType.RUNTIME_CONFIG_READ,
+                    host_id=host_id,
+                    payload=request.model_dump(mode="json"),
+                ),
+            )
+            if self._sessions.get(host_id) is not session:
+                raise SessionUnavailable(host_id)
+            return await asyncio.wait_for(waiter, timeout=timeout)
+        finally:
+            self._runtime_config_waiters.pop(key, None)
+
+    def resolve_runtime_config(
+        self, host_id: str, handle: SessionHandle, payload: RuntimeConfigPayloadV1
+    ) -> bool:
+        session = self._sessions.get(host_id)
+        if session is None or session.handle != handle:
+            return False
+        waiter = self._runtime_config_waiters.get(
+            (host_id, handle.generation, payload.request_id)
+        )
         if waiter is None or waiter.done():
             return False
         waiter.set_result(payload)

@@ -55,6 +55,7 @@ class AgentClient:
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
             control_features=["policy_manager_v1"],
+            runtime_config_read=True,
             telemetry=collect_host_telemetry(self.config),
         )
         return Envelope.new(

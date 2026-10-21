@@ -39,6 +39,7 @@ class PolicyPanelSnapshot:
     state: str = "ready"
     active_apply_id: str | None = None
     config: AgentConfigV1 | None = None
+    runtime_config_unattested: bool = False
     rollback_source_review_id: str | None = None
 
     @property
