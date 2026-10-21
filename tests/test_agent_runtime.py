@@ -385,6 +385,7 @@ async def test_runtime_disables_policy_control_on_legacy_empty_pong(tmp_path) ->
     async def handler(websocket) -> None:
         hello = Envelope.model_validate_json(await websocket.recv())
         assert hello.payload["control_features"] == ["policy_manager_v1"]
+        assert hello.payload["runtime_config_read"] is True
         await websocket.send(Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json())
         await websocket.recv()
         stop.set()

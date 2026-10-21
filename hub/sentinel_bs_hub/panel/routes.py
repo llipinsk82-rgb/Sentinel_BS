@@ -161,7 +161,9 @@ class HostLifecycle(Protocol):
 
 
 class PolicyPanelBackend(Protocol):
-    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot: ...
+    async def snapshot(
+        self, host_id: str, *, allow_runtime_config: bool = False
+    ) -> PolicyPanelSnapshot: ...
 
     async def review(
         self,
@@ -1266,7 +1268,13 @@ def build_panel_app(
             )
             owner = False
         else:
-            snapshot = await backend.snapshot(host_id)
+            subject = _request_subject(request)
+            try:
+                security.require_owner(subject)
+                owner = security.mode == "enabled"
+            except PolicySecurityError:
+                owner = False
+            snapshot = await backend.snapshot(host_id, allow_runtime_config=owner)
             if security.mode == "off":
                 owner = False
                 snapshot = replace(
@@ -1276,12 +1284,6 @@ def build_panel_app(
                     state="read_only",
                 )
             else:
-                subject = _request_subject(request)
-                try:
-                    security.require_owner(subject)
-                    owner = True
-                except PolicySecurityError:
-                    owner = False
                 if snapshot.editable and not owner:
                     snapshot = replace(
                         snapshot,

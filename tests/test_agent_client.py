@@ -21,10 +21,11 @@ def test_build_hello_contains_stable_identity() -> None:
     assert payload.capabilities_hash
 
 
-def test_new_agent_advertises_policy_manager_v1():
+def test_new_agent_advertises_policy_manager_and_runtime_config_read():
     client = AgentClient(AgentIdentity("host-test", "os1.blackserv.eu"), "ws://127.0.0.1:8780/agent/ws")
     payload = HelloPayload.model_validate(client.build_hello().payload)
     assert payload.control_features == ["policy_manager_v1"]
+    assert payload.runtime_config_read is True
 
 
 def test_build_hello_publishes_bounded_host_telemetry() -> None:

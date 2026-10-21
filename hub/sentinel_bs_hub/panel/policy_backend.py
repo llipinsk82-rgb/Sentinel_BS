@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
 
 from ..policy_control import (
     PolicyControlService,
     PolicyControlUnavailable,
 )
+from ..sessions import SessionUnavailable
 from .policy_views import (
     PolicyApplyView,
     PolicyDiffRow,
@@ -25,7 +28,9 @@ class HubPolicyPanelBackend:
             None,
         )
 
-    async def snapshot(self, host_id: str) -> PolicyPanelSnapshot:
+    async def snapshot(
+        self, host_id: str, *, allow_runtime_config: bool = False
+    ) -> PolicyPanelSnapshot:
         host = self._host(host_id)
         display_name = (
             str(host.get("label") or host.get("hostname") or host_id)
@@ -44,6 +49,16 @@ class HubPolicyPanelBackend:
         try:
             state = await self.service.attest(host_id)
         except PolicyControlUnavailable:
+            runtime_config = None
+            if allow_runtime_config:
+                sessions = getattr(self.service, "sessions", None)
+                if sessions is not None:
+                    try:
+                        runtime_config = (await sessions.request_runtime_config(host_id)).config
+                    except (SessionUnavailable, TimeoutError, asyncio.TimeoutError):
+                        # The regular unavailable state below deliberately reveals neither
+                        # config nor session details when the authenticated exchange fails.
+                        runtime_config = None
             return PolicyPanelSnapshot(
                 host_id=host_id,
                 display_name=display_name,
@@ -51,9 +66,16 @@ class HubPolicyPanelBackend:
                 config_digest=None,
                 config_revision=config_revision,
                 editable=False,
-                read_only_reason=active_reason or "Root-attested policy state is unavailable",
+                read_only_reason=active_reason
+                or (
+                    "Runtime config is shown without root attestation; editing requires root-attested policy state"
+                    if runtime_config is not None
+                    else "Root-attested policy state is unavailable"
+                ),
                 state=active_apply.status if active_apply is not None else "read_only",
                 active_apply_id=getattr(active_apply, "apply_id", None),
+                config=runtime_config,
+                runtime_config_unattested=runtime_config is not None,
             )
         rollback_source_review_id = None
         latest_applied_lookup = getattr(

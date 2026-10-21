@@ -28,6 +28,8 @@ from sentinel_bs_shared.protocol import (
     PolicyStateChallengePayloadV1,
     PolicyApplyPayloadV1,
     PolicyApplyResultPayloadV1,
+    RuntimeConfigPayloadV1,
+    RuntimeConfigReadPayloadV1,
 )
 
 from . import __version__
@@ -769,9 +771,11 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
             if reply.payload:
                 ack = HelloAckPayloadV1.model_validate(reply.payload)
-                self.policy_manager_negotiated = ack.control_features == ["policy_manager_v1"]
+                self.policy_manager_negotiated = "policy_manager_v1" in ack.control_features
+                runtime_config_read_negotiated = self.policy_manager_negotiated
             else:
                 self.policy_manager_negotiated = False
+                runtime_config_read_negotiated = False
 
             self._session_ready = True
             runner = self._configure_job_runner(snapshot)
@@ -876,6 +880,26 @@ class AgentRuntime:
                                 MessageType.POLICY_STATE_ATTESTATION,
                                 host_id=self.identity.host_id,
                                 payload=payload.model_dump(mode="json"),
+                            )
+                        )
+                        continue
+                    if message.message_type is MessageType.RUNTIME_CONFIG_READ:
+                        if not runtime_config_read_negotiated:
+                            raise RuntimeError("unnegotiated runtime config frame")
+                        request = RuntimeConfigReadPayloadV1.model_validate(message.payload)
+                        # ConfigManager validates the on-disk runtime config; this is deliberately
+                        # not a root attestation and is only used for owner read-only display.
+                        loaded = self.config_manager.load()
+                        if loaded.managed_config is None:
+                            raise RuntimeError("runtime config is not managed-config compatible")
+                        response = RuntimeConfigPayloadV1(
+                            request_id=request.request_id, config=loaded.managed_config
+                        )
+                        await send_envelope(
+                            Envelope.new(
+                                MessageType.RUNTIME_CONFIG,
+                                host_id=self.identity.host_id,
+                                payload=response.model_dump(mode="json"),
                             )
                         )
                         continue

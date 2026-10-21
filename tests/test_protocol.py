@@ -99,6 +99,27 @@ def test_policy_control_message_types_are_exact() -> None:
     assert protocol.MessageType.POLICY_STATE_ATTESTATION.value == "policy_state_attestation"
     assert protocol.MessageType.POLICY_APPLY.value == "policy_apply"
     assert protocol.MessageType.POLICY_APPLY_RESULT.value == "policy_apply_result"
+    assert protocol.MessageType.RUNTIME_CONFIG_READ.value == "runtime_config_read"
+    assert protocol.MessageType.RUNTIME_CONFIG.value == "runtime_config"
+
+
+def test_runtime_config_read_hello_extension_keeps_policy_ack_compatible() -> None:
+    import sentinel_bs_shared.protocol as protocol
+
+    hello = protocol.HelloPayload(
+        hostname="os1.blackserv.eu",
+        agent_version="0.1.0",
+        capabilities=["ping"],
+        capabilities_hash="abc",
+        config_revision=1,
+        control_features=["policy_manager_v1"],
+        runtime_config_read=True,
+    )
+    assert hello.runtime_config_read is True
+    # The acknowledgement deliberately remains unchanged for older agents/hubs.
+    assert protocol.HelloAckPayloadV1(
+        control_features=["policy_manager_v1"]
+    ).control_features == ["policy_manager_v1"]
 
 
 def test_policy_state_challenge_is_strict_and_nonce_is_exact_32_bytes() -> None:
