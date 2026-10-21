@@ -33,6 +33,8 @@ class MessageType(StrEnum):
     POLICY_APPLY_RESULT = "policy_apply_result"
     RUNTIME_CONFIG_READ = "runtime_config_read"
     RUNTIME_CONFIG = "runtime_config"
+    RUNTIME_CONFIG_SAVE = "runtime_config_save"
+    RUNTIME_CONFIG_SAVE_RESULT = "runtime_config_save_result"
 
 
 class HostConfigSummaryPayload(BaseModel):
@@ -213,6 +215,56 @@ class RuntimeConfigPayloadV1(_StrictPayload):
     @classmethod
     def validate_request_id(cls, value: object) -> str:
         return _canonical_uuid(value)
+
+
+class RuntimeConfigSavePayloadV1(_StrictPayload):
+    """Owner-authorized save carried only over an authenticated Hub session."""
+
+    version: Literal["runtime-config-save-v1"] = "runtime-config-save-v1"
+    request_id: str
+    expected_config_digest: str
+    config: AgentConfigV1
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+    @field_validator("expected_config_digest", mode="before")
+    @classmethod
+    def validate_expected_digest(cls, value: object) -> str:
+        digest = _optional_digest(value)
+        if digest is None:
+            raise ValueError("expected_config_digest is required")
+        return digest
+
+
+class RuntimeConfigSaveResultPayloadV1(_StrictPayload):
+    version: Literal["runtime-config-save-result-v1"] = "runtime-config-save-result-v1"
+    request_id: str
+    status: Literal["saved", "conflict", "failed"]
+    observed_config_digest: str | None = None
+    runtime_config_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+    safe_error_code: str | None = None
+
+    @field_validator("request_id", mode="before")
+    @classmethod
+    def validate_request_id(cls, value: object) -> str:
+        return _canonical_uuid(value)
+
+    @field_validator("observed_config_digest", mode="before")
+    @classmethod
+    def validate_observed_digest(cls, value: object) -> str | None:
+        return _optional_digest(value)
+
+    @field_validator("safe_error_code", mode="before")
+    @classmethod
+    def validate_safe_error_code(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or _SAFE_ERROR_RE.fullmatch(value) is None:
+            raise ValueError("safe_error_code is invalid")
+        return value
 
 
 class PolicyApplyPayloadV1(_StrictPayload):

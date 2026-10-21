@@ -30,6 +30,8 @@ from sentinel_bs_shared.protocol import (
     PolicyApplyResultPayloadV1,
     RuntimeConfigPayloadV1,
     RuntimeConfigReadPayloadV1,
+    RuntimeConfigSavePayloadV1,
+    RuntimeConfigSaveResultPayloadV1,
 )
 
 from . import __version__
@@ -902,6 +904,42 @@ class AgentRuntime:
                                 payload=response.model_dump(mode="json"),
                             )
                         )
+                        continue
+                    if message.message_type is MessageType.RUNTIME_CONFIG_SAVE:
+                        if not runtime_config_read_negotiated:
+                            raise RuntimeError("unnegotiated runtime config frame")
+                        request = RuntimeConfigSavePayloadV1.model_validate(message.payload)
+                        try:
+                            helper = await self.privileged_client.save_runtime_config(
+                                expected_config_digest=request.expected_config_digest,
+                                config=request.config,
+                            )
+                            status = str(helper["status"])
+                            observed = str(helper["observed_config_digest"])
+                            revision = None
+                            if status == "saved":
+                                loaded = self.config_manager.load()
+                                if loaded.config_digest != observed:
+                                    status = "failed"
+                                else:
+                                    await self._publish_loaded_config(loaded, client=client, runner=runner)
+                                    snapshot = loaded
+                                    revision = loaded.revision
+                            result = RuntimeConfigSaveResultPayloadV1(
+                                request_id=request.request_id, status=status,
+                                observed_config_digest=observed,
+                                runtime_config_revision=revision,
+                                safe_error_code=None if status in {"saved", "conflict"} else "reload_mismatch",
+                            )
+                        except PolicyControlError as exc:
+                            result = RuntimeConfigSaveResultPayloadV1(
+                                request_id=request.request_id, status="failed",
+                                safe_error_code=exc.error_code,
+                            )
+                        await send_envelope(Envelope.new(
+                            MessageType.RUNTIME_CONFIG_SAVE_RESULT, host_id=self.identity.host_id,
+                            payload=result.model_dump(mode="json"),
+                        ))
                         continue
                     raise RuntimeError(f"unexpected Hub message: {message.message_type}")
 

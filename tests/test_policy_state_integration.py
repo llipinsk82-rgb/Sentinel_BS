@@ -10,6 +10,7 @@ from sentinel_bs_shared.protocol import (
     Envelope, MessageType, PolicyStateAttestationPayloadV1, PolicyStateChallengePayloadV1,
     PolicyApplyPayloadV1, PolicyApplyResultPayloadV1,
     RuntimeConfigPayloadV1,
+    RuntimeConfigSaveResultPayloadV1,
 )
 from sentinel_bs_shared.policy_control import AgentConfigV1
 
@@ -91,3 +92,17 @@ async def test_runtime_config_read_is_request_id_and_generation_bound():
     current = sessions.connect("h", WS(), control_features=frozenset({"runtime_config_read_v1"}))
     assert sessions.resolve_runtime_config("h", old, reply) is False
     assert sessions.resolve_runtime_config("h", current, reply) is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_config_save_is_request_id_and_generation_bound():
+    sessions = AgentSessionRegistry(); ws = WS()
+    handle = sessions.connect("h", ws, control_features=frozenset({"runtime_config_save_v1"}))
+    config = AgentConfigV1.model_validate({})
+    task = asyncio.create_task(sessions.save_runtime_config("h", expected_config_digest="a" * 64, config=config, timeout=1))
+    await asyncio.sleep(0)
+    request_id = ws.sent[-1].payload["request_id"]
+    assert ws.sent[-1].message_type is MessageType.RUNTIME_CONFIG_SAVE
+    reply = RuntimeConfigSaveResultPayloadV1(request_id=request_id, status="saved", observed_config_digest="b" * 64, runtime_config_revision=2)
+    assert sessions.resolve_runtime_config_save("h", handle, reply)
+    assert (await task).status == "saved"

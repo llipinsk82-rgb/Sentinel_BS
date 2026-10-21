@@ -5,9 +5,11 @@ import asyncio
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +23,9 @@ from sentinel_bs_shared.policy_crypto import (
     verify_signed_model,
 )
 from sentinel_bs_shared.protocol import PolicyStateChallengePayloadV1
+from sentinel_bs_shared.config_yaml import render_minimal_agent_config
+from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
+import yaml
 from sentinel_bs_shared.release_runtime import current_release_id
 
 from .config import ConfigManager
@@ -282,6 +287,82 @@ class UnixPrivilegedClient:
             try: await writer.wait_closed()
             except OSError: pass
 
+    async def save_runtime_config(
+        self, *, expected_config_digest: str, config: AgentConfigV1
+    ) -> dict[str, Any]:
+        """Ask the root helper to replace its fixed config path, never a caller path."""
+        encoded = json.dumps({
+            "kind": "runtime_config_save", "expected_config_digest": expected_config_digest,
+            "config": config.model_dump(mode="json"),
+        }, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+        if len(encoded) > MAX_REQUEST_BYTES:
+            raise PolicyControlError("request_too_large")
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(self.socket_path), limit=MAX_RESPONSE_BYTES + 1024)
+        except OSError as exc:
+            raise PolicyControlError("privileged_helper_unavailable") from exc
+        try:
+            writer.write(encoded); await writer.drain()
+            response = await asyncio.wait_for(reader.readline(), timeout=10)
+            payload = json.loads(response)
+            if not isinstance(payload, dict) or payload.get("ok") is not True:
+                raise PolicyControlError(str(payload.get("error_code", "runtime_config_save_failed")) if isinstance(payload, dict) else "invalid_helper_response")
+            if payload.get("status") not in {"saved", "conflict"} or not isinstance(payload.get("observed_config_digest"), str):
+                raise PolicyControlError("invalid_helper_response")
+            return payload
+        except (TimeoutError, json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+            if isinstance(exc, PolicyControlError): raise
+            raise PolicyControlError("invalid_helper_response") from exc
+        finally:
+            writer.close()
+            try: await writer.wait_closed()
+            except OSError: pass
+
+
+def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) -> dict[str, Any]:
+    """CAS-write only the helper's configured canonical config file with a sibling backup."""
+    if set(decoded) != {"kind", "expected_config_digest", "config"}:
+        return {"ok": False, "error_code": "invalid_runtime_config_save"}
+    try:
+        expected = decoded["expected_config_digest"]
+        if not isinstance(expected, str) or len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise ValueError
+        desired = AgentConfigV1.model_validate(decoded["config"])
+        current = ConfigManager(config_path).load()
+        if current.managed_config is None or current.config_digest is None:
+            return {"ok": False, "error_code": "runtime_config_unmanaged"}
+        if current.config_digest != expected:
+            return {"ok": True, "status": "conflict", "observed_config_digest": current.config_digest}
+        info = os.lstat(config_path)
+        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            return {"ok": False, "error_code": "config_path_invalid"}
+        rendered = yaml.safe_dump(render_minimal_agent_config(desired), sort_keys=True, allow_unicode=True).encode("utf-8")
+        directory = config_path.parent
+        # The request never controls either filename.  Both names are fixed siblings.
+        backup = directory / (config_path.name + ".bak")
+        fd, temporary = tempfile.mkstemp(prefix=".config.yaml.", dir=directory)
+        backup_fd, backup_temporary = tempfile.mkstemp(prefix=".config.yaml.bak.", dir=directory)
+        try:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+            os.fchown(fd, info.st_uid, info.st_gid)
+            with os.fdopen(fd, "wb") as output:
+                output.write(rendered); output.flush(); os.fsync(output.fileno())
+            os.fchmod(backup_fd, stat.S_IMODE(info.st_mode))
+            os.fchown(backup_fd, info.st_uid, info.st_gid)
+            with open(config_path, "rb") as source, os.fdopen(backup_fd, "wb") as output:
+                output.write(source.read()); output.flush(); os.fsync(output.fileno())
+            os.replace(backup_temporary, backup)
+            os.replace(temporary, config_path)
+            dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try: os.fsync(dir_fd)
+            finally: os.close(dir_fd)
+        finally:
+            if os.path.exists(temporary): os.unlink(temporary)
+            if os.path.exists(backup_temporary): os.unlink(backup_temporary)
+        return {"ok": True, "status": "saved", "observed_config_digest": sha256_digest(desired)}
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        return {"ok": False, "error_code": "runtime_config_write_failed"}
+
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
         try:
@@ -499,6 +580,7 @@ async def serve_privileged_socket(
     config = Path(config_path)
     trust = Path(trust_dir)
     lifecycle_update_lock = asyncio.Lock()
+    runtime_config_save_lock = asyncio.Lock()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         lifecycle_update_succeeded = False
@@ -535,6 +617,14 @@ async def serve_privileged_socket(
                         decoded, config_path=config, trust_dir=trust,
                         expected_uid=expected_uid, expected_gid=expected_gid,
                     )
+                elif (
+                    isinstance(decoded, dict)
+                    and decoded.get("kind") == "runtime_config_save"
+                ):
+                    # Hold the CAS comparison through replacement: concurrent saves must
+                    # observe a conflict instead of silently overwriting one another.
+                    async with runtime_config_save_lock:
+                        response_payload = _save_runtime_config_request(decoded, config_path=config)
                 else:
                     is_lifecycle_update = (
                         isinstance(decoded, dict)

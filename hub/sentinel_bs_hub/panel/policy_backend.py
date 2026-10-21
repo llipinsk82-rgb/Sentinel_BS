@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
 
 from ..policy_control import (
     PolicyControlService,
@@ -63,15 +63,10 @@ class HubPolicyPanelBackend:
                 host_id=host_id,
                 display_name=display_name,
                 policy=None,
-                config_digest=None,
+                config_digest=sha256_digest(runtime_config) if runtime_config is not None else None,
                 config_revision=config_revision,
-                editable=False,
-                read_only_reason=active_reason
-                or (
-                    "Runtime config is shown without root attestation; editing requires root-attested policy state"
-                    if runtime_config is not None
-                    else "Root-attested policy state is unavailable"
-                ),
+                editable=runtime_config is not None and active_apply is None,
+                read_only_reason=active_reason or (None if runtime_config is not None else "Root-attested policy state is unavailable"),
                 state=active_apply.status if active_apply is not None else "read_only",
                 active_apply_id=getattr(active_apply, "apply_id", None),
                 config=runtime_config,

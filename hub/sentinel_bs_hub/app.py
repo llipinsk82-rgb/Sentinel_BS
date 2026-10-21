@@ -26,6 +26,7 @@ from sentinel_bs_shared.protocol import (
     PolicyStateAttestationPayloadV1,
     PolicyApplyResultPayloadV1,
     RuntimeConfigPayloadV1,
+    RuntimeConfigSaveResultPayloadV1,
     PROTOCOL_VERSION,
 )
 
@@ -979,7 +980,7 @@ def create_app(
 
                     connected_host_id = message.host_id
                     negotiated_features = (
-                        frozenset({"policy_manager_v1", "runtime_config_read_v1"})
+                        frozenset({"policy_manager_v1", "runtime_config_read_v1", "runtime_config_save_v1"})
                         if hello.control_features == ["policy_manager_v1"]
                         and hello.runtime_config_read
                         else (
@@ -1125,6 +1126,24 @@ def create_app(
                         return
                     if not app.state.sessions.resolve_runtime_config(
                         connected_host_id, session_handle, runtime_config
+                    ):
+                        await websocket.close(code=1008)
+                        return
+                    continue
+
+                if message.message_type is MessageType.RUNTIME_CONFIG_SAVE_RESULT:
+                    if session_handle is None or not app.state.sessions.supports(
+                        connected_host_id, "runtime_config_save_v1"
+                    ):
+                        await websocket.close(code=1008)
+                        return
+                    try:
+                        runtime_config_save = RuntimeConfigSaveResultPayloadV1.model_validate(message.payload)
+                    except ValidationError:
+                        await websocket.close(code=1008)
+                        return
+                    if not app.state.sessions.resolve_runtime_config_save(
+                        connected_host_id, session_handle, runtime_config_save
                     ):
                         await websocket.close(code=1008)
                         return
