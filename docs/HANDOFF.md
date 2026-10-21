@@ -1,3 +1,9 @@
+## 2026-10-21 OWNER RESET — ACTIVE DIRECTION: CORE v1, M7 EXPANSION STOPPED
+
+> **CURRENT CANONICAL HANDOFF:** [HANDOFF_CORE_V1_2026-10-21.md](HANDOFF_CORE_V1_2026-10-21.md). This supersedes all older M7/M7.1–9 feature expansion, security-gate, acceptance and handoff priorities below. These older entries are retained as historical evidence ONLY; do not resume them as CURRENT.
+>
+> Owner requirements: SentinelX is *only* inspiration for simple UI/YAML editor plus practical admin capability. ChatGPT via stable 10-tool Hub MCP must operate all owned hosts. YAML grants exact commands (e.g. `sudo cp` ≠ broad `sudo`) and bounded file paths (`/opt`, `/`), with real enforcement. Simple YAML View/Edit 4/4; Agent restarts must not remove MCP tools; keep minimum authentication/backup/reconnect, no new enterprise product architecture. Parallel Codex CLI on VM101; keep work/checkpoints in Git+Asana. **Next: fix YAML 4/4, verify policy, test MCP restart and live operator matrix; then resume Franek/Panel.**
+
 ## 2026-10-04 CTO continuation — SentinelX-simple panel `41118e2` LIVE Hub canary PASS; Agents remain `31c4`; owner visual gate pending
 
 - Final exact redesign source is `41118e2226a44fe8c2643aa0bd4c5ae9640d3fbe` on `feature/m5b-policy-manager`, pushed to origin. This supersedes `824422f` and all intermediate redesign candidates. The accepted product direction is SentinelX simplicity: global `Hosts / Activity / Settings`; compact host rows; no permanent 7-tab host strip; canonical host config is one large annotated YAML document with commented examples that can be enabled by removing `#`; specialist Operations/Files/Services/Git remain available without dominating the primary UI; existing owner/Origin/CSRF/review/diff/attestation/rollback safety remains intact.
