@@ -511,7 +511,7 @@ async def test_hub_backend_snapshot_is_read_only_while_durable_apply_incident_is
 
 
 @pytest.mark.asyncio
-async def test_owner_runtime_config_fallback_is_read_only_when_root_attestation_is_unavailable():
+async def test_owner_runtime_config_fallback_can_edit_without_root_attestation():
     config = _Backend().snapshot_value.config
 
     class _Storage:
@@ -538,8 +538,8 @@ async def test_owner_runtime_config_fallback_is_read_only_when_root_attestation_
     assert hidden.config is None
     assert shown.config == config
     assert shown.runtime_config_unattested is True
-    assert shown.editable is False
-    assert "editing requires root-attested" in (shown.read_only_reason or "")
+    assert shown.editable is True
+    assert shown.read_only_reason is None
 
 
 def test_active_policy_incident_blocks_forged_review_post(tmp_path):

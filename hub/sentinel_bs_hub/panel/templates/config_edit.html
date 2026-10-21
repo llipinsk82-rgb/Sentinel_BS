@@ -37,6 +37,7 @@
         hx-target="#policy-review" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if snapshot.runtime_config_unattested %}<input type="hidden" name="expected_config_digest" value="{{ snapshot.config_digest }}">{% endif %}
+    <p class="muted">{% if snapshot.runtime_config_unattested %}Save validates the full YAML and creates a config.yaml.bak backup before writing.{% else %}Review validates the full YAML before apply.{% endif %}</p>
     <label class="config-editor-label" for="config-yaml">YAML</label>
     <textarea id="config-yaml" class="config-yaml resize-none" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
     <div id="config-validation" class="config-validation" aria-live="polite"></div>

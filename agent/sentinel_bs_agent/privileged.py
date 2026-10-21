@@ -319,50 +319,6 @@ class UnixPrivilegedClient:
             except OSError: pass
 
 
-def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) -> dict[str, Any]:
-    """CAS-write only the helper's configured canonical config file with a sibling backup."""
-    if set(decoded) != {"kind", "expected_config_digest", "config"}:
-        return {"ok": False, "error_code": "invalid_runtime_config_save"}
-    try:
-        expected = decoded["expected_config_digest"]
-        if not isinstance(expected, str) or len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
-            raise ValueError
-        desired = AgentConfigV1.model_validate(decoded["config"])
-        current = ConfigManager(config_path).load()
-        if current.managed_config is None or current.config_digest is None:
-            return {"ok": False, "error_code": "runtime_config_unmanaged"}
-        if current.config_digest != expected:
-            return {"ok": True, "status": "conflict", "observed_config_digest": current.config_digest}
-        info = os.lstat(config_path)
-        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-            return {"ok": False, "error_code": "config_path_invalid"}
-        rendered = yaml.safe_dump(render_minimal_agent_config(desired), sort_keys=True, allow_unicode=True).encode("utf-8")
-        directory = config_path.parent
-        # The request never controls either filename.  Both names are fixed siblings.
-        backup = directory / (config_path.name + ".bak")
-        fd, temporary = tempfile.mkstemp(prefix=".config.yaml.", dir=directory)
-        backup_fd, backup_temporary = tempfile.mkstemp(prefix=".config.yaml.bak.", dir=directory)
-        try:
-            os.fchmod(fd, stat.S_IMODE(info.st_mode))
-            os.fchown(fd, info.st_uid, info.st_gid)
-            with os.fdopen(fd, "wb") as output:
-                output.write(rendered); output.flush(); os.fsync(output.fileno())
-            os.fchmod(backup_fd, stat.S_IMODE(info.st_mode))
-            os.fchown(backup_fd, info.st_uid, info.st_gid)
-            with open(config_path, "rb") as source, os.fdopen(backup_fd, "wb") as output:
-                output.write(source.read()); output.flush(); os.fsync(output.fileno())
-            os.replace(backup_temporary, backup)
-            os.replace(temporary, config_path)
-            dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try: os.fsync(dir_fd)
-            finally: os.close(dir_fd)
-        finally:
-            if os.path.exists(temporary): os.unlink(temporary)
-            if os.path.exists(backup_temporary): os.unlink(backup_temporary)
-        return {"ok": True, "status": "saved", "observed_config_digest": sha256_digest(desired)}
-    except (OSError, ValueError, TypeError, yaml.YAMLError):
-        return {"ok": False, "error_code": "runtime_config_write_failed"}
-
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
         try:
@@ -416,6 +372,52 @@ def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) 
                 await writer.wait_closed()
             except OSError:
                 pass
+
+
+def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) -> dict[str, Any]:
+    """CAS-write only the helper's configured canonical config file with a sibling backup."""
+    if set(decoded) != {"kind", "expected_config_digest", "config"}:
+        return {"ok": False, "error_code": "invalid_runtime_config_save"}
+    try:
+        expected = decoded["expected_config_digest"]
+        if not isinstance(expected, str) or len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise ValueError
+        desired = AgentConfigV1.model_validate(decoded["config"])
+        current = ConfigManager(config_path).load()
+        if current.managed_config is None or current.config_digest is None:
+            return {"ok": False, "error_code": "runtime_config_unmanaged"}
+        if current.config_digest != expected:
+            return {"ok": True, "status": "conflict", "observed_config_digest": current.config_digest}
+        info = os.lstat(config_path)
+        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            return {"ok": False, "error_code": "config_path_invalid"}
+        rendered = yaml.safe_dump(render_minimal_agent_config(desired), sort_keys=True, allow_unicode=True).encode("utf-8")
+        directory = config_path.parent
+        # The request never controls either filename.  Both names are fixed siblings.
+        backup = directory / (config_path.name + ".bak")
+        fd, temporary = tempfile.mkstemp(prefix=".config.yaml.", dir=directory)
+        backup_fd, backup_temporary = tempfile.mkstemp(prefix=".config.yaml.bak.", dir=directory)
+        try:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+            os.fchown(fd, info.st_uid, info.st_gid)
+            with os.fdopen(fd, "wb") as output:
+                output.write(rendered); output.flush(); os.fsync(output.fileno())
+            os.fchmod(backup_fd, stat.S_IMODE(info.st_mode))
+            os.fchown(backup_fd, info.st_uid, info.st_gid)
+            with open(config_path, "rb") as source, os.fdopen(backup_fd, "wb") as output:
+                output.write(source.read()); output.flush(); os.fsync(output.fileno())
+            os.replace(backup_temporary, backup)
+            os.replace(temporary, config_path)
+            dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try: os.fsync(dir_fd)
+            finally: os.close(dir_fd)
+        finally:
+            if os.path.exists(temporary): os.unlink(temporary)
+            if os.path.exists(backup_temporary): os.unlink(backup_temporary)
+        return {"ok": True, "status": "saved", "observed_config_digest": sha256_digest(desired)}
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        return {"ok": False, "error_code": "runtime_config_write_failed"}
+
 
 
 async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResult:
