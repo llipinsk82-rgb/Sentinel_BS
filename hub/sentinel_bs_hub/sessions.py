@@ -16,6 +16,8 @@ from sentinel_bs_shared.protocol import (
     PolicyApplyResultPayloadV1,
     RuntimeConfigPayloadV1,
     RuntimeConfigReadPayloadV1,
+    RuntimeConfigSavePayloadV1,
+    RuntimeConfigSaveResultPayloadV1,
 )
 
 
@@ -60,6 +62,9 @@ class AgentSessionRegistry:
         self._runtime_config_waiters: dict[
             tuple[str, int, str], asyncio.Future[RuntimeConfigPayloadV1]
         ] = {}
+        self._runtime_config_save_waiters: dict[
+            tuple[str, int, str], asyncio.Future[RuntimeConfigSaveResultPayloadV1]
+        ] = {}
 
     def set_on_remove(self, callback: SessionRemovalCallback | None) -> None:
         self._on_remove = callback
@@ -90,6 +95,7 @@ class AgentSessionRegistry:
             self._policy_state_waiters,
             self._policy_apply_waiters,
             self._runtime_config_waiters,
+            self._runtime_config_save_waiters,
         ):
             for key, waiter in tuple(waiters.items()):
                 if key[:2] == (host_id, generation) and not waiter.done():
@@ -238,6 +244,33 @@ class AgentSessionRegistry:
         waiter = self._runtime_config_waiters.get(
             (host_id, handle.generation, payload.request_id)
         )
+        if waiter is None or waiter.done():
+            return False
+        waiter.set_result(payload)
+        return True
+
+    async def save_runtime_config(self, host_id: str, *, expected_config_digest: str, config, timeout: float = 15.0) -> RuntimeConfigSaveResultPayloadV1:
+        session = self._sessions.get(host_id)
+        if session is None or "runtime_config_save_v1" not in session.control_features:
+            raise SessionUnavailable(host_id)
+        request_id = str(uuid4())
+        key = (host_id, session.handle.generation, request_id)
+        waiter: asyncio.Future[RuntimeConfigSaveResultPayloadV1] = asyncio.get_running_loop().create_future()
+        self._runtime_config_save_waiters[key] = waiter
+        try:
+            payload = RuntimeConfigSavePayloadV1(request_id=request_id, expected_config_digest=expected_config_digest, config=config)
+            await self.send(host_id, Envelope.new(MessageType.RUNTIME_CONFIG_SAVE, host_id=host_id, payload=payload.model_dump(mode="json")))
+            if self._sessions.get(host_id) is not session:
+                raise SessionUnavailable(host_id)
+            return await asyncio.wait_for(waiter, timeout=timeout)
+        finally:
+            self._runtime_config_save_waiters.pop(key, None)
+
+    def resolve_runtime_config_save(self, host_id: str, handle: SessionHandle, payload: RuntimeConfigSaveResultPayloadV1) -> bool:
+        session = self._sessions.get(host_id)
+        if session is None or session.handle != handle:
+            return False
+        waiter = self._runtime_config_save_waiters.get((host_id, handle.generation, payload.request_id))
         if waiter is None or waiter.done():
             return False
         waiter.set_result(payload)

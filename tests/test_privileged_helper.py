@@ -11,6 +11,8 @@ from sentinel_bs_agent.privileged import (
     UnixPrivilegedClient,
     serve_privileged_socket,
 )
+from sentinel_bs_agent.config import ConfigManager
+from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
 
 
 def _config(path: Path) -> None:
@@ -33,6 +35,33 @@ features:
 """,
         encoding="utf-8",
     )
+
+
+@pytest.mark.asyncio
+async def test_runtime_config_save_is_cas_backed_up_and_path_fixed(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    _config(config)
+    config.chmod(0o640)
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("unchanged\n", encoding="utf-8")
+    server = await serve_privileged_socket(socket_path=tmp_path / "helper.sock", config_path=config)
+    client = UnixPrivilegedClient(tmp_path / "helper.sock")
+    original = config.read_bytes()
+    current = ConfigManager(config).load().managed_config
+    assert current is not None
+    desired = AgentConfigV1.model_validate({"agent": {"label": "saved"}})
+    try:
+        result = await client.save_runtime_config(expected_config_digest=sha256_digest(current), config=desired)
+        conflict = await client.save_runtime_config(expected_config_digest="0" * 64, config=desired)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert result["status"] == "saved"
+    assert config.with_name("config.yaml.bak").read_bytes() == original
+    assert config.stat().st_mode & 0o777 == 0o640
+    assert ConfigManager(config).load().managed_config == desired
+    assert conflict["status"] == "conflict"
+    assert outside.read_text(encoding="utf-8") == "unchanged\n"
 
 
 @pytest.mark.asyncio

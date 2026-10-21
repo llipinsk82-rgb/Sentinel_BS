@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import secrets
 from dataclasses import dataclass, replace
@@ -21,6 +22,7 @@ from ..audit import AuditEvent
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
+from ..sessions import SessionUnavailable
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -1456,6 +1458,37 @@ def build_panel_app(
                     "csrf_token": token,
                 },
             )
+
+        @app.post("/hosts/{host_id}/config/save", response_class=HTMLResponse)
+        async def runtime_config_save(request: Request, host_id: str):
+            if _find_host(registry.public_hosts(), host_id) is None:
+                raise HTTPException(status_code=404, detail="unknown host")
+            backend = app.state.policy_backend
+            if backend is None:
+                raise HTTPException(status_code=503, detail="policy backend unavailable")
+            fields = await _urlencoded_fields(request)
+            _mutation_actor(request, fields, app.state.policy_security)
+            try:
+                desired = parse_config_yaml(_one_field(fields, "desired_config_yaml"))
+                expected = _one_field(fields, "expected_config_digest")
+                if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
+                    raise ValueError("invalid digest")
+            except (ConfigEditorError, ValidationError, ValueError) as exc:
+                message = exc.public_message if isinstance(exc, ConfigEditorError) else "Invalid config"
+                return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": message, "error_path": getattr(exc, "path", None)}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
+            sessions = getattr(backend.service, "sessions", None)
+            if sessions is None:
+                raise HTTPException(status_code=503, detail="config save unavailable")
+            try:
+                result = await sessions.save_runtime_config(host_id, expected_config_digest=expected, config=desired)
+            except (SessionUnavailable, TimeoutError, asyncio.TimeoutError) as exc:
+                raise HTTPException(status_code=503, detail="config save unavailable") from exc
+            if result.status == "conflict":
+                return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Config changed on host; reload before saving.", "error_path": None}, status_code=409, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
+            if result.status != "saved":
+                return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Host could not save config.", "error_path": None}, status_code=502, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
+            panel_base = request.scope.get("root_path", "").rstrip("/")
+            return _TEMPLATES.TemplateResponse(request, "partials/config_save_success.html", {}, headers={"HX-Redirect": f"{panel_base}/hosts/{host_id}/config/edit"})
 
         @app.post("/policy/{host_id}/rollback/review", response_class=HTMLResponse)
         async def policy_rollback_review(request: Request, host_id: str):
