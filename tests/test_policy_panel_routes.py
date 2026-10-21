@@ -1144,7 +1144,7 @@ def test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml(tmp_pat
     assert "allowed_commands:" in view.text
     assert "editing requires root-attested" in view.text
     assert 'name="desired_config_yaml"' not in edit.text
-    assert "Review changes" not in page.text
+    assert "Review changes" not in edit.text
 
     legacy, _ = _client(
         tmp_path,
