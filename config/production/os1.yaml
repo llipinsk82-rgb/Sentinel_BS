@@ -63,14 +63,14 @@ allowed_commands:
   # --- KOD / TESTY / BUDOWANIE ---
   - git  # repozytoria (host_git także ma osobne reguły)
   - python3  # Python; wykonuje dowolny kod jako konto Agenta
-  - pytest  # testy Pythona
-  - ruff  # lint / format
+  # - pytest  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: testy Pythona
+  # - ruff  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: lint / format
   # - pip3  # OFF | instalator bibliotek; domyślnie OFF
   - make  # build / zadania projektu
-  - node  # Node.js; uruchamia kod
-  - npm  # pakiety i build JS
-  - npx  # narzędzia JS
-  - uv  # Python package manager
+  # - node  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Node.js; uruchamia kod
+  # - npm  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: pakiety i build JS
+  # - npx  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: narzędzia JS
+  # - uv  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Python package manager
   # - bash  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
   # - sh  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
 
@@ -81,7 +81,7 @@ allowed_commands:
   - ss  # gniazda TCP/UDP
   - ping  # test sieci
   - curl  # HTTP/API (możliwy download)
-  # - wget  # OFF | pobieranie — domyślnie OFF
+  - wget  # zainstalowane; pobieranie — domyślnie OFF
   - dig  # DNS
   - nslookup  # DNS
   # - ssh  # OFF | zdalne logowanie — domyślnie OFF
@@ -134,6 +134,16 @@ file_ops:
 # USLUGI | host_service | uprawnienia oddzielne od host_exec
 # ============================================================================
 services:
+  # --- OS1 | minimalna administracja VM ---
+  vm100-bootstrap:
+    unit: blackserv-vm100-bootstrap.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  qemu-guest-agent:
+    unit: qemu-guest-agent.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+
   sentinel-agent:
     unit: sentinel-bs-agent.service
     actions: [status, is-active, is-enabled, restart]
