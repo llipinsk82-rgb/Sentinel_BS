@@ -201,3 +201,24 @@ body {
   .v6-command-center,.v6-metric,.v6-info-panel,.v6-fleet,.v6-host-sidebar {border:1px solid CanvasText}
   .v6-live-dot,.status-dot {forced-color-adjust:auto}
 }
+
+/* Host-detail v6 density: one prominent reading per resource, compact control strip. */
+.v6-host-main .overview-metric {position:relative;gap:9px;overflow:hidden}
+.v6-host-main .overview-metric>strong {font-size:1.6rem;line-height:1.1}
+.v6-host-main .overview-metric>small {display:block;color:#8eb1c2;font-size:.69rem;line-height:1.35;margin-top:auto}
+.v6-host-main .overview-metric .resource-progress {height:7px;margin:0;border-radius:99px}
+.v6-host-main .overview-metric .resource-progress::-webkit-progress-value {background:linear-gradient(90deg,#29a6ad,#60e1cc)}
+.v6-processor-tiles {position:absolute;right:18px;top:39px;display:grid;grid-template-columns:repeat(2,11px);gap:4px;opacity:.65}
+.v6-processor-tiles i {width:11px;height:11px;border-radius:3px;background:#3cc1b5;box-shadow:0 2px 9px #189e9b46}
+.v6-overview-storage {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.v6-overview-storage strong {display:block;font-size:1.6rem;line-height:1.1;margin:8px 0}
+.v6-overview-storage small {display:block;font-size:.69rem;color:#8eb1c2}
+.v6-overview-storage .v6-storage-ring {height:68px;width:68px}
+.v6-overview-storage .v6-storage-ring span {height:51px;width:51px}
+.v6-context-strip {display:flex;flex-wrap:wrap;gap:10px;margin-top:-3px}
+.v6-context-strip>span {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 11px;background:#122938;border:1px solid #2b4758;border-radius:8px;color:#a6c5d3;font-size:.7rem}
+.v6-context-strip strong {color:#e1f4f8;font-weight:800}
+@media(max-width:720px) {
+  .v6-context-strip {gap:6px}
+  .v6-context-strip>span {padding:7px 9px}
+}
