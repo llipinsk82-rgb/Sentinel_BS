@@ -124,6 +124,22 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert response.headers["cache-control"] == "no-store"
 
 
+
+def test_v6_stylesheet_is_local_and_selected_host_survives_refresh(panel_fixture):
+    client, host_id = panel_fixture
+    page = client.get(f"/?host={host_id}")
+    assert page.status_code == 200
+    assert '<link rel="stylesheet" href="/static/panel-v6.css">' in page.text
+    assert f'hx-get="/fragments/dashboard?host={host_id}"' in page.text
+    css = client.get("/static/panel-v6.css")
+    assert css.status_code == 200
+    assert ".v6-command-center" in css.text
+    assert "@media (max-width:1020px)" in css.text
+    fragment = client.get(f"/fragments/dashboard?host={host_id}")
+    assert fragment.status_code == 200
+    assert 'aria-current="true"' in fragment.text
+    assert f'hx-get="/fragments/dashboard?host={host_id}"' in fragment.text
+
 def test_host_detail_and_unknown_host(panel_fixture):
     client, host_id = panel_fixture
     response = client.get(f"/hosts/{host_id}")
