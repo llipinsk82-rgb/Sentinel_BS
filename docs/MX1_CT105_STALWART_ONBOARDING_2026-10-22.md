@@ -31,3 +31,17 @@ This intentionally uses the known-working internal LAN HTTP enrollment path, sam
 - `script_run` runs code under isolated Agent Unix identity; `file_ops` does not sandbox arbitrary Python. Do not give the Agent `stalwart` group or generic root privileges.
 - Existing CT103/104 were enrolled without Hub-side attestation bindings; assume CT105 will also lack that until a root-trust migration. Never confuse managed-profile compatibility with attestation.
 - This setup is **staged but pending enrollment**, not production-accepted as an online host yet.
+
+## FINAL LIVE ACCEPTANCE — 2026-10-22, after owner enrollment
+
+**This section supersedes the previous 'pending enrollment' status above.** Owner generated the ten-minute single-use token using the repaired web form `https://hub.blackserv.eu/panel/enroll`, entered it privately through Proxmox Shell, then successfully enrolled CT105. The CLI confirmed host ID `eb841976-caf8-438a-9ea4-19db43ccc0dd`, systemd unit enabled and `active`. The enrollment token appeared in a screenshot in ChatGPT, but was already consumed by the successful enrollment; never reuse or print it in documentation.
+
+Direct **native ChatGPT Sentinel_BS MCP** final checks: `hosts_list` returned **7/7 online**, with CT105 label `mx1`, hostname `mx1.blackserv.eu`, release `0f11d8371a5210df5ff9f48c402230d1140a8ed1`, 32 allowed commands, 5 allowed path rules, 4 managed services. `host_capabilities` showed `exec, files, heartbeat, script_run, services` (Git intentionally OFF).
+
+Actual `host_service is-active` jobs: Stalwart **PASS**/`active`, Docker **PASS**/`active`, Sentinel Agent **PASS**/`active`, all exit code 0. Negative security test `host_read stat /var/lib/stalwart` resulted **policy_denied: path denied** (mailbox storage remains excluded). No mail service configuration was modified or service restarted as part of verification.
+
+Two dashboard warnings on MX1 are explained by panel implementation `_host_warnings` in `hub/sentinel_bs_hub/panel/views.py`: (1) `Service postfix is inactive`, expected because actual mail stack is Stalwart; (2) `Agent release differs from Hub` because MX1 is `0f11d83` while Hub is `ef053dd`. Neither implies failed email delivery. Do NOT start postfix or force a hub upgrade to merely silence these warnings. Future UX improvement could distinguish optional/disabled services from health-critical services and use version compatibility instead of exact release equality.
+
+The web enrollment form previously failed on POST with HTTP 403 despite GET 200. Diagnosis: strict Origin validation combined with Nginx `Referrer-Policy: no-referrer` resulted in non-matching Origin, while GET and owner authentication worked. Owner updated CT104 to `Referrer-Policy: same-origin`; `nginx -t` PASS and reload active; temporary diagnostics removed. User's subsequent screenshot shows successful token generation. This change preserved Cloudflare Access and CSRF validation.
+
+**Final state:** MX1 registered and working; fleet **7/7 ONLINE**, MX1 read-only mail posture preserved. No further enrollment required.
