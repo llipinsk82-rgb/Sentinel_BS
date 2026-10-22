@@ -1,0 +1,113 @@
+# ============================================================================
+# Sentinel_BS — CT105 mx1.blackserv.eu (Stalwart mail server)
+# Role: ChatGPT management / diagnostics, NOT mail-data extraction.
+# Tested on Debian 12. No SentinelX-specific preferred_profile.
+# ============================================================================
+agent:
+  label: mx1
+
+allowed_commands:
+  # Host health and process inspection
+  - hostname
+  - uptime
+  - df
+  - du
+  - free
+  - pwd
+  - whoami
+  - id
+  - ps
+  - pgrep
+  # Safe read / text inspection
+  - ls
+  - cat
+  - head
+  - tail
+  - grep
+  - find
+  - stat
+  - realpath
+  - diff
+  - sort
+  - wc
+  - sed
+  - awk
+  # Diagnostics
+  - python3
+  - journalctl
+  - ss
+  - ping
+  - dig
+  - nslookup
+  - curl
+  - wget
+  - openssl
+  # No unrestricted sudo, shell, rm, apt-get, mail queue/database mutation
+  # docker is installed but intentionally not allowlisted on the mail host.
+  # service operations are controlled through the typed host_service tool.
+
+file_ops:
+  paths:
+    - path: /etc/stalwart
+      access: r  # No ACL bypass: Unix owner stalwart:stalwart 0750
+    - path: /var/log/stalwart
+      access: r  # Logs may contain email addresses; Unix permissions apply
+    - path: /etc/postfix
+      access: r  # Present but actual mail service is Stalwart
+    - path: /opt/sentinel-bs
+      access: r  # Agent inspection only
+    - path: /srv
+      access: r
+  # Intentionally EXCLUDED: /var/lib/stalwart (mailboxes/database),
+  # /etc/letsencrypt private keys, /var/lib/docker, and / rw.
+  # Actual service secrets remain protected by POSIX permissions.
+
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  stalwart:
+    unit: stalwart.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  docker:
+    unit: docker.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  postfix:
+    unit: postfix.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+
+features:
+  exec: true
+  files: true
+  git: false
+  services: true
+  heartbeat: true
+  script_run: true
+  lifecycle_update: false
+
+limits:
+  max_timeout_seconds: 90
+  max_output_bytes: 32768
+  max_read_bytes: 131072
+  max_write_bytes: 131072
+  max_parallel_jobs: 2
+  job_cache_size: 128
+
+playbooks:
+  mx1_mail_health:
+    description: "Check the Stalwart mail stack without modifying mailboxes."
+    when: "ChatGPT needs to diagnose MX1 email delivery or SMTP/IMAP reachability."
+    steps:
+      - "Use host_service stalwart/is-active and docker/is-active."
+      - "Use host_exec ss and openssl for SMTP/IMAP/TLS checks."
+      - "Use journalctl and permitted service status for diagnosis."
+      - "No mail-data export, key access, Stalwart restart or config edit by default."
+    requires: [host_service, ss, openssl, journalctl]
+
+security:
+  trusted_fetch_hosts: []
+  file_url_timeout_seconds: 15
