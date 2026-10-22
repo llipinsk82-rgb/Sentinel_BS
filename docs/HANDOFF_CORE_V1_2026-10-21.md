@@ -154,3 +154,21 @@ Owner explicitly requested SentinelX-style readable, grouped YAML with comments 
 - Live CT103 MCP check: `hosts_list` 4/4 online; rule counts `franek=41, os1=41, os2=41, proxmox=39`. On Franek `git --version` via host_exec -> success exit0; `rm --version` and `sudo rm --version` -> failed/policy_denied. Tools/list still **10/10**. No root-privileged commands enabled by default in developer profiles.
 - **REAL remaining runtime limitation:** YAML is policy, not a substitute for POSIX filesystem permissions. On Franek `/opt/blackserv-ai-repos` is owned `franek:franek` 0750, and `sentinel-bs-agent` account cannot even read/write it (verified with `sudo -u sentinel-bs-agent test -r/-w`). On os2 `/opt/bs-sandbox` is `blackserv:blackserv` 0750 and likewise not writable by `sentinel-bs-agent`. For direct editing EXISTING projects, an explicit targeted Unix group/ACL arrangement or separate agent-owned development worktree is required; do not assume `file_ops /opt:rw` grants OS permission. Avoid chmod/chown broad existing project trees or exposing .env/keys indiscriminately. This does not invalidate YAML UI update, but full ChatGPT project-work acceptance is OPEN.
 - **Owner acceptance still OPEN:** Ctrl+F5 `https://hub.blackserv.eu/panel/hosts/7d92df56-dcda-4fd6-ad16-4d9f38bc4e13/config/edit` after deployment to see new menu; actual browser Save was not exercised by ChatGPT due to read-only Browser connector. Native Sentinel_BS plugin ChatGPT connection still pending independent from tested internal MCP.
+
+
+## 11. 2026-10-22 — LIVE CHATGPT MCP + GIT-WRITE ACCEPTANCE (OS2, FRANEK)
+
+**Scope explicitly fixed by owner:** Sentinel_BS exclusively provides ChatGPT access to administer hosts and develop projects; Franek's future autonomous administration is a separate project on VM102.
+
+**ChatGPT plugin connection:** Native Sentinel_BS custom MCP plugin is now connected through OpenAI secure tunnel to CT103 Hub; 10 MCP tools visible; 4/4 hosts online. Direct plugin test confirmed host_edit write/read on all 4, replace/append/script_run, copy/move/delete-backup/restore, and expected YAML policy denials. See docs/PREPROD_E2E_CHATGPT_MCP_2026-10-22.md.
+
+**Permission issue resolved in two stages:** Owner applied targeted POSIX ACLs for Agent access to Franek /opt/blackserv-ai-repos/blackserv-ai and Panel /opt/bs-sandbox/panel. Owner added scoped systemd ReadWritePaths drop-ins for those two repos while preserving ProtectSystem=strict. This made direct Agent-script filesystem write and raw git work.
+
+**Additional source bug fixed**: Native MCP host_git add still failed policy_denied: unsafe write path because ancestor traversal in OperationExecutor._open_parent_no_symlinks requested O_RDONLY|O_DIRECTORY and execute-only ACL parents had no directory read. Changed to O_PATH|O_DIRECTORY|O_NOFOLLOW (O_RDONLY fallback) with anti-symlink tests. Source/test commit 0f11d8371a5210df5ff9f48c402230d1140a8ed1. Targeted executor/helper/test suite 98 PASS; full suite as unprivileged user on live Proxmox had 1095 pass, 32 fail due environment/root-dependent test cases, 1 skipped; **NOT claimed full suite PASS**.
+
+**Verified release:** SHA 0f11d8371a5210df5ff9f48c402230d1140a8ed1, archive SHA256 eb4a4f7e3643ad73e4d2b63accd6ba1a597595736c45b1ac73e4cc913020b544. Official safe deploy OS2 canary first then Franek VM102, config.yaml + identity.json unchanged; rollback backup /root/sentinel-bs-dirfd-predeploy-20261022/ and old release 4e415cd preserved. Both Agent and helper socket active. Hub CT103 remains ef053dd, Proxmox/OS1 agents remain 4e415cd.
+
+**LIVE native plugin final verification:** On BOTH actual project repositories, temporary file creation -> exact MCP host_git add SUCCESS exit 0 -> git reset + file removal SUCCESS -> clean git status. Host_service sentinel-agent is-active PASS both; hosts_list still 4/4. **Real Git write for ChatGPT on Franek and Panel: PASS.** No test commit or push, production project code untouched.
+
+**STILL OPEN:** Live scoped /etc root-owned file write when owner enables YAML rw, real Git push and production service changes, full 32 environment-specific test isolation. Do not mark every administrative action verified. Detailed evidence: docs/POST_RELEASE_GIT_ADD_CTO_2026-10-22.md. Prior scratch markers under /opt noted in preprod report.
+
