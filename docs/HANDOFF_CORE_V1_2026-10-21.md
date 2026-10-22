@@ -172,3 +172,16 @@ Owner explicitly requested SentinelX-style readable, grouped YAML with comments 
 
 **STILL OPEN:** Live scoped /etc root-owned file write when owner enables YAML rw, real Git push and production service changes, full 32 environment-specific test isolation. Do not mark every administrative action verified. Detailed evidence: docs/POST_RELEASE_GIT_ADD_CTO_2026-10-22.md. Prior scratch markers under /opt noted in preprod report.
 
+## 12. 2026-10-22 — SIX-HOST LIVE FLEET AND PROFILE UPDATE
+
+**Source and full evidence:** docs/FLEET6_HOST_YAML_AND_CT103_CT104_2026-10-22.md (commit d213b13). Previously four, now SIX live Agents via native ChatGPT Sentinel_BS MCP plugin: franek VM102, os1 VM100, os2 VM101, proxmox physical, **hub CT103**, **proxy CT104**. All 6 are ONLINE.
+
+**Live profiles deployed** from config/production/{franek,os1,os2,proxmox,hub,proxy}.yaml, validated by ConfigManager (managed schema true). Current counts: franek 38 commands/5 services, os1 36/3, os2 43/8, proxmox 39/6, hub CT103 34/3, proxy CT104 38/3. Root backups of old 4 profiles: /root/sentinel-bs-profiles-20261022/<label>.yaml.before (per host); extra pre-nginx-test backups on OS2 and proxy CT104. Real root-side service reload and native MCP reconnection PASS.
+
+**CT104** Debian Nginx reverse proxy: official release 0f11d83 agent installed and enrolled, profile /etc/nginx rw + /etc/letsencrypt r + /var/www rw, service nginx+certbot. Plugin privileged host_edit to /etc/nginx hidden scratch file succeeded and marker was cleaned up; nginx -t executed in scoped privileged command PASS; nginx service remains active, no reload performed.
+
+**CT103** Hub: added Agent + privileged helper/socket using already-installed Hub ef053dd release **without changing Hub binary or release symlink**; only execute-only ACL on /etc/sentinel-bs for new agent UID; Hub env/ownership untouched. CT103 Hub, Tunnel and Agent services all active; plugin can check Hub and Tunnel states. Rollback data /root/sentinel-bs-agent-onboarding-backup/.
+
+**Known limitation:** CT103/CT104 enrolled with internal LAN HTTP one-time tokens without root-attested Policy Manager trust. Native tool calls and service checks work, but authenticated browser **Save/Edit YAML for new hosts is not yet proven** (trust migration may be needed); OS1 was only host with root attestation according to live Hub database on 2026-10-22. DO NOT confuse telemetry policy_manager_compatible=true with signed root trust. CT103 shares Hub release pointer: never use generic agent installer on CT103 without preserving Hub. CT105 mx1 NOT touched.
+
+**Program reality:** VM102 default python3=3.11, project requires >=3.12, and pytest/ruff/node/npm/npx/uv absent from Agent PATH. Missing command entries disabled until actual dev environment exists. Sentinel_BS always offers exactly 10 ChatGPT MCP tools regardless of host count; ignore SentinelX-specific agent.preferred_profile and unrestricted sudo snippets.
