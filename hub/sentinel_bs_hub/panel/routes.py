@@ -699,6 +699,7 @@ def build_panel_app(
             "host_detail.html",
             {
                 "view": view,
+                "owner_actions": owner_actions,
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
