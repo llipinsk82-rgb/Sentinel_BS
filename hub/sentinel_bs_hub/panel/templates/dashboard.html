@@ -1,11 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Hosts · Sentinel_BS{% endblock %}
+{% block title %}Infrastructure · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="page-header fleet-header">
-  <div><p class="eyebrow">Sentinel_BS fleet</p><h1>Hosts</h1><p class="muted page-lead">Enrolled hosts and their last verified operating state.</p></div>
-  <div class="fleet-header-actions">
-    {% if owner_actions and enrollment_available %}<a class="button-link" href="{{ panel_base }}/enroll">Enroll host</a>{% endif %}
-    <div class="fleet-counts"><strong>{{ view.online_hosts }} online</strong><span>{{ view.attention_hosts }} attention</span><span>{{ view.total_hosts }} total</span></div>
+<header class="v6-page-header">
+  <div>
+    <p class="v6-eyebrow">Infrastructure / Fleet control</p>
+    <h1>Operator console</h1>
+    <p class="muted">Your infrastructure, services, and actions in one workspace.</p>
+  </div>
+  <div class="v6-header-right">
+    <div class="v6-fleet-health" aria-label="Fleet status"><span class="v6-live-dot"></span><strong>{{ view.online_hosts }}/{{ view.total_hosts }}</strong> connected</div>
+    {% if view.attention_hosts %}<a class="v6-header-attention" href="{{ panel_base }}/activity?failures=1">{{ view.attention_hosts }} hosts need review</a>{% endif %}
+    {% if owner_actions and enrollment_available %}<a class="v6-primary-action" href="{{ panel_base }}/enroll">+ Enroll host</a>{% endif %}
   </div>
 </header>
 {% include "partials/dashboard.html" %}
