@@ -1,6 +1,24 @@
 {% extends "base.html" %}
-{% block title %}{{ view.host.display_name }} · Sentinel_BS{% endblock %}
+{% block title %}{{ view.host.display_name }} · Sentinel_BS  </div>
+</div>
+{% endblock %}
 {% block content %}
+<div class="v6-host-page">
+  <aside class="v6-host-sidebar" aria-label="Host navigation">
+    <span class="v6-host-sidebar-label">Host workspace</span>
+    <a href="{{ panel_base }}/">← Back to Hosts</a>
+    <a aria-current="page" href="{{ panel_base }}/hosts/{{ view.host.host_id }}">Overview <span aria-hidden="true">›</span></a>
+    <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/activity">Activity <span aria-hidden="true">↗</span></a>
+    {% if 'services' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/services">Services <span aria-hidden="true">↗</span></a>{% endif %}
+    {% if 'files' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/files">Files <span aria-hidden="true">↗</span></a>{% endif %}
+    {% if 'git' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/git">Git <span aria-hidden="true">↗</span></a>{% endif %}
+    <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/operations">Operations <span aria-hidden="true">↗</span></a>
+    <div class="v6-sidebar-divider"></div>
+    <span class="v6-host-sidebar-label">Configuration</span>
+    <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/config">View YAML <span aria-hidden="true">↗</span></a>
+    {% if owner_actions %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/config/edit">Edit YAML <span aria-hidden="true">↗</span></a>{% endif %}
+  </aside>
+  <div class="v6-host-main">
 <header class="host-workspace-header">
   <div class="host-workspace-identity">
     <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
