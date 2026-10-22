@@ -91,6 +91,9 @@ allowed_commands:
   # - apt  # OFF | pakiety systemowe — domyślnie OFF
 
   # --- SUDO — ZAWSZE ODDZIELNE, WĄSKIE WPISY ---
+  - command: nginx
+    allowed_subcommands: ["-t"]
+    privileged: true  # root: walidacja Nginx przed reloadem
   # - "sudo cp"  # OFF | root tylko dla cp, NIE dla każdego sudo; ścieżki ograniczone
   # - "sudo mkdir"  # OFF | root tworzy katalog — exec nie ogranicza ścieżek; OFF
   # - "sudo mv"  # OFF | root przenosi pliki — OFF
