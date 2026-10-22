@@ -193,3 +193,11 @@ Owner requested MX1 as next fleet host. CT105 mx1.blackserv.eu is Debian12 LXC, 
 Profile config/production/mx1.yaml committed 9929169, validated (32 commands, 4 conservative service entries, 5 read paths). Explicitly NO mail database /var/lib/stalwart file access, no general sudo, no mail-service restart. Verified official release archive SHA and staged/installed Agent as deferred enrollment. Both Stalwart and Docker stayed active; Agent systemd inactive/disabled with identity.json absent.
 
 IMPORTANT: Attempt to remotely generate+pipe Hub enrollment secret was blocked by tool safety; did not bypass. Owner must use `https://hub.blackserv.eu/enroll` to generate one-time token and paste into terminal on CT105 via TTY prompt; source docs/MX1_CT105_STALWART_ONBOARDING_2026-10-22.md (commit fe2a44ee) has exact command. The Hub still lists only 6 agents, **not 7 online**. Once enrolled, verify in native Sentinel_BS hosts_list, Stalwart/docker status and denied mailbox data write. Mail infrastructure has not been changed or restarted. CT105 attestation not yet configured.
+
+## 14. 2026-10-22 — MX1 ENROLLED; NATIVE CHATGPT MCP FLEET 7/7 ONLINE
+
+**Supersedes the pending enrollment status in §13.** Owner successfully generated one-time token in the web enrollment form after fixing CT104 Nginx `Referrer-Policy` from `no-referrer` to `same-origin`, retaining Cloudflare Access and CSRF. Owner registered `mx1.blackserv.eu` from Proxmox shell, host ID `eb841976-caf8-438a-9ea4-19db43ccc0dd`; agent service `active`, token consumed.
+
+**Verified from connected Sentinel_BS ChatGPT plugin:** all **7/7 hosts ONLINE**, including `mx1` with YAML 32 commands, 5 paths, 4 services. Direct `host_service is-active` on MX1 `stalwart`, `docker`, `sentinel-agent` PASS (exit 0), and `host_read stat /var/lib/stalwart` properly blocked `policy_denied`. Neither Stalwart nor Docker was restarted by the verification.
+
+Two MX1 dashboard warnings: `postfix` inactive is expected (Stalwart is primary MTA); Agent release `0f11d83` differs from Hub release `ef053dd`, a strict version equality warning, not a connection failure. Do not start Postfix or upgrade Hub solely to clear warnings. Original full audit + follow-up: docs/MX1_CT105_STALWART_ONBOARDING_2026-10-22.md, GitHub commit 96067d7a8b20df14ab867c547b0a890d39b4598a.
