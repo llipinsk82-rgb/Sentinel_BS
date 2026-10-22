@@ -34,7 +34,7 @@ allowed_commands:
 
   # --- PLIKI — odczyt i wyszukiwanie ---
   - ls  # zawartość katalogu
-  # - tree  # OFF | drzewo katalogów (jeśli zainstalowane)
+  - tree  # zainstalowane; drzewo katalogów (jeśli zainstalowane)
   - cat  # pokaż plik
   - head  # pierwsze linie
   - tail  # ostatnie linie
@@ -45,7 +45,7 @@ allowed_commands:
   - diff  # porównywanie
   - sort  # sortowanie
   - wc  # zliczanie
-  # - jq  # OFF | JSON (jeśli zainstalowane)
+  - jq  # zainstalowane; JSON (jeśli zainstalowane)
   - sed  # transformacja tekstu
   - awk  # filtry tekstu
 
@@ -63,14 +63,14 @@ allowed_commands:
   # --- KOD / TESTY / BUDOWANIE ---
   - git  # repozytoria (host_git także ma osobne reguły)
   - python3  # Python; wykonuje dowolny kod jako konto Agenta
-  - pytest  # testy Pythona
-  - ruff  # lint / format
+  # - pytest  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: testy Pythona
+  # - ruff  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: lint / format
   # - pip3  # OFF | instalator bibliotek; domyślnie OFF
   - make  # build / zadania projektu
   - node  # Node.js; uruchamia kod
   - npm  # pakiety i build JS
   - npx  # narzędzia JS
-  - uv  # Python package manager
+  # - uv  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Python package manager
   # - bash  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
   # - sh  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
 
@@ -81,12 +81,12 @@ allowed_commands:
   - ss  # gniazda TCP/UDP
   - ping  # test sieci
   - curl  # HTTP/API (możliwy download)
-  # - wget  # OFF | pobieranie — domyślnie OFF
+  - wget  # zainstalowane; pobieranie — domyślnie OFF
   - dig  # DNS
   - nslookup  # DNS
   # - ssh  # OFF | zdalne logowanie — domyślnie OFF
   # - scp  # OFF | zdalny transfer — domyślnie OFF
-  # - rsync  # OFF | synchronizacja — domyślnie OFF
+  - rsync  # zainstalowane; synchronizacja — domyślnie OFF
   # - docker  # OFF | kontenery — domyślnie OFF
   # - apt  # OFF | pakiety systemowe — domyślnie OFF
 
@@ -109,6 +109,11 @@ allowed_commands:
 # Katalogi w host_edit i host_read nie przekraczaja podanych granic.
 file_ops:
   paths:
+    # Nadpisuje ogolne /etc:r jedynie dla konfiguracji reverse proxy.
+    - path: /etc/nginx
+      access: rw
+    # - path: /etc/systemd/system   # OFF | nowe uslugi wymagana osobna zgoda
+    #   access: rw
     - path: /etc  # konfiguracja systemu: tylko odczyt
       access: r
     - path: /var/log  # logi
@@ -134,6 +139,36 @@ file_ops:
 # USLUGI | host_service | uprawnienia oddzielne od host_exec
 # ============================================================================
 services:
+  # --- OS2 | Panel BlackServ / OSCam / Nginx ---
+  blackserv-panel:
+    unit: blackserv-control-center.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  oscam-panel:
+    unit: oscam-panel.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  oscam-expiry:
+    unit: blackserv-oscam-expiry.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  health-watch:
+    unit: blackserv-health-watch.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  nginx:
+    unit: nginx.service
+    actions: [status, is-active, is-enabled, reload, restart]
+    privileged: true
+  unbound:
+    unit: unbound.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  docker:
+    unit: docker.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+
   sentinel-agent:
     unit: sentinel-bs-agent.service
     actions: [status, is-active, is-enabled, restart]
