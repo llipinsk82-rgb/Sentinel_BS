@@ -284,28 +284,24 @@ def test_activity_fragment_is_partial_and_rejects_invalid_failures_filter(panel_
     assert invalid.status_code == 400
 
 
-def test_hosts_landing_uses_top_shell_and_real_card_actions(panel_fixture):
+def test_v6_hosts_landing_shows_selected_real_host_without_untrusted_tools(panel_fixture):
     client, host_id = panel_fixture
-    response = client.get("/")
+    response = client.get(f"/?host={host_id}")
     assert response.status_code == 200
     assert "Hosts" in response.text
     assert "Activity" in response.text
     assert "Settings" not in response.text
-    assert "Dashboard" not in response.text
-    assert 'class="host-card' in response.text
-    assert "Open host" not in response.text
+    assert 'class="v6-command-center"' in response.text
+    assert "v6-selected" in response.text
+    assert f'/?host={host_id}' in response.text
     assert f"/hosts/{host_id}/activity" in response.text
     assert f"/hosts/{host_id}/config" in response.text
     assert f'aria-current="page">Hosts</a>' in response.text
     assert f"/policy/{host_id}/commands" not in response.text
     assert "View config" in response.text
-    assert "Edit config" not in response.text  # policy backend unavailable in this fixture
-    assert "Operations" not in response.text  # operations backend unavailable in this fixture
-    assert f"/hosts/{host_id}/operations" not in response.text
-    assert "Files" not in response.text
-    assert "Services" not in response.text
-    assert "Git" not in response.text
-    assert "Host details" not in response.text
+    assert "Edit config" not in response.text
+    for feature in ("operations", "files", "services", "git"):
+        assert f"/hosts/{host_id}/{feature}" not in response.text  # no trusted policy
     assert "3.0 GiB" not in response.text
     assert "40.0 GiB" not in response.text
     assert "abababababab" not in response.text
@@ -320,20 +316,22 @@ def test_host_detail_marks_retained_telemetry_as_stale(panel_fixture):
     assert "telemetry-stale" in response.text
 
 
-def test_mockup_visual_contract_uses_compact_fleet_rows_and_host_workspace(panel_fixture):
+def test_v6_operator_contract_keeps_workspace_and_real_telemetry(panel_fixture):
     client, host_id = panel_fixture
-
     hosts = client.get("/")
     assert hosts.status_code == 200
-    assert 'class="host-card-main fleet-row"' in hosts.text
-    assert 'class="status-dot ' in hosts.text
-    assert 'class="fleet-metric fleet-metric-cpu"' in hosts.text
-    assert 'class="fleet-metric fleet-metric-ram"' in hosts.text
-    assert 'class="fleet-metric fleet-metric-disk"' in hosts.text
+    assert 'class="v6-command-center"' in hosts.text
+    assert "v6-host-list" in hosts.text
+    assert "v6-console" in hosts.text
+    assert "v6-metric-grid" in hosts.text
+    assert "v6-tool-grid" in hosts.text
+    assert "v6-fleet-health" in hosts.text
+    assert "cpu_percent" not in hosts.text
     assert 'class="fleet-policy"' not in hosts.text
 
     detail = client.get(f"/hosts/{host_id}")
     assert detail.status_code == 200
+    assert 'class="v6-host-page"' in detail.text
     assert 'class="host-workspace-header"' in detail.text
     assert 'class="host-overview-metrics"' in detail.text
     assert 'class="host-overview-grid"' in detail.text
