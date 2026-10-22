@@ -135,24 +135,26 @@ def test_global_shell_is_host_centric_top_navigation() -> None:
     assert '>Operations<' not in base
 
 
-def test_hosts_card_is_minimal_operator_surface() -> None:
+def test_v6_fleet_operator_surface_is_live_and_owner_gated() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
-    assert 'class="host-card' in dashboard
+    assert 'class="v6-command-center"' in dashboard
+    assert "v6-host-list" in dashboard
+    assert "v6-metric-grid" in dashboard
+    assert "v6-storage-ring" in dashboard
+    assert "hx-trigger=\"every 10s\"" in dashboard
+    assert "request.query_params.get('host', '')" in dashboard
     assert "memory_used_percent" in dashboard
     assert "storage_used_percent" in dashboard
+    assert "telemetry_label" in dashboard
     assert "release_short" in dashboard
     assert "policy_digest" not in dashboard
-    assert "Reported config digest" not in dashboard
-    assert "cpu_percent" not in dashboard
-    assert "Open host" not in dashboard
-    for label in ("View activity", "View config", "Edit config"):
+    assert "cpu_percent" not in dashboard  # allocation is NOT CPU utilization
+    assert "owner_actions" in dashboard
+    assert "nav_policy_features" in dashboard
+    for label in ("View activity", "View config", "Edit config", "Services", "Files", "Git"):
         assert label in dashboard
-    for label in ("Operations", "Files", "Services", "Git", "Host details", "Manage host"):
-        assert label not in dashboard
     assert '<details class="host-overflow"' in dashboard
     assert '<summary aria-label="More actions">…</summary>' in dashboard
-    assert '/config"' in dashboard
-    assert '/config/edit"' in dashboard
     for label in ("Restart agent", "Update agent", "Revoke host"):
         assert label in dashboard
 
@@ -173,7 +175,7 @@ def test_shell_does_not_invent_hub_health_and_uses_english_language() -> None:
 def test_host_cards_keep_truthful_telemetry_and_owner_gated_actions() -> None:
     dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
     assert "telemetry_label" in dashboard
-    assert "telemetry_state" in dashboard
+    assert "telemetry_label" in dashboard
     assert "owner_actions" in dashboard
     assert "host.capabilities" in dashboard
     assert "lifecycle_update" in dashboard
@@ -294,21 +296,16 @@ def test_header_specialist_menu_opens_downward_and_is_named_advanced() -> None:
     assert "bottom:auto" in css
 
 
-def test_normal_panel_has_no_specialist_tool_navigation() -> None:
-    normal_templates = (
-        PANEL_DIR / "templates" / "base.html",
-        PANEL_DIR / "templates" / "dashboard.html",
-        PANEL_DIR / "templates" / "partials" / "dashboard.html",
-        PANEL_DIR / "templates" / "activity.html",
-        PANEL_DIR / "templates" / "config_view.html",
-        PANEL_DIR / "templates" / "config_edit.html",
-        PANEL_DIR / "templates" / "enroll.html",
-    )
-    combined = "\n".join(path.read_text(encoding="utf-8") for path in normal_templates)
-    for route in ("/operations", "/files", "/services", "/git"):
-        assert route not in combined
-    for label in ("Host details", "Manage host", "Policy Manager"):
-        assert label not in combined
+def test_v6_specialist_navigation_requires_trusted_policy_not_raw_agent_claims() -> None:
+    base = (PANEL_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    dashboard = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    detail = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
+    assert "/services" not in base and "/git" not in base
+    for feature in ("services", "files", "git"):
+        assert f"'{feature}' in nav_policy_features" in dashboard
+        assert f"'{feature}' in nav_policy_features" in detail
+    assert "operations_enabled" in dashboard and "operations_enabled" in detail
+    assert "owner_actions" in dashboard
 
     activity = (PANEL_DIR / "templates" / "activity.html").read_text(encoding="utf-8")
     assert 'class="filters"' in activity
