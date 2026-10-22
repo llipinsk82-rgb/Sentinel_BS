@@ -45,7 +45,7 @@ allowed_commands:
   - diff  # porównywanie
   - sort  # sortowanie
   - wc  # zliczanie
-  # - jq  # OFF | JSON (jeśli zainstalowane)
+  - jq  # zainstalowane; JSON (jeśli zainstalowane)
   - sed  # transformacja tekstu
   - awk  # filtry tekstu
 
@@ -62,15 +62,15 @@ allowed_commands:
 
   # --- KOD / TESTY / BUDOWANIE ---
   - git  # repozytoria (host_git także ma osobne reguły)
-  - python3  # Python; wykonuje dowolny kod jako konto Agenta
-  - pytest  # testy Pythona
-  - ruff  # lint / format
+  - python3  # UWAGA: systemowy Python 3.11; kod Franka wymaga >=3.12; Python; wykonuje dowolny kod jako konto Agenta
+  # - pytest  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: testy Pythona
+  # - ruff  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: lint / format
   # - pip3  # OFF | instalator bibliotek; domyślnie OFF
   - make  # build / zadania projektu
-  - node  # Node.js; uruchamia kod
-  - npm  # pakiety i build JS
-  - npx  # narzędzia JS
-  - uv  # Python package manager
+  # - node  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Node.js; uruchamia kod
+  # - npm  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: pakiety i build JS
+  # - npx  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: narzędzia JS
+  # - uv  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Python package manager
   # - bash  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
   # - sh  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
 
@@ -81,12 +81,12 @@ allowed_commands:
   - ss  # gniazda TCP/UDP
   - ping  # test sieci
   - curl  # HTTP/API (możliwy download)
-  # - wget  # OFF | pobieranie — domyślnie OFF
+  - wget  # zainstalowane; pobieranie — domyślnie OFF
   - dig  # DNS
   - nslookup  # DNS
   # - ssh  # OFF | zdalne logowanie — domyślnie OFF
   # - scp  # OFF | zdalny transfer — domyślnie OFF
-  # - rsync  # OFF | synchronizacja — domyślnie OFF
+  - rsync  # zainstalowane; synchronizacja — domyślnie OFF
   # - docker  # OFF | kontenery — domyślnie OFF
   # - apt  # OFF | pakiety systemowe — domyślnie OFF
 
@@ -136,6 +136,27 @@ file_ops:
 # USLUGI | host_service | uprawnienia oddzielne od host_exec
 # ============================================================================
 services:
+  # --- FRANEK VM102 | zarzadzanie uslugami projektu przez ChatGPT ---
+  franek-runner:
+    unit: blackserv-franek-runner.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  franek-bridge:
+    unit: franek-bridge.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  franek-git-push:
+    unit: franek-git-push.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  blackserv-cto-bridge:
+    unit: blackserv-cto-bridge.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  # Pythona 3.12 dla projektu szukaj w jego venv; systemowe python3=3.11.
+  # Jednostki synchronizacji wiedzy/daily-summary sa na razie OFF:
+  # start/restart tylko po diagnozie ich wczesniejszych failure.
+
   sentinel-agent:
     unit: sentinel-bs-agent.service
     actions: [status, is-active, is-enabled, restart]
