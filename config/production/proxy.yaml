@@ -1,0 +1,126 @@
+# ============================================================================
+# Sentinel_BS | PROXY | ChatGPT-only admin/monitoring
+# ============================================================================
+# To add a capability enable just its YAML line. NO SentinelX schema keys
+# (agent.preferred_profile is NOT a Sentinel_BS option).
+# host_edit/host_read check file_ops; host_exec/script_run use OS identity.
+agent:
+  label: proxy
+
+allowed_commands:
+  # --- Host diagnostics ---
+  - hostname
+  - uptime
+  - df
+  - du
+  - free
+  - pwd
+  - whoami
+  - id
+  - ps
+  - pgrep
+  # --- Read / safe file operations ---
+  - ls
+  - cat
+  - head
+  - tail
+  - grep
+  - find
+  - stat
+  - realpath
+  - diff
+  - sort
+  - wc
+  - sed
+  - awk
+  - cp
+  - touch
+  # --- Python and system diagnostics ---
+  - python3
+  - journalctl
+  - ip
+  - ss
+  - ping
+  - wget
+  - dig
+  - nslookup
+  - openssl
+  - curl
+  - nginx  # do walidacji: nginx -t; reload tylko po pozytywnym wyniku
+  - certbot  # komendy tylko z prawami konta agenta
+  # - sudo  # OFF | brak ogolnego sudo
+  # - rm    # OFF | host_edit ma typowane usuwanie z odzyskiem
+  # - bash  # OFF | shell uruchamia dowolny kod
+  # - apt-get # OFF | instalowanie systemowe poza zwyklym profilem
+
+file_ops:
+  paths:
+    - path: /etc
+      access: r
+    - path: /var/log
+      access: r
+    - path: /opt
+      access: rw
+    - path: /srv
+      access: rw
+    - path: /etc/nginx
+      access: rw  # ChatGPT Nginx vhosts; validate nginx -t before reload
+    - path: /etc/letsencrypt
+      access: r   # TLS secrets must not be modified by default
+    - path: /var/www
+      access: rw
+
+    # - path: /   # OFF | caly system wlacznie z sekretami
+    #   access: rw
+
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  nginx:
+    unit: nginx.service
+    actions: [status, is-active, is-enabled, reload, restart]
+    privileged: true
+  certbot:
+    unit: certbot.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+
+features:
+  exec: true
+  files: true
+  git: true
+  services: true
+  heartbeat: true
+  script_run: true
+  lifecycle_update: false
+
+limits:
+  max_timeout_seconds: 120
+  max_output_bytes: 65536
+  max_read_bytes: 262144
+  max_write_bytes: 262144
+  max_parallel_jobs: 2
+  job_cache_size: 128
+
+playbooks:
+  inspect_host_health:
+    description: "Check status without modifying system configuration."
+    when: "ChatGPT needs host/service/health diagnostics."
+    steps:
+      - "Use host_exec uptime/free/df and host_service status."
+      - "Check relevant logs with journalctl and host_read before any change."
+    requires: [uptime, df, journalctl]
+  project_work:
+    description: "Authorized file edits with validation, backup and service check."
+    when: "Owner asks ChatGPT to edit allowed application files or configs."
+    steps:
+      - "Read relevant existing files and create backup through host_edit."
+      - "Edit exact allowed path and verify with host_read."
+      - "Validate before service reload; verify service is active afterwards."
+    requires: [host_read, host_edit, host_service]
+
+security:
+  trusted_fetch_hosts: []
+  file_url_timeout_seconds: 15
