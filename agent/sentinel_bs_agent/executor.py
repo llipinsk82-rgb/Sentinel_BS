@@ -1817,9 +1817,13 @@ class OperationExecutor:
     ) -> tuple[int, str]:
         if not target.is_absolute() or target.name in {"", ".", ".."}:
             raise PolicyDenied("unsafe write path")
-        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+        # O_PATH traverses execute-only ancestors without requiring directory-read
+        # permission. O_DIRECTORY|O_NOFOLLOW keep every component a real directory.
+        # The returned dirfd still supports openat/statat/renameat/unlinkat for
+        # the final target, where the kernel enforces the normal file permissions.
+        flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
         nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open("/", flags)
+        fd = os.open("/", flags | nofollow)
         try:
             for component in target.parts[1:-1]:
                 try:
