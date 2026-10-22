@@ -47,6 +47,9 @@ allowed_commands:
   - openssl
   - curl
   - nginx  # do walidacji: nginx -t; reload tylko po pozytywnym wyniku
+  - command: nginx
+    allowed_subcommands: ["-t"]
+    privileged: true  # root: sprawdz syntax config i cert; bez restartu
   - certbot  # komendy tylko z prawami konta agenta
   # - sudo  # OFF | brak ogolnego sudo
   # - rm    # OFF | host_edit ma typowane usuwanie z odzyskiem
