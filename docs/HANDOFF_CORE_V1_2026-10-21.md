@@ -1,3 +1,17 @@
+## OWNER ARCHITECTURE CLARIFICATION — 2026-10-22 (CURRENT, OVERRIDES AMBIGUOUS REFERENCES BELOW)
+
+**Sentinel_BS is exclusively an access/administration bridge for ChatGPT.** ChatGPT -> Sentinel_BS MCP Hub -> Agents on the owner's physical server, VPS/VMs and containers; it provides a controlled SSH-like ability to execute tasks, edit permitted files/configurations, run Git/scripts and manage services. Sentinel_BS is NOT Frank's brain, task engine, future admin platform, or an obligatory dependency for Frank. Its feature scope is bounded: make ChatGPT's authorized operations work reliably, keep the 10 MCP tools stable across Agent restart, and STOP growing its architecture.
+
+**Franek / blackserv-ai is a separate autonomous agent project**, currently residing on VM102 and intended eventually to live there permanently, learn, remember procedures and run its own monitoring, planning and administration of the owner's entire BlackServ infrastructure. That future administrative capability must be built as Franek's OWN set of tools, access paths and decision logic. Do not assume this has already been achieved; that is a separate phase.
+
+**Important dual role of VM102:** VM102 hosts Franek's application AND a Sentinel_BS Agent. That Sentinel_BS Agent serves *ChatGPT*, allowing ChatGPT to administer VM102 or assist in developing Franek. It is not necessarily an administrative dependency of the Franek application. Never equate "Sentinel_BS can access Franek's project" with "Franek can administer other machines".
+
+**Owner's practical consequence:** Tasks like editing `/etc/nginx`, reverse proxy config, SSH aliases, services or existing source repos through Sentinel_BS refer to WHAT CHATGPT MAY DO. An authorized YAML command/path grant must be enforceable with OS permissions and any necessary bounded elevated operation. An isolated development checkout is OPTIONAL for experiments, NOT a mandatory substitute for direct work on owner-authorized original files. Future autonomous infrastructure management by Franek belongs only in the `blackserv-ai` project. Keep Asana/HANDOFF scopes distinct; do not create cross-dependencies or extra Sentinel_BS security/product milestones.
+
+Previous notes mentioning "return to Franek" mean resume the **separate** project when ChatGPT's tool is sufficiently usable; they DO NOT mean integrating Frank's brain into Sentinel_BS.
+
+---
+
 # Sentinel_BS — CORE v1 / OWNER RESET / 2026-10-21
 
 > **KANONICZNY AKTUALNY HANDOFF.** Zastępuje plan rozbudowy M7/M7.1–9 i dawne niekończące się release gates. Dawne dokumenty przechowujemy wyłącznie jako historię techniczną. Źródło decyzji: właściciel podczas rozmowy 2026-10-21; Asana `Sentinel_BS — CTO Control Loop`, status `OWNER RESET — Sentinel_BS Core v1 / M7 STOP`.
