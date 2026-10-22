@@ -64,9 +64,9 @@
     </div>
     <div class="v6-section-title"><h3>Quick access</h3><span>Tools available on this Agent</span></div>
     <nav class="v6-tool-grid" aria-label="Host tools">
-      {% if 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services"><span aria-hidden="true">☷</span><strong>Services</strong><small>Manage units</small></a>{% endif %}
-      {% if 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files"><span aria-hidden="true">▤</span><strong>Files</strong><small>Inspect paths</small></a>{% endif %}
-      {% if 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git"><span aria-hidden="true">⑂</span><strong>Git</strong><small>Repository tools</small></a>{% endif %}
+      {% if operations_enabled and 'services' in nav_policy_features and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services"><span aria-hidden="true">☷</span><strong>Services</strong><small>Manage units</small></a>{% endif %}
+      {% if operations_enabled and 'files' in nav_policy_features and 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files"><span aria-hidden="true">▤</span><strong>Files</strong><small>Inspect paths</small></a>{% endif %}
+      {% if operations_enabled and 'git' in nav_policy_features and 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git"><span aria-hidden="true">⑂</span><strong>Git</strong><small>Repository tools</small></a>{% endif %}
       <a href="{{ panel_base }}/hosts/{{ host.host_id }}/activity"><span aria-hidden="true">↗</span><strong>Activity</strong><small>Jobs and audit</small></a>
     </nav>
     <div class="v6-bottom-grid">
@@ -84,7 +84,7 @@
     {% if owner_actions %}
     <div class="v6-advanced-actions">
       <details class="host-overflow"><summary aria-label="More actions">…</summary><div class="host-overflow-menu">
-        {% if 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#agent-restart">Restart agent</a>{% endif %}
+        {% if operations_enabled and 'services' in nav_policy_features and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#agent-restart">Restart agent</a>{% endif %}
         {% if 'lifecycle_update' in host.capabilities and host.update_available %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}#lifecycle">Update agent</a>{% endif %}
         <a href="{{ panel_base }}/hosts/{{ host.host_id }}#decommission">Revoke host</a>
       </div></details>
