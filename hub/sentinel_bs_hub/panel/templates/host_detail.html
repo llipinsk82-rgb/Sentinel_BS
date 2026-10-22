@@ -9,10 +9,10 @@
     <a href="{{ panel_base }}/">← Back to Hosts</a>
     <a aria-current="page" href="{{ panel_base }}/hosts/{{ view.host.host_id }}">Overview <span aria-hidden="true">›</span></a>
     <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/activity">Activity <span aria-hidden="true">↗</span></a>
-    {% if 'services' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/services">Services <span aria-hidden="true">↗</span></a>{% endif %}
-    {% if 'files' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/files">Files <span aria-hidden="true">↗</span></a>{% endif %}
-    {% if 'git' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/git">Git <span aria-hidden="true">↗</span></a>{% endif %}
-    <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/operations">Operations <span aria-hidden="true">↗</span></a>
+    {% if operations_enabled and 'services' in nav_policy_features and 'services' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/services">Services <span aria-hidden="true">↗</span></a>{% endif %}
+    {% if operations_enabled and 'files' in nav_policy_features and 'files' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/files">Files <span aria-hidden="true">↗</span></a>{% endif %}
+    {% if operations_enabled and 'git' in nav_policy_features and 'git' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/git">Git <span aria-hidden="true">↗</span></a>{% endif %}
+    {% if operations_enabled and nav_policy_features %}    <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/operations">Operations <span aria-hidden="true">↗</span></a>{% endif %}
     <div class="v6-sidebar-divider"></div>
     <span class="v6-host-sidebar-label">Configuration</span>
     <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/config">View YAML <span aria-hidden="true">↗</span></a>
