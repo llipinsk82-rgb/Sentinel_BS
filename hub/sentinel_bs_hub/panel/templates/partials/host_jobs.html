@@ -1,30 +1,29 @@
 <section class="host-overview">
-  <div class="host-overview-metrics" aria-label="Host posture">
+  <div class="host-overview-metrics" aria-label="Reported host resources">
     <article class="overview-metric">
-      <span>CPU</span>
+      <span>Processor</span>
       <strong>{{ view.telemetry.cpu }}</strong>
-      <small>{{ view.telemetry.architecture }}</small>
+      <small>Allocated CPU cores · {{ view.telemetry.architecture }}</small>
+      <div class="v6-processor-tiles" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     </article>
     <article class="overview-metric">
-      <span>RAM</span>
-      <strong>{{ view.telemetry.memory }}</strong>
+      <span>Memory usage</span>
+      <strong>{{ view.host.memory_used_percent if view.host.memory_used_percent is not none else '—' }}{% if view.host.memory_used_percent is not none %}%{% endif %}</strong>
       {% if view.host.memory_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ view.host.memory_used_percent }}">{{ view.host.memory_used_percent }}%</progress>{% endif %}
+      <small>{{ view.telemetry.memory }}</small>
     </article>
     <article class="overview-metric">
-      <span>Disk</span>
-      <strong>{{ view.telemetry.storage }}</strong>
-      {% if view.host.storage_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ view.host.storage_used_percent }}">{{ view.host.storage_used_percent }}%</progress>{% endif %}
+      <span>Storage usage</span>
+      <div class="v6-overview-storage">
+        <div><strong>{{ view.host.storage_used_percent if view.host.storage_used_percent is not none else '—' }}{% if view.host.storage_used_percent is not none %}%{% endif %}</strong><small>{{ view.telemetry.storage }}</small></div>
+        {% if view.host.storage_used_percent is not none %}<div class="v6-storage-ring" style="--v6-value: {{ view.host.storage_used_percent|int }}%;" aria-label="Storage usage {{ view.host.storage_used_percent }} percent"><span></span></div>{% endif %}
+      </div>
     </article>
-    <article class="overview-metric">
-      <span>Policy</span>
-      <strong>{{ view.control.policy_counts }}</strong>
-      <small class="mono">{{ view.control.config_digest }}</small>
-    </article>
-    <article class="overview-metric">
-      <span>Services</span>
-      <strong>{{ view.control.service_health }}</strong>
-      <small>{{ view.control.release_state }}</small>
-    </article>
+  </div>
+  <div class="v6-context-strip" aria-label="Agent configuration summary">
+    <span><strong>Policy</strong>{{ view.control.policy_counts }}</span>
+    <span><strong>Services</strong>{{ view.control.service_health }}</span>
+    <span><strong>Release</strong>{{ view.host.release_short }}</span>
   </div>
 
   <div class="telemetry-context telemetry-state telemetry-{{ view.host.telemetry_state }}" role="status">
