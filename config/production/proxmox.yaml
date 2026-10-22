@@ -63,8 +63,8 @@ allowed_commands:
   # --- KOD / TESTY / BUDOWANIE ---
   - git  # repozytoria (host_git także ma osobne reguły)
   - python3  # Python; wykonuje dowolny kod jako konto Agenta
-  - pytest  # testy Pythona
-  - ruff  # lint / format
+  # - pytest  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: testy Pythona
+  # - ruff  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: lint / format
   # - pip3  # OFF | instalator bibliotek; domyślnie OFF
   - make  # build / zadania projektu
   # - node  # OFF | Node.js; uruchamia kod
@@ -81,12 +81,12 @@ allowed_commands:
   - ss  # gniazda TCP/UDP
   - ping  # test sieci
   - curl  # HTTP/API (możliwy download)
-  # - wget  # OFF | pobieranie — domyślnie OFF
+  - wget  # zainstalowane; pobieranie — domyślnie OFF
   # - dig  # OFF | DNS
   # - nslookup  # OFF | DNS
   # - ssh  # OFF | zdalne logowanie — domyślnie OFF
   # - scp  # OFF | zdalny transfer — domyślnie OFF
-  # - rsync  # OFF | synchronizacja — domyślnie OFF
+  - rsync  # zainstalowane; synchronizacja — domyślnie OFF
   # - docker  # OFF | kontenery — domyślnie OFF
   # - apt  # OFF | pakiety systemowe — domyślnie OFF
 
@@ -126,6 +126,8 @@ allowed_commands:
 # Katalogi w host_edit i host_read nie przekraczaja podanych granic.
 file_ops:
   paths:
+    - path: /etc
+      access: r
     - path: /etc/pve  # konfiguracja klastra Proxmox
       access: r
     - path: /var/log  # logi
@@ -147,6 +149,28 @@ file_ops:
 # USLUGI | host_service | uprawnienia oddzielne od host_exec
 # ============================================================================
 services:
+  # --- PROXMOX | jednostki klastra i frontendu (bez stop) ---
+  pveproxy:
+    unit: pveproxy.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  pvedaemon:
+    unit: pvedaemon.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  pvestatd:
+    unit: pvestatd.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+  pve-cluster:
+    unit: pve-cluster.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+  blackserv-nightly-backup:
+    unit: blackserv-nightly-backup.service
+    actions: [status, is-active, is-enabled]
+    privileged: true
+
   sentinel-agent:
     unit: sentinel-bs-agent.service
     actions: [status, is-active, is-enabled, restart]
