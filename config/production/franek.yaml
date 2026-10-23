@@ -121,6 +121,8 @@ file_ops:
       access: rw
     - path: /home/debian  # workspace konta debian
       access: rw
+    - path: /var/lib/franek-workbench/selfdev/auto-v10.state.json  # stan BRAIN-01 v10, wylacznie odczyt
+      access: r
     - path: /home/franek  # projekty użytkownika Franek
       access: rw
     # - path: /             # OFF | caly dysk, takze zamontowane partycje
