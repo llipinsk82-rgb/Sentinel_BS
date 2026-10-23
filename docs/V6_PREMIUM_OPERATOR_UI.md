@@ -42,3 +42,13 @@ Replace the host-by-host full-width list with a compact, task-oriented operator 
 - CPU load history and job trends require a verified time-series store, not fabricated sparkline data.
 - Context-specific actions by host role (Stalwart MX1, VM/CT Proxmox, Franek developer tools, Panel OSCam) can be added once allowed operations and trusted policies are present.
 - User-configurable favorites and host groups can follow, without adding more top-level pages.
+
+## 2026-10-23 CTO continuation — integration and release gate
+
+- Source branch: `feature/sentinel-bs-v6-premium-ui`, originally GitHub `7c66f0f`; separate Proxmox worktree `/opt/bs-sandbox/Sentinel_BS-v6-ui`.
+- Reproduced invalid host-detail structure: two `</div>` tags were embedded in `{% block title %}`, while v6 layout containers were left open in `{% block content %}`. Regression test failed before fix, then passed after moving both closing tags into content.
+- Panel-focused tests on Python 3.13: **91 passed, 2 dependency warnings**. Template-only tests: **28 passed** (from 27 baseline).
+- Integrated current Sentinel_BS source Agent changes by merging commit `575c07c3b987458e9b8e68f19b69e5f61a0205e2`; merge completed without conflicts. No Hub/Agent service or production symlink changed.
+- Full source suite with correct working directory/PYTHONPATH, Python 3.13: **1127 passed, 5 failed, 2 dependency warnings**. Failing tests: `test_agent_config::test_production_profiles_include_operator_guidance_without_fetch_authority`, `test_breakglass::test_breakglass_entrypoint_has_executable_python_shebang`, `test_m6_production_profiles::test_core_v1_profiles_enable_development_without_unrestricted_sudo`, `test_m7_product_acceptance::test_m7_intentional_nonparity_is_reflected_in_production_policy`, `test_production_profiles::test_vm_production_profiles_have_expected_safe_control_plane[franek-franek]`. These reflect pre-existing trusted-operator profile / fixture expectations; do not relax installed owner policy to placate stale tests. The initial 15 failures included 10 path-dependent nginx tests from an incorrect cwd; corrected run leaves 5.
+- **NOT DEPLOY READY:** PR is intentionally draft. Pending isolated/browser visual QA at 1440/1024/390px; real seven-host owner/non-owner/disabled/stale paths; HTMX refresh/error and action/CSRF smoke; packaging and CT103 backup/rollback. No production deployment authorized or performed.
+- Connection for validation: SentinelX host `host_e174a7a41f23328d` → physical Proxmox `blackserv`; CT103 is the production Hub (inspect using `sudo /usr/sbin/pct exec 103 -- ...` only after verifying host/role). VM102 is a separate Agent canary; never deploy Hub UI there.
