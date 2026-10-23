@@ -39,7 +39,7 @@
         <div class="v6-selected-title"><h2>{{ host.display_name }}</h2><span class="v6-state-chip {{ host.status_class }}"><span class="status-dot {{ host.status_class }}"></span>{{ host.status }}</span></div>
         <p class="v6-selected-meta">{{ host.os_summary }} <span>·</span> Agent {{ host.agent_version }} <span>·</span> {{ host.telemetry_label }}</p>
       </div>
-      <a class="v6-primary-action" href="{{ panel_base }}/hosts/{{ host.host_id }}">Open workspace <span aria-hidden="true">↗</span></a>
+      <a class="v6-primary-action" href="{{ panel_base }}/hosts/{{ host.host_id }}">View host <span aria-hidden="true">↗</span></a>
     </div>
     <div class="v6-metric-grid" aria-label="Reported host resources">
       <article class="v6-metric v6-cpu">

@@ -320,3 +320,23 @@ def test_v6_host_detail_title_and_layout_containers_are_well_formed() -> None:
     assert content.count('<div class="v6-host-page">') == 1
     assert content.count('<div class="v6-host-main">') == 1
     assert content.rstrip().endswith("</div>\n</div>"), "Close both v6 layout containers inside content"
+
+
+def test_v62_host_detail_and_config_are_one_coherent_host_flow() -> None:
+    detail = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
+    readonly = (PANEL_DIR / "templates" / "config_view.html").read_text(encoding="utf-8")
+    editor = (PANEL_DIR / "templates" / "config_edit.html").read_text(encoding="utf-8")
+    metrics = (PANEL_DIR / "templates" / "partials" / "host_jobs.html").read_text(encoding="utf-8")
+    css = (PANEL_DIR / "static" / "panel-v6.css").read_text(encoding="utf-8")
+    assert "Host navigation" in detail
+    assert "Host workspace" not in detail
+    assert 'class="v6-admin-actions"' in detail
+    assert 'aria-label="Host administration"' in detail
+    assert 'class="v6-storage-ring"' not in metrics
+    assert 'class="resource-progress v6-storage-progress"' in metrics
+    for source in (readonly, editor):
+        assert 'class="config-header v6-config-header"' in source
+        assert 'class="host-workspace-back button-link button-link-muted"' in source
+        assert 'href="{{ panel_base }}/hosts/{{ snapshot.host_id }}"' in source
+    assert ".v6-config-header .button-link" in css
+    assert ".v6-admin-actions" in css

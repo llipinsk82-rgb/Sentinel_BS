@@ -16,7 +16,7 @@
       <span>Storage usage</span>
       <div class="v6-overview-storage">
         <div><strong>{{ view.host.storage_used_percent if view.host.storage_used_percent is not none else '—' }}{% if view.host.storage_used_percent is not none %}%{% endif %}</strong><small>{{ view.telemetry.storage }}</small></div>
-        {% if view.host.storage_used_percent is not none %}<div class="v6-storage-ring" style="--v6-value: {{ view.host.storage_used_percent|int }}%;" aria-label="Storage usage {{ view.host.storage_used_percent }} percent"><span></span></div>{% endif %}
+        {% if view.host.storage_used_percent is not none %}<progress class="resource-progress v6-storage-progress" max="100" value="{{ view.host.storage_used_percent }}" aria-label="Storage used">{{ view.host.storage_used_percent }}%</progress>{% endif %}
       </div>
     </article>
   </div>
@@ -26,6 +26,7 @@
     <span><strong>Release</strong>{{ view.host.release_short }}</span>
   </div>
 
+  <div class="v6-host-status-line">
   <div class="telemetry-context telemetry-state telemetry-{{ view.host.telemetry_state }}" role="status">
     <strong>{{ view.host.telemetry_label }}</strong>
     <span>Updated {{ view.telemetry.updated_at }}</span>
@@ -36,6 +37,7 @@
   <div class="notice warning compact-warning"><strong>Attention</strong><ul>{% for warning in view.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>
   {% endif %}
 
+  </div>
   <div class="host-overview-grid">
     <article class="overview-panel system-panel">
       <h2>System information</h2>

@@ -355,3 +355,47 @@ a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,t
  .v6-metric-grid {grid-template-columns:1fr;}
  .v6-metric-grid .v6-disk {grid-column:auto;}
 }
+
+/* v6.2: host is a single coherent destination; align the YAML and admin surfaces. */
+.v6-host-page .v6-host-sidebar-label {letter-spacing:.10em}
+.v6-host-main .v6-overview-storage {display:block;min-width:0}
+.v6-host-main .v6-overview-storage>div {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.v6-host-main .v6-overview-storage strong {margin:0}
+.v6-host-main .v6-storage-progress {display:block;width:100%;height:7px;margin:10px 0 0;border-radius:99px}
+.v6-host-status-line {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.v6-host-main .v6-host-status-line .telemetry-context {flex:0 1 auto;margin:0;padding:7px 10px;border:1px solid #294a54;background:#102b30;font-size:.72rem}
+.v6-host-main .v6-host-status-line .compact-warning {flex:1 1 300px;margin:0;padding:8px 10px;border:1px solid #725532;border-radius:7px;background:#302719;color:#ead3ae}
+.v6-host-main .v6-host-status-line .compact-warning strong {margin-right:8px;font-size:.72rem}
+.v6-host-main .v6-host-status-line .compact-warning ul {display:inline-flex;flex-wrap:wrap;gap:5px 14px;margin:0;padding:0;list-style:none;font-size:.72rem}
+.v6-host-main .v6-host-status-line .compact-warning li::before {content:"• ";color:#ebba68}
+.v6-admin-actions {display:grid;gap:8px;margin-top:10px}
+.v6-admin-actions .lifecycle-stack {margin:0}
+.v6-admin-actions .notice {padding:10px 13px;border:1px solid #304958;border-radius:8px;background:linear-gradient(145deg,#142b38,#0f1e2b);box-shadow:none;color:#d3e6ec}
+.v6-admin-actions .notice strong {font-size:.79rem;color:#ecf6fa}
+.v6-admin-actions .notice p {margin:3px 0 8px;font-size:.7rem;color:#9bb8c8}
+.v6-admin-actions .notice button {background:#183a42;border:1px solid #3c7774;color:#a4f4e2;border-radius:6px;padding:6px 10px;font-size:.7rem}
+.v6-admin-actions .notice form {display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px}
+.v6-admin-actions .notice label {flex:0 1 365px;font-size:.7rem}
+.v6-admin-actions .notice input {min-height:32px}
+.v6-config-header {display:flex;justify-content:space-between;align-items:flex-end;gap:12px;padding:2px 0 13px;border-bottom:1px solid #284454;margin-bottom:14px}
+.v6-config-header h1 {margin:9px 0 3px;font-size:1.25rem;letter-spacing:-.02em}
+.v6-config-header p {margin:3px 0 0;font-size:.74rem}
+.host-workspace-back.button-link.button-link-muted,
+.v6-config-header .button-link {display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:6px 10px;border:1px solid #335a64;border-radius:7px;background:#132b38;color:#a8e4e0;font-size:.72rem;font-weight:700;line-height:1.2;text-decoration:none;box-shadow:none}
+.host-workspace-back.button-link.button-link-muted:hover,
+.v6-config-header .button-link:hover {background:#1c3d48;border-color:#58b6ad;color:#e6fffb}
+.v6-config-header .button-link {white-space:nowrap}
+.config-summary {overflow:hidden}
+.config-summary>h2 {padding:12px 14px;margin:0;font-size:.81rem;line-height:1.3;border-bottom:1px solid #304959}
+.config-summary .config-yaml-readonly {margin:0;border:0;border-radius:0;padding:15px 17px;max-height:68vh;background:#08141d}
+.config-editor-shell {padding:12px 14px}
+.config-editor-shell .config-form>p.muted {margin:0 0 10px;font-size:.73rem}
+.config-editor-label {font-size:.7rem;letter-spacing:.08em}
+@media(max-width:700px) {
+ .v6-config-header {align-items:flex-start}
+ .v6-config-header .button-link {max-width:42%;white-space:normal;text-align:center}
+ .v6-host-status-line {align-items:stretch}
+ .v6-host-main .v6-host-status-line .compact-warning {flex-basis:100%}
+ .v6-admin-actions .notice form {display:block}
+ .v6-admin-actions .notice label {display:block}
+}
