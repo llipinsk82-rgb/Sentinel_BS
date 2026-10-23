@@ -7,6 +7,7 @@ from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
+import pwd
 import shlex
 import signal
 import stat
@@ -23,6 +24,8 @@ from .policy import LocalPolicy, PolicyDenied
 
 
 _MAX_DISCOVERY_SCAN_ENTRIES = 5000
+_MAX_CONTENT_SEARCH_FILE_BYTES = 256 * 1024
+_MAX_CONTENT_SEARCH_TOTAL_BYTES = 8 * 1024 * 1024
 _MAX_INLINE_TRANSFER_BYTES = 512 * 1024
 _MAX_INLINE_GIT_PATCH_BYTES = 512 * 1024
 _MAX_GIT_ADD_PATHS = 128
@@ -314,6 +317,8 @@ class OperationExecutor:
             or not 1 <= max_depth <= 8
         ):
             raise ValueError("max_depth must be 1..8")
+        content_term = self._search_content_term(pattern)
+        content_budget = _MAX_CONTENT_SEARCH_TOTAL_BYTES
         matches: list[dict[str, object]] = []
         queue: list[tuple[Path, int]] = [(target, 1)]
         scanned = 0
@@ -338,8 +343,23 @@ class OperationExecutor:
                 scanned += 1
                 relative = str(Path(entry.path).relative_to(target))
                 is_dir = entry.is_dir(follow_symlinks=False)
-                if fnmatchcase(entry.name, pattern) or fnmatchcase(relative, pattern):
-                    matches.append(self._direntry_metadata(entry, relative))
+                filename_hit = not pattern.startswith("content:") and (
+                    fnmatchcase(entry.name, pattern) or fnmatchcase(relative, pattern)
+                )
+                hit = self._direntry_metadata(entry, relative) if filename_hit else None
+                if (
+                    hit is None and not is_dir and not entry.is_symlink()
+                    and content_term is not None and content_budget > 0
+                ):
+                    detail, scanned_bytes = self._content_search_match(
+                        entry.path, content_term,
+                        limit=min(content_budget, _MAX_CONTENT_SEARCH_FILE_BYTES),
+                    )
+                    content_budget -= scanned_bytes
+                    if detail is not None:
+                        hit = {**self._direntry_metadata(entry, relative), **detail}
+                if hit is not None:
+                    matches.append(hit)
                     if len(matches) > max_entries:
                         matches = matches[:max_entries]
                         truncated = True
@@ -432,6 +452,8 @@ class OperationExecutor:
             pattern = request.args.get("pattern")
             if not isinstance(pattern, str) or not pattern or len(pattern) > 256:
                 raise ValueError("search.pattern must be 1..256 characters")
+            content_term = self._search_content_term(pattern)
+            content_budget = _MAX_CONTENT_SEARCH_TOTAL_BYTES
             matches: list[dict[str, object]] = []
             queue: list[tuple[tuple[str, ...], int]] = [((), 1)]
             scanned = 0
@@ -457,8 +479,28 @@ class OperationExecutor:
                     relative_parts = (*parts, name)
                     relative = str(Path(*relative_parts))
                     is_dir = stat.S_ISDIR(info.st_mode)
-                    if fnmatchcase(name, pattern) or fnmatchcase(relative, pattern):
-                        matches.append(self._stat_metadata(info, relative))
+                    filename_hit = not pattern.startswith("content:") and (
+                        fnmatchcase(name, pattern) or fnmatchcase(relative, pattern)
+                    )
+                    hit = self._stat_metadata(info, relative) if filename_hit else None
+                    if (
+                        hit is None and stat.S_ISREG(info.st_mode)
+                        and content_term is not None and content_budget > 0
+                    ):
+                        child_fd = self._open_relative_directory_no_symlinks(root_fd, parts)
+                        try:
+                            detail, scanned_bytes = self._content_search_match(
+                                name, content_term,
+                                dir_fd=child_fd,
+                                limit=min(content_budget, _MAX_CONTENT_SEARCH_FILE_BYTES),
+                            )
+                        finally:
+                            os.close(child_fd)
+                        content_budget -= scanned_bytes
+                        if detail is not None:
+                            hit = {**self._stat_metadata(info, relative), **detail}
+                    if hit is not None:
+                        matches.append(hit)
                         if len(matches) > max_entries:
                             matches = matches[:max_entries]
                             truncated = True
@@ -544,6 +586,48 @@ class OperationExecutor:
                 queue.clear()
         top_level_dirs.sort()
         return top_level_dirs, dict(sorted(extensions.items())), truncated
+
+    @staticmethod
+    def _search_content_term(pattern: str) -> str | None:
+        # Wildcard patterns retain the original filename-only behavior.
+        if pattern.startswith("content:"):
+            term = pattern[len("content:"):]
+            if not term:
+                raise ValueError("search content term must not be empty")
+            return term
+        return None if any(char in pattern for char in "*?[]") else pattern
+
+    @staticmethod
+    def _content_search_match(
+        filename: str,
+        term: str,
+        *,
+        dir_fd: int | None = None,
+        limit: int,
+    ) -> tuple[dict[str, object] | None, int]:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(filename, flags, dir_fd=dir_fd)
+        except (OSError, ValueError):
+            return None, 0
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None, 0
+            data = os.read(fd, limit)
+        except OSError:
+            return None, 0
+        finally:
+            os.close(fd)
+        if b"\x00" in data:
+            return None, len(data)
+        for line_no, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+            if term in line:
+                return {
+                    "match_type": "content",
+                    "line_number": line_no,
+                    "preview": line.strip()[:240],
+                }, len(data)
+        return None, len(data)
 
     @staticmethod
     def _scan_directory_fd(
@@ -1533,7 +1617,19 @@ class OperationExecutor:
         if not isinstance(repo_path, str) or not isinstance(action, str):
             raise ValueError("git repo_path/action are required")
         repo = self.policy.authorize_git(repo_path, action)
+        git_prefix: list[str] = []
+        if os.geteuid() == 0:
+            repo_owner = repo.stat().st_uid
+            if repo_owner != 0:
+                try:
+                    owner_name = pwd.getpwuid(repo_owner).pw_name
+                except KeyError as exc:
+                    raise PolicyDenied("repository owner does not have a Unix account") from exc
+                # Git (including its object store and index) must use the repo
+                # owner's identity, not the privileged Agent's root identity.
+                git_prefix = ["runuser", "-u", owner_name, "--"]
         base = [
+            *git_prefix,
             "git",
             "-c",
             f"safe.directory={repo}",

@@ -2185,3 +2185,56 @@ async def test_sudo_cp_destination_directory_does_not_follow_outside_target_syml
     )
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_search_matches_file_contents_without_following_symlink(tmp_path) -> None:
+    policy, root = _policy(tmp_path)
+    app = root / "app"
+    app.mkdir()
+    (app / "logic.py").write_text("def _collect_context():\n    return 1\n", encoding="utf-8")
+    outside = tmp_path / "outside.py"
+    outside.write_text("def _collect_context():\n    return 2\n", encoding="utf-8")
+    (app / "linked.py").symlink_to(outside)
+    for pattern in ("def _collect_context", "content:def _collect_context"):
+        result = await OperationExecutor(policy).execute(OperationRequest(
+            "read", {"path": str(app), "mode": "search", "pattern": pattern},
+        ))
+        assert result.status is ExecutionStatus.SUCCESS
+        matches = json.loads(result.stdout)["matches"]
+        assert len(matches) == 1
+        assert matches[0]["path"] == "logic.py"
+        assert matches[0]["line_number"] == 1
+        assert matches[0]["match_type"] == "content"
+
+
+@pytest.mark.asyncio
+async def test_git_root_uses_repository_owner_identity(tmp_path, monkeypatch) -> None:
+    import pwd
+    policy, root = _policy(tmp_path)
+    repo = root / "repo-owner"
+    repo.mkdir()
+    executor = OperationExecutor(policy)
+    calls = []
+
+    async def fake_run(argv, *, timeout_seconds, stdin=None):
+        calls.append(argv)
+        return executor._success_result(stdout="", started_at=0.0)
+
+    monkeypatch.setattr(executor, "_run_process", fake_run)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    original_stat = Path.stat
+    def owner_stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if Path(path) == repo:
+            fields = list(result)
+            fields[4] = 1001
+            return os.stat_result(fields)
+        return result
+    monkeypatch.setattr(Path, "stat", owner_stat)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: type("Owner", (), {"pw_name": "franek"})())
+    result = await executor.execute(OperationRequest(
+        "git", {"repo_path": str(repo), "action": "status"},
+    ))
+    assert result.status is ExecutionStatus.SUCCESS
+    assert calls[0][:5] == ["runuser", "-u", "franek", "--", "git"]
