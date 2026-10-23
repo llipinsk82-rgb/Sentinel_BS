@@ -310,3 +310,13 @@ def test_v6_specialist_navigation_requires_trusted_policy_not_raw_agent_claims()
     activity = (PANEL_DIR / "templates" / "activity.html").read_text(encoding="utf-8")
     assert 'class="filters"' in activity
     assert "novalidate" in activity
+
+
+def test_v6_host_detail_title_and_layout_containers_are_well_formed() -> None:
+    source = (PANEL_DIR / "templates" / "host_detail.html").read_text(encoding="utf-8")
+    title = source.split("{% block title %}", 1)[1].split("{% endblock %}", 1)[0]
+    assert "<" not in title, "Page title must not contain stray HTML close tags"
+    content = source.split("{% block content %}", 1)[1].rsplit("{% endblock %}", 1)[0]
+    assert content.count('<div class="v6-host-page">') == 1
+    assert content.count('<div class="v6-host-main">') == 1
+    assert content.rstrip().endswith("</div>\n</div>"), "Close both v6 layout containers inside content"
