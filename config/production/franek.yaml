@@ -1,3 +1,5 @@
+# TRUSTED OPERATOR MODE: ChatGPT may manage this entire user-owned host.
+# Requires root Agent systemd override; existing user authentication remains.
 # ============================================================================
 # Sentinel_BS | FRANEK | PROFIL DO PRACY NAD PROJEKTAMI
 # ============================================================================
@@ -52,13 +54,13 @@ allowed_commands:
   # --- PLIKI — tworzenie i kopiowanie ---
   - cp  # kopiuj (kontrola ścieżek src/dst)
   - touch  # utwórz pusty plik
-  # - mkdir  # OFF | utwórz katalog; UWAGA: exec nie ogranicza tu ścieżek
-  # - mv  # OFF | przenieś; UWAGA: exec nie ogranicza tu ścieżek
-  # - tee  # OFF | zapisz tekst; UWAGA: exec nie ogranicza tu ścieżek
-  # - rm  # OFF | USUWANIE; domyślnie OFF
-  # - chmod  # OFF | uprawnienia; domyślnie OFF
-  # - chown  # OFF | właściciel; domyślnie OFF
-  # - ln  # OFF | dowiązania; domyślnie OFF
+  - mkdir  # ENABLED for trusted ChatGPT operator | utwórz katalog; UWAGA: exec nie ogranicza tu ścieżek
+  - mv  # ENABLED for trusted ChatGPT operator | przenieś; UWAGA: exec nie ogranicza tu ścieżek
+  - tee  # ENABLED for trusted ChatGPT operator | zapisz tekst; UWAGA: exec nie ogranicza tu ścieżek
+  - rm  # ENABLED for trusted ChatGPT operator | USUWANIE; domyślnie OFF
+  - chmod  # ENABLED for trusted ChatGPT operator | uprawnienia; domyślnie OFF
+  - chown  # ENABLED for trusted ChatGPT operator | właściciel; domyślnie OFF
+  - ln  # ENABLED for trusted ChatGPT operator | dowiązania; domyślnie OFF
 
   # --- KOD / TESTY / BUDOWANIE ---
   - git  # repozytoria (host_git także ma osobne reguły)
@@ -71,12 +73,12 @@ allowed_commands:
   # - npm  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: pakiety i build JS
   # - npx  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: narzędzia JS
   # - uv  # OFF | brak w aktualnym PATH Agenta; zainstaluj w srodowisku projektu. Bylo: Python package manager
-  # - bash  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
-  # - sh  # OFF | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
+  - bash  # ENABLED for trusted ChatGPT operator | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
+  - sh  # ENABLED for trusted ChatGPT operator | powłoka; domyślnie OFF, nie egzekwuje file_ops.paths
 
   # --- SIEĆ / LOGI / SYSTEM ---
   - journalctl  # logi systemd
-  # - systemctl  # OFF | inspekcja/usługi — preferuj host_service
+  - systemctl  # ENABLED for trusted ChatGPT operator | inspekcja/usługi — preferuj host_service
   - ip  # interfejsy i trasy
   - ss  # gniazda TCP/UDP
   - ping  # test sieci
@@ -123,8 +125,8 @@ file_ops:
       access: rw
     - path: /home/franek  # projekty użytkownika Franek
       access: rw
-    # - path: /             # OFF | caly dysk, takze zamontowane partycje
-    #   access: rw
+    - path: /  # TRUSTED OWNER: all paths on this dedicated host
+      access: rw
     # - path: /root         # OFF | katalog admina
     #   access: rw
     # - path: /var/lib      # OFF | dane systemowe/uslug
