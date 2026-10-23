@@ -4,7 +4,6 @@
 <div class="v6-host-page">
   <aside class="v6-host-sidebar" aria-label="Host navigation">
     <span class="v6-host-sidebar-label">Host workspace</span>
-    <a href="{{ panel_base }}/">← Back to Hosts</a>
     <a aria-current="page" href="{{ panel_base }}/hosts/{{ view.host.host_id }}">Overview <span aria-hidden="true">›</span></a>
     <a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/activity">Activity <span aria-hidden="true">↗</span></a>
     {% if operations_enabled and 'services' in nav_policy_features and 'services' in view.capabilities %}<a href="{{ panel_base }}/hosts/{{ view.host.host_id }}/services">Services <span aria-hidden="true">↗</span></a>{% endif %}
