@@ -151,7 +151,7 @@ def test_v6_fleet_operator_surface_is_live_and_owner_gated() -> None:
     assert "cpu_percent" not in dashboard  # allocation is NOT CPU utilization
     assert "owner_actions" in dashboard
     assert "nav_policy_features" in dashboard
-    for label in ("View activity", "View config", "Edit config", "Services", "Files", "Git"):
+    for label in ("View config", "Edit config", "Services", "Files", "Git"):
         assert label in dashboard
     assert '<details class="host-overflow"' in dashboard
     assert '<summary aria-label="More actions">…</summary>' in dashboard
@@ -348,7 +348,12 @@ def test_v63_selected_host_details_are_embedded_in_fleet_view() -> None:
     assert 'selected_detail' in routes
     assert 'view=selected_detail' in template
     assert 'embedded=True' in template
-    assert 'Host details' in template
+    assert 'Quick access' not in template
+    assert '<h3>Host details</h3>' not in template
+    assert 'href="#host-details"' not in template
+    assert 'class="v6-ring-progress"' in template
+    assert 'stroke-dasharray="{{ host.memory_used_percent }} 100"' in template
+    assert 'stroke-dasharray="{{ host.storage_used_percent }} 100"' in template
     assert 'View config' in template and 'Edit config' in template
     assert 'v6-storage-ring' in template and 'v6-memory-ring' in template
     assert 'v6-usage-high' in template and 'v6-usage-critical' in template

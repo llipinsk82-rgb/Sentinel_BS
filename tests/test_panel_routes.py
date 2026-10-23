@@ -129,7 +129,7 @@ def test_v6_stylesheet_is_local_and_selected_host_survives_refresh(panel_fixture
     client, host_id = panel_fixture
     page = client.get(f"/?host={host_id}")
     assert page.status_code == 200
-    assert '<link rel="stylesheet" href="/static/panel-v6.css?v=20261023b">' in page.text
+    assert '<link rel="stylesheet" href="/static/panel-v6.css?v=20261024c">' in page.text
     assert f'hx-get="/fragments/dashboard?host={host_id}"' in page.text
     css = client.get("/static/panel-v6.css")
     assert css.status_code == 200
@@ -310,7 +310,7 @@ def test_v6_hosts_landing_shows_selected_real_host_without_untrusted_tools(panel
     assert 'class="v6-command-center"' in response.text
     assert "v6-selected" in response.text
     assert f'/?host={host_id}' in response.text
-    assert f"/hosts/{host_id}/activity" in response.text
+    assert f"/hosts/{host_id}/config" in response.text
     assert f"/hosts/{host_id}/config" in response.text
     assert f'aria-current="page">Hosts</a>' in response.text
     assert f"/policy/{host_id}/commands" not in response.text
@@ -340,7 +340,7 @@ def test_v6_operator_contract_keeps_workspace_and_real_telemetry(panel_fixture):
     assert "v6-host-list" in hosts.text
     assert "v6-console" in hosts.text
     assert "v6-metric-grid" in hosts.text
-    assert "v6-tool-grid" in hosts.text
+    assert "Quick access" not in hosts.text
     assert "v6-fleet-health" in hosts.text
     assert "cpu_percent" not in hosts.text
     assert 'class="fleet-policy"' not in hosts.text
@@ -506,7 +506,7 @@ def test_v63_fresh_host_renders_embedded_details_and_resource_dials(panel_fixtur
     monkeypatch.setattr(views, "_telemetry_freshness", lambda host, *, now: ("fresh", "Telemetry fresh"))
     response = client.get(f"/?host={host_id}")
     assert response.status_code == 200
-    assert 'id="host-details"' in response.text
+    assert 'aria-label="Host information and recent activity"' in response.text
     assert 'class="v6-host-toolbar"' in response.text
     assert 'class="v6-usage-ring v6-memory-ring"' in response.text
     assert 'v6-storage-ring' in response.text
