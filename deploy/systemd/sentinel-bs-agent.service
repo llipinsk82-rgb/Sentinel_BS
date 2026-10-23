@@ -13,7 +13,8 @@ ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-agent run --identity-pat
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Shared host /tmp is required: host_edit and host_read must see the same files.
+PrivateTmp=no
 ProtectHome=read-only
 ProtectSystem=strict
 ReadOnlyPaths=/etc/sentinel-bs

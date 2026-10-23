@@ -10,6 +10,7 @@ User=root
 Group=root
 ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-privileged
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Shared host /tmp is required: host_edit and host_read must see the same files.
+PrivateTmp=no
 ProtectHome=no
 UMask=0077
