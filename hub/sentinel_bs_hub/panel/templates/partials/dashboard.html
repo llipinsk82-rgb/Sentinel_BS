@@ -37,28 +37,30 @@
       <div>
         <div class="v6-eyebrow">Operator workspace <span class="v6-breadcrumb-divider">/</span> {{ host.hostname }}</div>
         <div class="v6-selected-title"><h2>{{ host.display_name }}</h2><span class="v6-state-chip {{ host.status_class }}"><span class="status-dot {{ host.status_class }}"></span>{{ host.status }}</span></div>
-        <p class="v6-selected-meta">{{ host.os_summary }} <span>·</span> Agent {{ host.agent_version }} <span>·</span> {{ host.telemetry_label }}</p>
+        <p class="v6-selected-meta">{{ host.os_summary }} <span>·</span> Agent {{ host.agent_version }} <span>·</span> Release {{ host.release_short }} <span>·</span> {{ host.telemetry_label }}</p>
       </div>
-      <a class="v6-primary-action" href="{{ panel_base }}/hosts/{{ host.host_id }}">View host <span aria-hidden="true">↗</span></a>
+      <nav class="v6-host-toolbar" aria-label="Selected host pages"><a class="v6-primary-action" href="#host-details">Host details ↓</a><a class="v6-toolbar-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/config">View config ↗</a>{% if owner_actions %}<a class="v6-toolbar-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/config/edit">Edit config ↗</a>{% endif %}</nav>
     </div>
     <div class="v6-metric-grid" aria-label="Reported host resources">
       <article class="v6-metric v6-cpu">
         <span class="v6-metric-label">Processor</span>
-        <div class="v6-metric-value">{{ host.resource_summary.split(' · ')[0] if host.resource_summary != '—' else '—' }}</div>
-        <p>Allocated processor cores</p>
-        <span class="v6-metric-decoration" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <div class="v6-resource-content">
+          <div class="v6-cpu-emblem" aria-hidden="true"><span>CPU</span></div>
+          <div class="v6-resource-copy"><strong class="v6-resource-value">{{ host.resource_summary.split(' · ')[0] if host.resource_summary != '—' else '—' }}</strong><span>Allocated cores</span><small>Utilization not reported by Agent</small></div>
+        </div>
       </article>
-      <article class="v6-metric v6-ram">
+      <article class="v6-metric v6-ram{% if host.memory_used_percent is not none and host.memory_used_percent >= 90 %} v6-usage-critical{% elif host.memory_used_percent is not none and host.memory_used_percent >= 75 %} v6-usage-high{% endif %}">
         <span class="v6-metric-label">Memory</span>
-        <div class="v6-meter-title"><strong>{{ host.memory_used_percent if host.memory_used_percent is not none else '—' }}{% if host.memory_used_percent is not none %}%{% endif %}</strong><span>used</span></div>
-        {% if host.memory_used_percent is not none %}<progress class="resource-progress" max="100" value="{{ host.memory_used_percent }}">{{ host.memory_used_percent }}%</progress>{% else %}<span class="v6-data-missing">No fresh measurement</span>{% endif %}
-        <p>Memory in use · {{ host.telemetry_label }}</p>
+        <div class="v6-resource-content">
+          {% if host.memory_used_percent is not none %}<div class="v6-usage-ring v6-memory-ring" style="--v6-value: {{ host.memory_used_percent }}%;" role="img" aria-label="Memory usage {{ host.memory_used_percent }} percent"><span>{{ host.memory_used_percent }}<small>%</small></span></div>{% else %}<div class="v6-usage-ring v6-unavailable" aria-label="Memory unavailable"><span>—</span></div>{% endif %}
+          <div class="v6-resource-copy"><strong>RAM used</strong><span>{{ selected_detail.telemetry.memory if selected_detail else '—' }}</span><small>{{ host.telemetry_label }}</small></div>
+        </div>
       </article>
-      <article class="v6-metric v6-disk">
+      <article class="v6-metric v6-disk{% if host.storage_used_percent is not none and host.storage_used_percent >= 90 %} v6-usage-critical{% elif host.storage_used_percent is not none and host.storage_used_percent >= 75 %} v6-usage-high{% endif %}">
         <span class="v6-metric-label">Storage</span>
-        <div class="v6-storage-row">
-          <div><div class="v6-meter-title"><strong>{{ host.storage_used_percent if host.storage_used_percent is not none else '—' }}{% if host.storage_used_percent is not none %}%{% endif %}</strong><span>used</span></div><p>Filesystem capacity</p></div>
-          {% if host.storage_used_percent is not none %}<div class="v6-storage-ring" style="--v6-value: {{ host.storage_used_percent|int }}%;" aria-label="Storage usage {{ host.storage_used_percent }} percent"><span></span></div>{% endif %}
+        <div class="v6-resource-content">
+          {% if host.storage_used_percent is not none %}<div class="v6-usage-ring v6-storage-ring" style="--v6-value: {{ host.storage_used_percent }}%;" role="img" aria-label="Storage usage {{ host.storage_used_percent }} percent"><span>{{ host.storage_used_percent }}<small>%</small></span></div>{% else %}<div class="v6-usage-ring v6-unavailable" aria-label="Storage unavailable"><span>—</span></div>{% endif %}
+          <div class="v6-resource-copy"><strong>Disk used</strong><span>{{ selected_detail.telemetry.storage if selected_detail else '—' }}</span><small>{{ host.telemetry_label }}</small></div>
         </div>
       </article>
     </div>
@@ -67,20 +69,17 @@
       {% if operations_enabled and 'services' in nav_policy_features and 'services' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/services"><span aria-hidden="true">☷</span><strong>Services</strong><small>Manage units</small></a>{% endif %}
       {% if operations_enabled and 'files' in nav_policy_features and 'files' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/files"><span aria-hidden="true">▤</span><strong>Files</strong><small>Inspect paths</small></a>{% endif %}
       {% if operations_enabled and 'git' in nav_policy_features and 'git' in host.capabilities %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/git"><span aria-hidden="true">⑂</span><strong>Git</strong><small>Repository tools</small></a>{% endif %}
-      <a href="{{ panel_base }}/hosts/{{ host.host_id }}/activity"><span aria-hidden="true">↗</span><strong>Activity</strong><small>Jobs and audit</small></a>
+      <a href="{{ panel_base }}/hosts/{{ host.host_id }}/activity"><span aria-hidden="true">↗</span><strong>View activity</strong><small>Jobs and audit</small></a>
     </nav>
-    <div class="v6-bottom-grid">
-      <article class="v6-info-panel">
-        <div class="v6-section-title"><h3>Agent &amp; policy</h3><span class="v6-mini-status">{{ host.telemetry_label }}</span></div>
-        <dl class="v6-detail-list"><div><dt>Release</dt><dd class="mono">{{ host.release_short }}</dd></div><div><dt>Policy scope</dt><dd>{{ host.policy_summary }}</dd></div><div><dt>Last seen</dt><dd>{{ host.last_seen }}</dd></div></dl>
-        <div class="v6-panel-links"><a href="{{ panel_base }}/hosts/{{ host.host_id }}/config">View config</a>{% if owner_actions %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/config/edit">Edit config</a>{% endif %}<a href="{{ panel_base }}/hosts/{{ host.host_id }}/activity">View activity</a></div>
-      </article>
-      <article class="v6-info-panel">
-        <div class="v6-section-title"><h3>Attention</h3><span class="v6-attention-count">{{ host.warning_count }} reported</span></div>
-        {% if host.warning_count %}<p class="v6-attention-text">This host reports {{ host.warning_summary }}. Review the exact warnings before acting.</p><a class="v6-inline-link" href="{{ panel_base }}/hosts/{{ host.host_id }}">Inspect warnings →</a>{% else %}<div class="v6-quiet-state"><span class="v6-live-dot"></span>No warnings reported for this host.</div>{% endif %}
-        <p class="v6-footnote">Measurements are current only when telemetry is marked fresh. Offline hosts retain no live values.</p>
-      </article>
-    </div>
+    <section id="host-details" class="v6-embedded-details" aria-label="Host details">
+      <div class="v6-section-title"><h3>Host details</h3><span>{{ host.telemetry_label }}{% if selected_detail %} · {{ selected_detail.telemetry.updated_at }}{% endif %}</span></div>
+      {% if selected_detail %}
+      {% if selected_detail.warnings %}<div class="v6-embedded-warnings"><strong>Attention</strong><ul>{% for warning in selected_detail.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
+      {% with view=selected_detail, embedded=True %}
+      {% include "partials/host_jobs.html" %}
+      {% endwith %}
+      {% else %}<p class="v6-details-unavailable">Fresh measurements are unavailable. Detailed readings will appear when this host reports current telemetry.</p>{% endif %}
+    </section>
     {% set lifecycle_active = host.status not in ['disabled', 'revoked'] %}
     {% if owner_actions and lifecycle_active and ((operations_enabled and 'services' in host.capabilities) or lifecycle_available) %}
     <div class="v6-advanced-actions">

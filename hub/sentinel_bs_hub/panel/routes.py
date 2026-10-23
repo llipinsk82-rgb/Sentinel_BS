@@ -597,8 +597,17 @@ def build_panel_app(
             trusted_features = _nav_policy_features(
                 await _trusted_policy_snapshot(focus.host_id)
             )
+        raw_focus = _find_host(registry.public_hosts(), focus.host_id) if focus else None
+        selected_detail = (
+            build_host_view(
+                raw_focus,
+                jobs.list_recent(host_id=focus.host_id, limit=20),
+                audit.recent(host_id=focus.host_id, limit=20),
+            ) if raw_focus is not None and focus is not None and focus.telemetry_state == "fresh" else None
+        )
         return {
             "view": view,
+            "selected_detail": selected_detail,
             "owner_actions": owner,
             "operations_enabled": operations_enabled,
             "nav_policy_features": trusted_features,

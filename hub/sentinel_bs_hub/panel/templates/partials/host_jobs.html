@@ -1,4 +1,5 @@
 <section class="host-overview">
+  {% if not embedded|default(false) %}
   <div class="host-overview-metrics" aria-label="Reported host resources">
     <article class="overview-metric">
       <span>Processor</span>
@@ -38,6 +39,7 @@
   {% endif %}
 
   </div>
+  {% endif %}
   <div class="host-overview-grid">
     <article class="overview-panel system-panel">
       <h2>System information</h2>

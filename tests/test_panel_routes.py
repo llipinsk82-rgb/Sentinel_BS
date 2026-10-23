@@ -497,3 +497,20 @@ def test_enroll_post_mints_one_short_lived_token_without_url_leak() -> None:
     assert f"--token {issuer.token}" not in response.text
     assert issuer.token not in str(response.request.url)
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_v63_fresh_host_renders_embedded_details_and_resource_dials(panel_fixture, monkeypatch):
+    from sentinel_bs_hub.panel import views
+
+    client, host_id = panel_fixture
+    monkeypatch.setattr(views, "_telemetry_freshness", lambda host, *, now: ("fresh", "Telemetry fresh"))
+    response = client.get(f"/?host={host_id}")
+    assert response.status_code == 200
+    assert 'id="host-details"' in response.text
+    assert 'class="v6-host-toolbar"' in response.text
+    assert 'class="v6-usage-ring v6-memory-ring"' in response.text
+    assert 'v6-storage-ring' in response.text
+    assert "System information" in response.text
+    assert "Policy summary" in response.text
+    assert "Recent activity" in response.text
+    assert "40.0 GiB" in response.text

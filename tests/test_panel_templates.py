@@ -340,3 +340,23 @@ def test_v62_host_detail_and_config_are_one_coherent_host_flow() -> None:
         assert 'href="{{ panel_base }}/hosts/{{ snapshot.host_id }}"' in source
     assert ".v6-config-header .button-link" in css
     assert ".v6-admin-actions" in css
+
+
+def test_v63_selected_host_details_are_embedded_in_fleet_view() -> None:
+    template = (PANEL_DIR / "templates" / "partials" / "dashboard.html").read_text(encoding="utf-8")
+    routes = (PANEL_DIR / "routes.py").read_text(encoding="utf-8")
+    assert 'selected_detail' in routes
+    assert 'view=selected_detail' in template
+    assert 'embedded=True' in template
+    assert 'Host details' in template
+    assert 'View config' in template and 'Edit config' in template
+    assert 'v6-storage-ring' in template and 'v6-memory-ring' in template
+    assert 'v6-usage-high' in template and 'v6-usage-critical' in template
+    assert 'v6-processor-tiles' not in template
+
+
+def test_v63_embedded_host_detail_skips_duplicate_metrics() -> None:
+    template = (PANEL_DIR / "templates" / "partials" / "host_jobs.html").read_text(encoding="utf-8")
+    assert '{% if not embedded|default(false) %}' in template
+    assert 'host-overview-grid' in template
+    assert 'recent-activity-card' in template
