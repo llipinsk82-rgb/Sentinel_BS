@@ -450,3 +450,15 @@ async def test_mutation_tool_accepts_optional_operation_key() -> None:
     )
     _content, structured = result
     assert structured == {"job_id": "job-exec", "operation_key": "chat-turn-123"}
+
+
+@pytest.mark.asyncio
+async def test_read_only_tool_annotations_are_exposed_by_mcp_schema() -> None:
+    tools = {tool.name: tool for tool in await build_mcp_server(DummyService()).list_tools()}
+    read_only = {"hosts_list", "host_capabilities", "host_read", "job_get", "audit_recent"}
+    assert set(tools) == EXPECTED_TOOLS
+    for name in read_only:
+        assert tools[name].annotations is not None
+        assert tools[name].annotations.readOnlyHint is True
+    for name in EXPECTED_TOOLS - read_only:
+        assert tools[name].annotations is None or tools[name].annotations.readOnlyHint is not True

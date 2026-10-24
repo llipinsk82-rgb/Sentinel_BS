@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import StrictInt
 
@@ -35,12 +36,12 @@ def build_mcp_server(
         transport_security=security,
     )
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def hosts_list() -> list[dict[str, object]]:
         """Requires sentinel:read. List enrolled hosts and current public runtime metadata."""
         return service.hosts_list()
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def host_capabilities(host_id: str) -> dict[str, object]:
         """Requires sentinel:read. Return public metadata and advertised capabilities for one host."""
         return service.host_capabilities(host_id)
@@ -74,7 +75,7 @@ def build_mcp_server(
             operation_key=operation_key,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def host_read(
         host_id: str,
         path: str,
@@ -192,12 +193,12 @@ def build_mcp_server(
             operation_key=operation_key,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def job_get(job_id: str) -> dict[str, object]:
         """Requires sentinel:read. Return current state and bounded output for a submitted job."""
         return service.job_get(job_id)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def audit_recent(
         host_id: str | None = None,
         operation: str | None = None,
