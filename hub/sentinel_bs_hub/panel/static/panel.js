@@ -51,6 +51,17 @@
       event.detail.isError = false;
     }
   });
+  document.body.addEventListener('htmx:beforeOnLoad', (event) => {
+    const xhr = event.detail && event.detail.xhr;
+    const trigger = event.detail && event.detail.elt ? event.detail.elt : event.target;
+    const form = trigger && trigger.closest && trigger.closest('[data-config-form]');
+    if (!form || !xhr || xhr.status < 200 || xhr.status >= 300) return;
+    const action = form.getAttribute('hx-post') || '';
+    if (!action.endsWith('/config/save') || !xhr.getResponseHeader('HX-Redirect')) return;
+    form.setAttribute('data-dirty-config', 'false');
+    const counter = form.querySelector('[data-dirty-count]');
+    if (counter) counter.textContent = '';
+  });
   document.body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail && event.detail.successful) clearWarning();
   });
