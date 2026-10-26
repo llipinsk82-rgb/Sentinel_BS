@@ -63,7 +63,7 @@ There is no persistent host-local tab strip. In particular, the normal UI does *
 
 The normal path is:
 
-`Hosts -> direct host action -> focused surface -> Back to Hosts`
+`Hosts -> select a host in the fleet -> inspect its details in the same right-hand pane -> View/Edit config or Activity when needed`
 
 ### Hosts
 
@@ -74,7 +74,7 @@ Hosts is the landing page and primary fleet view. Each host is one compact truth
 - `Edit config` when the Policy backend makes editing available
 - `…` for low-frequency lifecycle actions
 
-`Open host` is not a peer primary action. Host details remain available under overflow as a compatibility/low-frequency surface.
+Host details are embedded below the resource summary in the selected host's right-hand pane; the primary actions beside the host identity are `Host details`, `View config` and (for the authorized owner) `Edit config`. A separate legacy host-detail URL may remain for compatibility and admin confirmations, but the normal read-only overview does not require leaving the fleet.
 
 The native overflow menu exposes only real low-frequency lifecycle actions: `Restart agent`, `Update agent` when available, and `Revoke host`. Operations, Files, Services and Git remain backend/MCP capabilities for ChatGPT and are not normal product navigation.
 
@@ -121,7 +121,7 @@ Dark navy/charcoal surfaces, thin neutral borders and compact spacing are canoni
 
 Do not use:
 
-- gradients or glass effects;
+- oversized gradients or glass effects; subtle navy/teal surface gradients are allowed when they strengthen depth without reducing density;
 - large hero KPI cards;
 - decorative charts or fake history;
 - colored whole-card backgrounds for ordinary online state;
@@ -129,7 +129,7 @@ Do not use:
 - multiple nested navigation bars;
 - fake CPU utilization, fake 24h statistics or synthesized telemetry.
 
-CPU is a count unless a real utilization source exists. RAM/disk percentages may be derived only from current total/free telemetry. Missing or stale values remain explicitly unknown/stale.
+CPU is a count unless a real utilization source exists; never show invented CPU utilization. RAM/disk percentages may be derived only from current total/free telemetry. Display RAM and disk with matching compact radial indicators, threshold colors green below 75%, amber 75–89%, coral from 90%, and readable numeric values. Missing or stale values remain explicitly unknown/stale.
 
 ## Typography and technical data
 

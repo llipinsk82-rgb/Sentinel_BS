@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}View config: {{ snapshot.display_name }} · Sentinel_BS{% endblock %}
 {% block content %}
-<header class="config-header">
+<header class="config-header v6-config-header">
   <div>
-    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
+    <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}">← Back to host</a>
     <h1>View config — {{ snapshot.display_name }}</h1>
     <p class="muted mono">{{ snapshot.host_id }}</p>
   </div>

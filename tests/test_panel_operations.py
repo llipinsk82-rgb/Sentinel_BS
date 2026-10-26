@@ -917,20 +917,16 @@ def test_host_scoped_post_returns_to_same_surface_after_dispatch():
     assert [call[1] for call in operations.calls] == ["host_exec"]
 
 
-def test_host_detail_uses_simple_back_link_without_local_tab_strip():
+def test_v6_host_detail_links_only_to_trusted_scoped_tools():
     client = _client(subject="owner-sub", operations=RecordingOperations(), policy_backend=_policy_backend())
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
     assert "Back to Hosts" in response.text
     assert 'class="host-nav"' not in response.text
-    for path in (
-        "/hosts/host-alpha/operations",
-        "/hosts/host-alpha/files",
-        "/hosts/host-alpha/services",
-        "/hosts/host-alpha/git",
-        "/policy/host-alpha/commands",
-    ):
-        assert path not in response.text
+    assert 'class="v6-host-sidebar"' in response.text
+    for route in ("operations", "files", "services", "git"):
+        assert f"/hosts/host-alpha/{route}" in response.text
+    assert "/policy/host-alpha/commands" not in response.text
 
 
 def test_scoped_operations_uses_simple_host_header_without_local_tabs():
@@ -1202,33 +1198,32 @@ def test_host_targeted_service_post_cannot_strip_context_to_bypass_trusted_featu
     assert operations.calls == []
 
 
-def test_host_detail_does_not_reintroduce_tabs_or_attest_unused_policy_state():
+def test_v6_host_detail_attests_selected_policy_and_hides_unavailable_features():
     backend = _policy_backend(feature_overrides={"files": False})
     client = _client(
         subject="owner-sub",
-        operations=RecordingOperations(),
-        policy_backend=backend,
+        operations=RecordingOperations(), policy_backend=backend,
     )
     response = client.get("/hosts/host-alpha")
     assert response.status_code == 200
-    assert backend.snapshot_calls == 0
+    assert backend.snapshot_calls == 1
     assert 'class="host-nav"' not in response.text
-    assert "/hosts/host-alpha/services" not in response.text
-    assert "/hosts/host-alpha/git" not in response.text
+    assert "/hosts/host-alpha/files" not in response.text
+    assert "/hosts/host-alpha/services" in response.text
+    assert "/hosts/host-alpha/git" in response.text
 
 
-def test_dashboard_never_exposes_specialist_tool_navigation():
+def test_v6_dashboard_shows_only_trusted_specialist_shortcuts():
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
         policy_backend=_policy_backend(),
     )
-
     response = client.get("/")
-
     assert response.status_code == 200
-    for route in ("operations", "files", "services", "git"):
-        assert f"/hosts/host-alpha/{route}" not in response.text
+    for route in ("files", "services", "git"):
+        assert f"/hosts/host-alpha/{route}" in response.text
+    assert "/hosts/host-alpha/operations" not in response.text
 
 
 def test_dashboard_stays_clean_when_trusted_policy_is_unavailable():
@@ -1245,23 +1240,22 @@ def test_dashboard_stays_clean_when_trusted_policy_is_unavailable():
         assert f"/hosts/host-alpha/{route}" not in response.text
 
 
-def test_dashboard_and_fragment_do_not_attest_policy_for_hidden_specialist_links():
+def test_v6_dashboard_and_fragment_use_trusted_selected_host_policy():
     backend = _policy_backend()
     client = _client(
         subject="owner-sub",
         operations=RecordingOperations(),
         policy_backend=backend,
     )
-
     dashboard = client.get("/")
     fragment = client.get("/fragments/dashboard")
-
     assert dashboard.status_code == 200
     assert fragment.status_code == 200
-    assert backend.snapshot_calls == 0
+    assert backend.snapshot_calls == 2  # one selected host, each request
     for response in (dashboard, fragment):
-        for route in ("operations", "files", "services", "git"):
-            assert f"/hosts/host-alpha/{route}" not in response.text
+        for route in ("files", "services", "git"):
+            assert f"/hosts/host-alpha/{route}" in response.text
+        assert "nav_policy_features" not in response.text
 
 
 def test_scoped_operations_exposes_only_trusted_specialist_tool_links():

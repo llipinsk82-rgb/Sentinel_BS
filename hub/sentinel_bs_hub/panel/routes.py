@@ -580,14 +580,43 @@ def build_panel_app(
         )
         return _with_security_headers(response)
 
+    async def _v6_dashboard_context(request: Request) -> dict[str, object]:
+        # Inspect only the selected host's trusted policy, never grant tools
+        # from untrusted agent-advertised capabilities alone.
+        view = build_dashboard_view(registry.public_hosts(), jobs.list_recent(limit=100))
+        requested = request.query_params.get("host", "")
+        focus = next((h for h in view.hosts if h.host_id == requested), None)
+        if focus is None:
+            focus = next((h for h in view.hosts if h.status == "online"), None)
+        if focus is None and view.hosts:
+            focus = view.hosts[0]
+        owner = _owner_actions_allowed(request)
+        operations_enabled = owner and app.state.operations_service is not None
+        trusted_features: frozenset[str] = frozenset()
+        if operations_enabled and focus is not None:
+            trusted_features = _nav_policy_features(
+                await _trusted_policy_snapshot(focus.host_id)
+            )
+        raw_focus = _find_host(registry.public_hosts(), focus.host_id) if focus else None
+        selected_detail = (
+            build_host_view(
+                raw_focus,
+                jobs.list_recent(host_id=focus.host_id, limit=20),
+                audit.recent(host_id=focus.host_id, limit=20),
+            ) if raw_focus is not None and focus is not None and focus.telemetry_state == "fresh" else None
+        )
+        return {
+            "view": view,
+            "selected_detail": selected_detail,
+            "owner_actions": owner,
+            "operations_enabled": operations_enabled,
+            "nav_policy_features": trusted_features,
+        }
+
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
-        hosts = registry.public_hosts()
-        view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
         return _TEMPLATES.TemplateResponse(
-            request,
-            "dashboard.html",
-            {"view": view, "owner_actions": _owner_actions_allowed(request)},
+            request, "dashboard.html", await _v6_dashboard_context(request)
         )
 
     @app.get("/enroll", response_class=HTMLResponse)
@@ -699,6 +728,15 @@ def build_panel_app(
             "host_detail.html",
             {
                 "view": view,
+                "owner_actions": owner_actions,
+                "nav_policy_features": (
+                    _nav_policy_features(await _trusted_policy_snapshot(host_id))
+                    if owner_actions and app.state.operations_service is not None
+                    else frozenset()
+                ),
+                "operations_enabled": (
+                    owner_actions and app.state.operations_service is not None
+                ),
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
@@ -1576,12 +1614,8 @@ def build_panel_app(
 
     @app.get("/fragments/dashboard", response_class=HTMLResponse)
     async def dashboard_fragment(request: Request):
-        hosts = registry.public_hosts()
-        view = build_dashboard_view(hosts, jobs.list_recent(limit=100))
         return _TEMPLATES.TemplateResponse(
-            request,
-            "partials/dashboard.html",
-            {"view": view, "owner_actions": _owner_actions_allowed(request)},
+            request, "partials/dashboard.html", await _v6_dashboard_context(request)
         )
 
     @app.get("/fragments/jobs", response_class=HTMLResponse)
