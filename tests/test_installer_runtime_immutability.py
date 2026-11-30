@@ -1,3 +1,10 @@
+import os
+
+import pytest
+
+if os.name == "nt":
+    pytest.skip("Linux systemd installer", allow_module_level=True)
+
 from pathlib import Path
 
 import tools.install as installer

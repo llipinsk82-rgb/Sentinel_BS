@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
+import sys
 import subprocess
 import tarfile
 import zipfile
@@ -11,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_built_wheel_contains_panel_templates_and_static_assets(tmp_path) -> None:
-    builder = shutil.which("python3")
-    assert builder is not None
+    builder = sys.executable
     subprocess.run(
         [builder, "-c", "import setuptools.build_meta"],
         check=True,

@@ -1,7 +1,12 @@
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="Linux standalone installer")
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+if os.name == "nt":
+    pytest.skip("Linux systemd installer", allow_module_level=True)
+
 from tools.install import InstallError, install_release, rollback_release
 from sentinel_bs_agent.identity import AgentIdentityFile, save_identity
 from tools.sentinel_bs_release import write_manifest

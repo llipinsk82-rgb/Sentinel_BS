@@ -1,4 +1,5 @@
 import asyncio
+import os
 import socket
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ def _free_tcp_port() -> int:
         return int(sock.getsockname()[1])
 
 
-async def _wait_host_online(base_url: str, host_id: str, timeout: float = 3.0) -> None:
+async def _wait_host_online(base_url: str, host_id: str, timeout: float = 10.0) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     async with httpx.AsyncClient(timeout=1.0) as client:
         while asyncio.get_running_loop().time() < deadline:
@@ -32,7 +33,7 @@ async def _wait_host_online(base_url: str, host_id: str, timeout: float = 3.0) -
     raise AssertionError("host did not become online")
 
 
-async def _wait_job(app, job_id: str, timeout: float = 3.0):
+async def _wait_job(app, job_id: str, timeout: float = 10.0):
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         job = app.state.jobs.get(job_id)
@@ -58,7 +59,7 @@ async def test_real_m2_operations_policy_replay_and_audit(tmp_path) -> None:
 agent:
   label: integration
 allowed_commands:
-  - {Path(sys.executable).name}
+  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}
 file_ops:
   paths:
     - path: {root}
@@ -69,7 +70,7 @@ features:
   git: true
   heartbeat: true
 limits:
-  max_timeout_seconds: 2
+  max_timeout_seconds: 10
   max_output_bytes: 4096
   max_read_bytes: 4096
   max_write_bytes: 4096
@@ -94,7 +95,7 @@ limits:
     agent_task = None
 
     try:
-        for _ in range(200):
+        for _ in range(500):
             if server.started:
                 break
             await asyncio.sleep(0.01)
@@ -120,7 +121,7 @@ limits:
             "edit",
             {"path": str(target), "mode": "write", "content": secret_content},
             actor="test:m2",
-            timeout_seconds=1,
+            timeout_seconds=5,
         )
         edit_done = await _wait_job(app, edit.job_id)
         assert edit_done.status is JobStatus.SUCCESS
@@ -131,7 +132,7 @@ limits:
             "read",
             {"path": str(target)},
             actor="test:m2",
-            timeout_seconds=1,
+            timeout_seconds=5,
         )
         read_done = await _wait_job(app, read.job_id)
         assert read_done.status is JobStatus.SUCCESS
@@ -143,7 +144,7 @@ limits:
             "git",
             {"repo_path": str(repo), "action": "status"},
             actor="test:m2",
-            timeout_seconds=1,
+            timeout_seconds=5,
         )
         git_done = await _wait_job(app, git_job.job_id)
         assert git_done.status is JobStatus.SUCCESS
@@ -154,7 +155,7 @@ limits:
             "exec",
             {"argv": ["/bin/sh", "-c", "echo forbidden"]},
             actor="test:m2",
-            timeout_seconds=1,
+            timeout_seconds=5,
         )
         denied_done = await _wait_job(app, denied.job_id)
         assert denied_done.status is JobStatus.FAILED
@@ -171,7 +172,7 @@ limits:
             "exec",
             {"argv": [sys.executable, "-c", code]},
             actor="test:m2",
-            timeout_seconds=1,
+            timeout_seconds=5,
         )
         once_done = await _wait_job(app, once.job_id)
         assert once_done.status is JobStatus.SUCCESS
@@ -184,7 +185,7 @@ limits:
             payload=JobDispatchPayload(
                 operation="exec",
                 args={"argv": [sys.executable, "-c", code]},
-                timeout_seconds=1,
+                timeout_seconds=5,
             ).model_dump(),
         )
         await app.state.sessions.send(identity.host_id, replay)

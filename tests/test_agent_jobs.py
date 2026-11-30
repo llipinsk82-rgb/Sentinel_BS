@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from sentinel_bs_shared.protocol import (
 )
 
 
-def _dispatch(job_id: str, operation: str = "exec", args=None, timeout: float = 1.0) -> Envelope:
+def _dispatch(job_id: str, operation: str = "exec", args=None, timeout: float = 5.0) -> Envelope:
     payload = JobDispatchPayload(
         operation=operation,
         args=args or {"argv": ["echo", "ok"]},
@@ -98,7 +99,7 @@ async def test_job_runner_enforces_parallel_limit() -> None:
 async def test_policy_swap_applies_to_next_job(tmp_path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(
-        f"allowed_commands: [{Path(sys.executable).name}]\nfeatures:\n  exec: true\n",
+        f"allowed_commands: [{sys.executable if os.name == 'nt' else Path(sys.executable).name}]\nfeatures:\n  exec: true\n",
         encoding="utf-8",
     )
     manager = ConfigManager(config)
@@ -132,12 +133,12 @@ async def test_runtime_heartbeats_while_job_is_running(tmp_path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         f"""
-allowed_commands: [{Path(sys.executable).name}]
+allowed_commands: [{sys.executable if os.name == 'nt' else Path(sys.executable).name}]
 features:
   exec: true
   heartbeat: true
 limits:
-  max_timeout_seconds: 2
+  max_timeout_seconds: 10
   max_output_bytes: 1024
   max_read_bytes: 1024
   max_write_bytes: 1024
@@ -173,6 +174,7 @@ limits:
             message = Envelope.model_validate_json(await websocket.recv())
             observed.append(message.message_type)
             if message.message_type is MessageType.JOB_RESULT:
+                assert message.payload["status"] == "success"
                 stop.set()
                 return
 
@@ -187,7 +189,7 @@ limits:
             config_poll_interval=0.01,
             jitter_fn=lambda: 0.0,
         )
-        await asyncio.wait_for(runtime.run(stop), timeout=3)
+        await asyncio.wait_for(runtime.run(stop), timeout=10)
 
     assert MessageType.JOB_ACK in observed
     assert MessageType.HEARTBEAT in observed

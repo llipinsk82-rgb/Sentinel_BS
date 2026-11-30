@@ -1,6 +1,9 @@
+import os
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="Linux production profiles")
 
 from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_agent.policy import PolicyDenied

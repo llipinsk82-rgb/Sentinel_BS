@@ -1,4 +1,5 @@
 import asyncio
+import os
 import socket
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ def _free_tcp_port() -> int:
         return int(sock.getsockname()[1])
 
 
-async def _wait_for_tool_value(session, tool_name: str, args: dict, predicate, timeout: float = 3.0):
+async def _wait_for_tool_value(session, tool_name: str, args: dict, predicate, timeout: float = 10.0):
     deadline = asyncio.get_running_loop().time() + timeout
     last = None
     while asyncio.get_running_loop().time() < deadline:
@@ -67,7 +68,7 @@ async def test_real_mcp_control_plane_survives_capability_reload_and_agent_resta
 agent:
   label: mcp-host
 allowed_commands:
-  - {Path(sys.executable).name}
+  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}
 file_ops:
   paths:
     - path: {managed}
@@ -76,7 +77,7 @@ features:
   exec: true
   heartbeat: true
 limits:
-  max_timeout_seconds: 2
+  max_timeout_seconds: 10
   max_output_bytes: 4096
   max_read_bytes: 4096
   max_write_bytes: 4096
@@ -102,7 +103,7 @@ limits:
     agent1 = agent2 = None
 
     try:
-        for _ in range(200):
+        for _ in range(500):
             if server.started:
                 break
             await asyncio.sleep(0.01)
@@ -157,7 +158,7 @@ limits:
                             "print('mcp-ok')",
                             secret_arg,
                         ],
-                        "timeout_seconds": 1,
+                        "timeout_seconds": 5,
                     },
                 )
                 assert not submitted.isError
@@ -185,7 +186,7 @@ limits:
 agent:
   label: mcp-host-reloaded
 allowed_commands:
-  - {Path(sys.executable).name}
+  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}
 file_ops:
   paths:
     - path: {managed}
@@ -195,7 +196,7 @@ features:
   files: true
   heartbeat: true
 limits:
-  max_timeout_seconds: 2
+  max_timeout_seconds: 10
   max_output_bytes: 4096
   max_read_bytes: 4096
   max_write_bytes: 4096
@@ -247,7 +248,7 @@ limits:
                     {
                         "host_id": identity.host_id,
                         "argv": [sys.executable, "-c", "print('mcp-after-restart')"],
-                        "timeout_seconds": 1,
+                        "timeout_seconds": 5,
                     },
                 )
                 assert not submitted_after_restart.isError

@@ -1,3 +1,4 @@
+import os
 import tarfile
 from pathlib import Path
 
@@ -29,6 +30,7 @@ def _fixture_bundle(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_roundtrip_tracks_hash_modes_and_symlinks(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     release_id = "a" * 40
@@ -43,6 +45,7 @@ def test_manifest_roundtrip_tracks_hash_modes_and_symlinks(tmp_path) -> None:
     assert manifest["files"]["runtime/bin/python"]["target"] == "python3.12"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_detects_tamper_and_unlisted_file(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     write_manifest(root, release_id="b" * 40)
@@ -57,6 +60,7 @@ def test_manifest_detects_tamper_and_unlisted_file(tmp_path) -> None:
         verify_manifest(root)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_rejects_symlink_escape(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     (root / "runtime/bin/bad").symlink_to("../../../../etc/passwd")
@@ -65,6 +69,7 @@ def test_manifest_rejects_symlink_escape(tmp_path) -> None:
         write_manifest(root, release_id="c" * 40)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_archive_has_one_safe_top_level_directory(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     write_manifest(root, release_id="d" * 40)
@@ -85,6 +90,7 @@ def test_release_id_must_be_full_git_sha(value: str) -> None:
         validate_release_id(value)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_archive_is_byte_for_byte_deterministic(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     write_manifest(root, release_id="e" * 40)
@@ -97,6 +103,7 @@ def test_archive_is_byte_for_byte_deterministic(tmp_path) -> None:
     assert first.read_bytes() == second.read_bytes()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_tracks_directory_modes_and_detects_directory_tamper(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     empty = root / "empty-dir"
@@ -112,6 +119,7 @@ def test_manifest_tracks_directory_modes_and_detects_directory_tamper(tmp_path) 
         verify_manifest(root)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_rejects_unlisted_empty_directory(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     write_manifest(root, release_id="1" * 40)
@@ -121,6 +129,7 @@ def test_manifest_rejects_unlisted_empty_directory(tmp_path) -> None:
         verify_manifest(root)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_rejects_special_files(tmp_path) -> None:
     import os
 
@@ -131,6 +140,7 @@ def test_manifest_rejects_special_files(tmp_path) -> None:
         write_manifest(root, release_id="2" * 40)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_file_must_be_regular_mode_0644_and_canonical(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     manifest_path = write_manifest(root, release_id="3" * 40)
@@ -146,6 +156,7 @@ def test_manifest_file_must_be_regular_mode_0644_and_canonical(tmp_path) -> None
         verify_manifest(root)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_manifest_file_symlink_is_rejected(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     manifest_path = write_manifest(root, release_id="4" * 40)
@@ -158,6 +169,7 @@ def test_manifest_file_symlink_is_rejected(tmp_path) -> None:
         verify_manifest(root)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_archive_top_level_directory_mode_is_normalized(tmp_path) -> None:
     root = _fixture_bundle(tmp_path)
     root.chmod(0o700)
@@ -171,6 +183,7 @@ def test_archive_top_level_directory_mode_is_normalized(tmp_path) -> None:
     assert top.mode == 0o755
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_archive_rejects_source_change_after_initial_verify(tmp_path, monkeypatch) -> None:
     import tools.sentinel_bs_release as release_module
 
@@ -195,6 +208,7 @@ def test_archive_rejects_source_change_after_initial_verify(tmp_path, monkeypatc
     assert not archive.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux release artifact uses POSIX modes and symlinks")
 def test_archive_rejects_snapshot_change_after_snapshot_verify(tmp_path, monkeypatch) -> None:
     import tools.sentinel_bs_release as release_module
 
