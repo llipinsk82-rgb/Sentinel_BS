@@ -1,4 +1,6 @@
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
 from websockets.asyncio.server import serve
@@ -216,7 +218,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "allowed_commands:\n"
-        "  - 'true'\n"
+        f"  - {Path(sys.executable).name}\n"
         "features:\n"
         "  exec: true\n"
         "  heartbeat: true\n"
@@ -249,7 +251,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
                 job_id="lkg-job",
                 payload={
                     "operation": "exec",
-                    "args": {"argv": ["true"]},
+                    "args": {"argv": [sys.executable, "-c", "pass"]},
                     "timeout_seconds": 1.0,
                 },
             ).model_dump_json()
@@ -283,4 +285,4 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
     assert results[-1].payload["status"] == "success"
     assert config.snapshot is not None
     assert config.snapshot.revision == 1
-    assert config.snapshot.policy.resolve_exec_rule(["true"]).command == "true"
+    assert config.snapshot.policy.resolve_exec_rule([sys.executable]).command == Path(sys.executable).name

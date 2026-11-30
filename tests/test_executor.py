@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -52,7 +53,7 @@ async def test_exec_runs_argv_without_shell(tmp_path) -> None:
     )
     assert result.status is ExecutionStatus.SUCCESS
     assert result.exit_code == 0
-    assert result.stdout == "ok\n"
+    assert result.stdout == "ok" + os.linesep
 
 
 @pytest.mark.asyncio
@@ -103,7 +104,7 @@ async def test_script_run_uses_authorized_interpreter(tmp_path) -> None:
         )
     )
     assert result.status is ExecutionStatus.SUCCESS
-    assert result.stdout == "script-ok\n"
+    assert result.stdout == "script-ok" + os.linesep
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,5 @@
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,9 +69,9 @@ features:
 async def test_agent_context_delegates_only_privileged_exec_and_service(tmp_path) -> None:
     policy = _manager(
         tmp_path,
-        """
+        f"""
 allowed_commands:
-  - echo
+  - {Path(sys.executable).name}
   - command: pct
     allowed_subcommands: [status]
     privileged: true
@@ -86,12 +88,12 @@ features:
     client = FakePrivilegedClient()
     executor = OperationExecutor(policy, privileged_client=client)
 
-    local = await executor.execute(OperationRequest("exec", {"argv": ["echo", "local"]}))
+    local = await executor.execute(OperationRequest("exec", {"argv": [sys.executable, "-c", "print('local')"]}))
     privileged = await executor.execute(OperationRequest("exec", {"argv": ["pct", "status", "100"]}))
     service = await executor.execute(OperationRequest("service", {"service": "app", "action": "restart"}))
 
     assert local.status is ExecutionStatus.SUCCESS
-    assert local.stdout == "local\n"
+    assert local.stdout == "local" + os.linesep
     assert privileged.stdout == "privileged-ok\n"
     assert service.stdout == "privileged-ok\n"
     assert [request.operation for request in client.requests] == ["exec", "service"]
