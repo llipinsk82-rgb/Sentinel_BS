@@ -46,6 +46,7 @@ from .panel.policy_security import PolicyManagerSecuritySettings
 from .panel.routes import build_panel_app
 from .policy_control import PolicyControlService
 from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
+from .ps4_mcp import PS4MCPSettings, PS4BearerMiddleware, PS4RejectOnAdminMiddleware, build_ps4_mcp_server
 from .registry import HostRegistry
 from .sessions import AgentSessionRegistry, SessionAlreadyConnected, SessionHandle
 from .storage import SQLiteStorage
@@ -263,6 +264,7 @@ def create_app(
     panel_access_verifier: CloudflareAccessVerifier | None = None,
     policy_authority_public_key: bytes | None = None,
     policy_security: PolicyManagerSecuritySettings | None = None,
+    ps4_mcp_settings: PS4MCPSettings | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -477,12 +479,21 @@ def create_app(
             oauth_verifier=oauth_verifier,
         )
 
+    mcp_http_app = PS4RejectOnAdminMiddleware(mcp_http_app)
+    ps4_server = (
+        build_ps4_mcp_server(ps4_mcp_settings, registry.public_hosts)
+        if ps4_mcp_settings is not None else None
+    )
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
         try:
-            async with mcp_server.session_manager.run():
+            async with contextlib.AsyncExitStack() as stack:
+                await stack.enter_async_context(mcp_server.session_manager.run())
+                if ps4_server is not None:
+                    await stack.enter_async_context(ps4_server.session_manager.run())
                 yield
         finally:
             for task in tuple(lifecycle_disconnect_tasks):
@@ -1164,6 +1175,12 @@ def create_app(
     # Keep this catch-all mount last so FastAPI HTTP/WebSocket routes above
     # retain priority. The child itself owns the exact /mcp route, which avoids
     # Starlette's /mcp -> /mcp/ redirect behavior.
+    if ps4_server is not None and ps4_mcp_settings is not None:
+        app.mount(
+            "/ps4",
+            PS4BearerMiddleware(ps4_server.streamable_http_app(), ps4_mcp_settings),
+            name="ps4-mcp",
+        )
     app.mount("/", mcp_http_app, name="mcp")
 
     return app
