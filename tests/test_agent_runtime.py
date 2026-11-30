@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -218,7 +219,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "allowed_commands:\n"
-        f"  - {Path(sys.executable).name}\n"
+        f"  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}\n"
         "features:\n"
         "  exec: true\n"
         "  heartbeat: true\n"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from .policy import (
     LocalPolicy,
     PolicyLimits,
     ServiceRule,
+    trusted_windows_executable,
 )
 
 
@@ -155,7 +157,18 @@ class ConfigManager:
                 raise ConfigError("invalid command rule")
             if not command:
                 raise ConfigError("command must not be blank")
-            command = Path(command).name
+            candidate = Path(command)
+            executable_path = None
+            if os.name == "nt":
+                if candidate.is_absolute():
+                    executable_path = str(candidate.resolve(strict=False))
+                elif candidate.name != command:
+                    raise ConfigError("relative Windows command path is forbidden")
+                else:
+                    executable_path = trusted_windows_executable(command)
+                command = candidate.name.casefold()
+            else:
+                command = candidate.name
             if command in seen:
                 raise ConfigError("duplicate command rule")
             seen.add(command)
@@ -164,6 +177,7 @@ class ConfigManager:
                     command=command,
                     allowed_subcommands=allowed,
                     privileged=privileged,
+                    executable_path=executable_path,
                 )
             )
         return rules

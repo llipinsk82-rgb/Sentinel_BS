@@ -1,8 +1,51 @@
 from __future__ import annotations
 
+import os
+import shutil
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
+
+
+def trusted_windows_executable(command: str) -> str | None:
+    """Resolve a bare Windows name only within system/admin-owned install roots.
+
+    Explicit absolute allowlist entries are handled by ConfigManager.
+    The installer must ensure these roots and its PATH are admin-controlled.
+    """
+    if os.name != "nt" or Path(command).name != command:
+        return None
+    system_root = os.environ.get("SystemRoot")
+    windows = Path(system_root).resolve(strict=False) if system_root else None
+    roots = [
+        Path(value).resolve(strict=False)
+        for value in (
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+        )
+        if value and Path(value).is_absolute()
+    ]
+    if windows is not None:
+        roots.extend((windows / "System32", windows / "SysWOW64"))
+
+    def trusted_directory(directory: Path) -> bool:
+        return directory == windows or any(directory.is_relative_to(root) for root in roots)
+
+    entries = [
+        entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and Path(entry).is_absolute()
+        and trusted_directory(Path(entry).resolve(strict=False))
+    ]
+    found = shutil.which(command, path=os.pathsep.join(entries))
+    if found is None:
+        return None
+    resolved = Path(found).resolve(strict=False)
+    if not trusted_directory(resolved.parent):
+        return None
+    if resolved.suffix.lower() not in {".exe", ".com"}:
+        return None
+    return str(resolved)
 
 
 class PolicyDenied(PermissionError):
@@ -14,9 +57,10 @@ class CommandRule:
     command: str
     allowed_subcommands: frozenset[str] | None = None
     privileged: bool = False
+    executable_path: str | None = None
 
     def canonical(self) -> dict[str, object]:
-        return {
+        result = {
             "command": self.command,
             "allowed_subcommands": (
                 sorted(self.allowed_subcommands)
@@ -25,6 +69,9 @@ class CommandRule:
             ),
             "privileged": self.privileged,
         }
+        if self.executable_path is not None:
+            result["executable_path"] = self.executable_path
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,9 +148,8 @@ class LocalPolicy:
         values = list(argv)
         if not values or not values[0].strip():
             raise PolicyDenied("empty command")
-        command = Path(values[0]).name
         for rule in self.command_rules:
-            if rule.command != command:
+            if not self._matches_command(rule, values[0]):
                 continue
             if rule.allowed_subcommands is None:
                 return rule
@@ -115,16 +161,35 @@ class LocalPolicy:
     def authorize_exec(self, argv: Iterable[str]) -> None:
         self.resolve_exec_rule(argv)
 
-    def authorize_script(self, interpreter: str) -> None:
+    def authorize_script(self, interpreter: str) -> CommandRule:
         self.require_capability("script_run")
-        command = Path(interpreter).name
         for rule in self.command_rules:
-            if rule.command != command or rule.allowed_subcommands is not None:
+            if not self._matches_command(rule, interpreter) or rule.allowed_subcommands is not None:
                 continue
             if rule.privileged:
                 raise PolicyDenied("privileged script_run denied")
-            return
+            return rule
         raise PolicyDenied("interpreter denied")
+
+    @staticmethod
+    def _matches_command(rule: CommandRule, value: str) -> bool:
+        candidate = Path(value)
+        if os.name != "nt":
+            return candidate.name == rule.command
+        if candidate.name.casefold() != rule.command.casefold():
+            return False
+        if candidate.is_absolute():
+            if rule.executable_path is None:
+                raise PolicyDenied("command path denied")
+            try:
+                resolved = candidate.resolve(strict=False)
+            except OSError as exc:
+                raise PolicyDenied("command path resolution failed") from exc
+            if resolved != Path(rule.executable_path):
+                raise PolicyDenied("command path denied")
+        elif value != candidate.name:
+            raise PolicyDenied("relative command path denied")
+        return True
 
     def authorize_read(self, path: str | Path) -> Path:
         self.require_capability("files")

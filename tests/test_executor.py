@@ -16,7 +16,7 @@ def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 10):
     config.write_text(
         f"""
 allowed_commands:
-  - {Path(sys.executable).name}
+  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}
 file_ops:
   paths:
     - path: {root}

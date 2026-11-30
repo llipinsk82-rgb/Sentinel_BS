@@ -12,7 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from .policy import LocalPolicy, PolicyDenied
+from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable
 
 
 class ExecutionStatus(StrEnum):
@@ -140,6 +140,10 @@ class OperationExecutor:
         )
         if routed is not None:
             return routed
+        if os.name == "nt":
+            if rule.executable_path is None:
+                return self._failure_result("not_found", started, stderr="Windows command requires an approved executable path")
+            argv = [rule.executable_path, *argv[1:]]
         return await self._run_process(
             argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
         )
@@ -156,8 +160,10 @@ class OperationExecutor:
         encoded = content.encode("utf-8")
         if len(encoded) > self.policy.limits.max_write_bytes:
             return self._failure_result("input_too_large", started)
-        self.policy.authorize_script(interpreter)
-        argv = [interpreter]
+        rule = self.policy.authorize_script(interpreter)
+        if os.name == "nt" and rule.executable_path is None:
+            return self._failure_result("not_found", started, stderr="Windows interpreter requires an approved executable path")
+        argv = [rule.executable_path or interpreter]
         if os.name == "nt" and Path(interpreter).name.lower() in {
             "powershell", "powershell.exe", "pwsh", "pwsh.exe",
         }:
@@ -260,7 +266,12 @@ class OperationExecutor:
         if not isinstance(repo_path, str) or not isinstance(action, str):
             raise ValueError("git repo_path/action are required")
         repo = self.policy.authorize_git(repo_path, action)
-        base = ["git", "-C", str(repo)]
+        git = "git"
+        if os.name == "nt":
+            git = trusted_windows_executable("git.exe")
+            if git is None:
+                return self._failure_result("not_found", started, stderr="trusted Windows Git executable not found")
+        base = [git, "-C", str(repo)]
 
         if action == "status":
             argv = base + ["status", "--short"]

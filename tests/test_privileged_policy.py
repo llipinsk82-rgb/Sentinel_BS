@@ -71,7 +71,7 @@ async def test_agent_context_delegates_only_privileged_exec_and_service(tmp_path
         tmp_path,
         f"""
 allowed_commands:
-  - {Path(sys.executable).name}
+  - {sys.executable if os.name == 'nt' else Path(sys.executable).name}
   - command: pct
     allowed_subcommands: [status]
     privileged: true
