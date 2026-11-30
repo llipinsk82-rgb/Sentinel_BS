@@ -19,7 +19,7 @@ from tools.build_release import current_git_sha, ensure_source_matches_release, 
 
 RUNTIME_VERSION = "3.13.16"
 RUNTIME_SHA256 = "97dae5274cc54867065e8d5a3226e48c35017ed332a0fdb0e27d5b5821961297"
-RUNTIME_URL = f"https://www.python.org/ftp/python/{RUNTIME_VERSION}/python-{RUNTIME_VERSION}-embeddable-amd64.zip"
+RUNTIME_URL = f"https://www.python.org/ftp/python/{RUNTIME_VERSION}/python-{RUNTIME_VERSION}-embed-amd64.zip"
 
 
 def sha256(path: Path) -> str:
