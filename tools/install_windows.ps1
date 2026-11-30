@@ -222,12 +222,24 @@ function Service-Command($Release, [string]$WsUrl) {
     '"{0}" -I -B -m sentinel_bs_agent.windows.windows_service_host --service-name {1} --identity-path "{2}" --config-path "{3}" --hub-ws-url "{4}" --log-path "{5}"' -f $python,$Name,$Identity,$ConfigPath,$WsUrl,$LogPath
 }
 function Save-State($State) {
-    $tmp = $StatePath + '.new'
-    $State | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    if (Test-Path -LiteralPath $StatePath) {
-        [IO.File]::Replace($tmp, $StatePath, $null)
-    } else {
-        Move-Item -LiteralPath $tmp -Destination $StatePath
+    $dir = Split-Path -Parent $StatePath
+    $nonce = [Guid]::NewGuid().ToString('N')
+    $tmp = Join-Path $dir ('.install-state-' + $nonce + '.new')
+    $backup = Join-Path $dir ('install-state-' + $nonce + '.bak')
+    try {
+        $State | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tmp -Encoding UTF8
+        if (Test-Path -LiteralPath $StatePath) {
+            Assert-NotReparse $StatePath
+            # Windows PowerShell 5.1 converts $null in the string overload to
+            # an empty path. Supply a real, unique backup in the protected root.
+            [IO.File]::Replace($tmp, $StatePath, $backup)
+        } else {
+            Move-Item -LiteralPath $tmp -Destination $StatePath
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force
+        }
     }
 }
 function Validate-Config($Release) {

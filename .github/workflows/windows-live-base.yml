@@ -67,6 +67,9 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -e ".[dev]"
+      - name: Atomic installer state regression
+        shell: powershell
+        run: '& tools/test_windows_state.ps1'
       - name: Build portable Windows ZIP
         shell: powershell
         run: python -m tools.build_windows_release --output "$env:RUNNER_TEMP\sentinel-bs-release"
