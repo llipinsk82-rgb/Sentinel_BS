@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_bs_agent.identity import AgentIdentityFile, load_identity
+from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
 from sentinel_bs_agent.main import enroll_identity, resolve_run_identity
 
 
@@ -33,7 +33,7 @@ async def test_explicit_enrollment_writes_identity_without_enrollment_input(tmp_
 @pytest.mark.asyncio
 async def test_enrollment_refuses_to_overwrite_existing_identity(tmp_path) -> None:
     path = tmp_path / "identity.json"
-    path.write_text('{"host_id":"existing","credential":"keep-value"}', encoding="utf-8")
+    save_identity(path, AgentIdentityFile("existing", "keep-value"))
 
     async def must_not_run(*args, **kwargs):
         raise AssertionError("enrollment called despite existing identity")
@@ -56,5 +56,5 @@ def test_run_requires_preexisting_identity(tmp_path) -> None:
         resolve_run_identity(missing)
 
     existing = tmp_path / "identity.json"
-    existing.write_text('{"host_id":"host-1","credential":"value-1"}', encoding="utf-8")
+    save_identity(existing, AgentIdentityFile("host-1", "value-1"))
     assert resolve_run_identity(existing) == AgentIdentityFile("host-1", "value-1")

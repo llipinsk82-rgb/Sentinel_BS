@@ -25,6 +25,10 @@ def load_identity(path: str | Path) -> AgentIdentityFile | None:
     if not identity_path.exists():
         return None
     try:
+        if os.name == "nt":
+            from .windows_acl import verify_identity_file
+
+            verify_identity_file(identity_path)
         payload = json.loads(identity_path.read_text(encoding="utf-8"))
         return AgentIdentityFile(
             host_id=str(payload["host_id"]),
@@ -45,6 +49,10 @@ def save_identity(path: str | Path, identity: AgentIdentityFile) -> None:
     temp_path = Path(temp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if os.name == "nt":
+                from .windows_acl import protect_identity_file
+
+                protect_identity_file(temp_path)
             json.dump(
                 {"host_id": identity.host_id, "credential": identity.credential},
                 handle,
@@ -52,9 +60,15 @@ def save_identity(path: str | Path, identity: AgentIdentityFile) -> None:
             )
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp_path, 0o600)
+        if os.name != "nt":
+            os.chmod(temp_path, 0o600)
         os.replace(temp_path, identity_path)
-        os.chmod(identity_path, 0o600)
+        if os.name == "nt":
+            from .windows_acl import verify_identity_file
+
+            verify_identity_file(identity_path)
+        else:
+            os.chmod(identity_path, 0o600)
     finally:
         if temp_path.exists():
             temp_path.unlink()

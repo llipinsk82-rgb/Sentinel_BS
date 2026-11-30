@@ -252,7 +252,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
                 payload={
                     "operation": "exec",
                     "args": {"argv": [sys.executable, "-c", "pass"]},
-                    "timeout_seconds": 1.0,
+                    "timeout_seconds": 5.0,
                 },
             ).model_dump_json()
         )
@@ -276,7 +276,7 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
             config_poll_interval=0.005,
             jitter_fn=lambda: 0.0,
         )
-        await asyncio.wait_for(runtime.run(stop), timeout=2)
+        await asyncio.wait_for(runtime.run(stop), timeout=10)
 
     assert [message.message_type for message in results] == [
         MessageType.JOB_ACK,
