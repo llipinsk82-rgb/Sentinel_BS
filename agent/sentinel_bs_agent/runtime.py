@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -15,7 +16,7 @@ from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, MessageType
 from . import __version__
 from .client import AgentClient, AgentIdentity
 from .config import AgentConfigSnapshot, ConfigError, ConfigManager
-from .executor import OperationExecutor
+from .executor import OperationExecutor, PrivilegedClient
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
 from .privileged import UnixPrivilegedClient
@@ -85,7 +86,7 @@ class AgentRuntime:
         jitter_fn: Callable[[], float] | None = None,
         backoff_sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
-        privileged_client: UnixPrivilegedClient | None = None,
+        privileged_client: PrivilegedClient | None = None,
     ) -> None:
         if heartbeat_interval <= 0 or config_poll_interval <= 0 or max_backoff <= 0:
             raise ValueError("runtime intervals must be positive")
@@ -99,7 +100,9 @@ class AgentRuntime:
         self.jitter_fn = jitter_fn or (lambda: random.uniform(0.0, 0.25))
         self.backoff_sleep_fn = backoff_sleep_fn
         self.monotonic_fn = monotonic_fn
-        self.privileged_client = privileged_client or UnixPrivilegedClient()
+        self.privileged_client = privileged_client
+        if self.privileged_client is None and os.name != "nt":
+            self.privileged_client = UnixPrivilegedClient()
         self._session_ready = False
         self._job_runner: AgentJobRunner | None = None
 

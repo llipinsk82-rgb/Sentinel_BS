@@ -9,7 +9,7 @@ from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_agent.executor import ExecutionStatus, OperationExecutor, OperationRequest
 
 
-def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 2):
+def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 10):
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)
     config = tmp_path / "config.yaml"
@@ -150,7 +150,12 @@ async def test_service_uses_logical_mapping(tmp_path, monkeypatch) -> None:
         OperationRequest("service", {"service": "demo", "action": "status"})
     )
     assert result.status is ExecutionStatus.SUCCESS
-    assert seen == [["systemctl", "status", "demo.service"]]
+    if os.name == "nt":
+        assert seen[0][0] == sys._base_executable
+        assert Path(seen[0][3]).name == "windows_services.py"
+        assert seen[0][-2:] == ["status", "demo.service"]
+    else:
+        assert seen == [["systemctl", "status", "demo.service"]]
 
 
 @pytest.mark.asyncio
@@ -179,13 +184,14 @@ async def test_git_supports_safe_actions_and_denies_dangerous(tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_termination_cleans_up_descendant_process(tmp_path, cancel) -> None:
-    policy, root = _policy(tmp_path, timeout=5)
+    policy, root = _policy(tmp_path, timeout=15)
     started = root / "child-started"
     survived = root / "child-survived"
+    release = root / "child-release"
     child = (
         "import pathlib,sys,time;"
         "pathlib.Path(sys.argv[1]).touch();"
-        "time.sleep(3);"
+        "exec(\"while not pathlib.Path(sys.argv[3]).exists(): time.sleep(0.02)\");"
         "pathlib.Path(sys.argv[2]).touch()"
     )
     parent = "import subprocess,sys; subprocess.run(sys.argv[1:], check=True)"
@@ -194,13 +200,13 @@ async def test_termination_cleans_up_descendant_process(tmp_path, cancel) -> Non
             "exec",
             {"argv": [
                 sys.executable, "-c", parent, sys.executable, "-c", child,
-                str(started), str(survived),
+                str(started), str(survived), str(release),
             ]},
-            timeout_seconds=2 if not cancel else 5,
+            timeout_seconds=6 if not cancel else 15,
         )
     ))
     try:
-        async with asyncio.timeout(1.5):
+        async with asyncio.timeout(5):
             while not started.exists():
                 await asyncio.sleep(0.02)
         if cancel:
@@ -209,9 +215,53 @@ async def test_termination_cleans_up_descendant_process(tmp_path, cancel) -> Non
                 await task
         else:
             assert (await task).status is ExecutionStatus.TIMED_OUT
-        await asyncio.sleep(3.1)
+        release.touch()
+        await asyncio.sleep(2)
         assert not survived.exists(), "descendant survived process termination"
     finally:
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows SCM regression")
+@pytest.mark.asyncio
+async def test_windows_native_service_status_and_policy(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("""
+services:
+  eventlog:
+    unit: EventLog
+    actions: [status, is-active]
+features:
+  services: true
+""", encoding="utf-8")
+    executor = OperationExecutor(ConfigManager(config).load().policy)
+    status = await executor.execute(OperationRequest(
+        "service", {"service": "eventlog", "action": "status"}, timeout_seconds=10))
+    assert status.status is ExecutionStatus.SUCCESS, status.stderr
+    assert status.stdout.strip() == "running"
+    active = await executor.execute(OperationRequest(
+        "service", {"service": "eventlog", "action": "is-active"}, timeout_seconds=10))
+    assert active.status is ExecutionStatus.SUCCESS, active.stderr
+    denied = await executor.execute(OperationRequest(
+        "service", {"service": "eventlog", "action": "restart"}))
+    assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell regression")
+@pytest.mark.asyncio
+async def test_windows_powershell_stdin_script(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("""
+allowed_commands:
+  - powershell.exe
+features:
+  script_run: true
+""", encoding="utf-8")
+    executor = OperationExecutor(ConfigManager(config).load().policy)
+    result = await executor.execute(OperationRequest("script_run", {
+        "interpreter": "powershell.exe", "content": "Write-Output 'ps-ok'; exit 0\n",
+    }, timeout_seconds=15))
+    assert result.status is ExecutionStatus.SUCCESS, result.stderr
+    assert "ps-ok" in result.stdout

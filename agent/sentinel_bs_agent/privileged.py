@@ -61,6 +61,8 @@ class UnixPrivilegedClient:
 
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
+        if os.name == "nt":
+            return _failure("privileged_helper_unavailable", started=started)
         try:
             encoded = (
                 json.dumps(
@@ -136,6 +138,8 @@ async def serve_privileged_socket(
     config_path: str | Path,
     inherited_socket: socket.socket | None = None,
 ) -> asyncio.AbstractServer:
+    if os.name == "nt":
+        raise RuntimeError("Unix privileged helper is not supported on Windows")
     config = Path(config_path)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

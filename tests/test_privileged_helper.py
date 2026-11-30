@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ features:
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Unix socket transport; Linux-only")
 @pytest.mark.asyncio
 async def test_real_unix_helper_allows_only_privileged_rules(tmp_path) -> None:
     config = tmp_path / "config.yaml"
@@ -66,6 +68,7 @@ async def test_real_unix_helper_allows_only_privileged_rules(tmp_path) -> None:
     assert root_script.error_code == "policy_denied"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Unix socket transport; Linux-only")
 @pytest.mark.asyncio
 async def test_helper_rejects_oversized_request_without_crashing(tmp_path) -> None:
     config = tmp_path / "config.yaml"
@@ -97,3 +100,11 @@ async def test_client_returns_controlled_failure_when_socket_missing(tmp_path) -
     )
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "privileged_helper_unavailable"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows fail-closed regression")
+@pytest.mark.asyncio
+async def test_windows_rejects_unix_privileged_server(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="not supported on Windows"):
+        await serve_privileged_socket(socket_path=tmp_path / "helper.sock",
+                                      config_path=tmp_path / "config.yaml")

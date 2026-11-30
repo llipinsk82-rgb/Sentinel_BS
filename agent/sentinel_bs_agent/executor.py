@@ -157,8 +157,13 @@ class OperationExecutor:
         if len(encoded) > self.policy.limits.max_write_bytes:
             return self._failure_result("input_too_large", started)
         self.policy.authorize_script(interpreter)
+        argv = [interpreter]
+        if os.name == "nt" and Path(interpreter).name.lower() in {
+            "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+        }:
+            argv.extend(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"])
         return await self._run_process(
-            [interpreter],
+            argv,
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
             stdin=encoded,
         )
@@ -235,8 +240,15 @@ class OperationExecutor:
         )
         if routed is not None:
             return routed
+        if os.name == "nt":
+            if action == "reload":
+                return self._failure_result("unsupported_operation", started)
+            argv = [sys._base_executable, "-I", "-S",
+                    str(Path(__file__).with_name("windows_services.py")), action, rule.unit]
+        else:
+            argv = ["systemctl", action, rule.unit]
         return await self._run_process(
-            ["systemctl", action, rule.unit],
+            argv,
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
         )
 
