@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import shutil
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -315,13 +317,29 @@ class OperationExecutor:
         stdin: bytes | None = None,
     ) -> ExecutionResult:
         started = time.monotonic()
+        if os.name == "nt":
+            executable = shutil.which(argv[0])
+            if executable is None:
+                return self._failure_result("not_found", started, stderr="executable not found")
+            if Path(executable).suffix.lower() not in {".exe", ".com"}:
+                return self._failure_result("policy_denied", started, stderr="Windows requires a native executable")
+            # Use the real Python executable, not the Windows venv redirector:
+            # the process we kill must be the one owning the Job Object.
+            argv = [
+                sys._base_executable,
+                "-I",
+                "-S",
+                str(Path(__file__).with_name("windows_process.py")),
+                str(Path(executable).resolve()),
+                *argv[1:],
+            ]
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                start_new_session=os.name != "nt",
             )
         except FileNotFoundError as exc:
             return self._failure_result("not_found", started, stderr=str(exc))
@@ -343,27 +361,58 @@ class OperationExecutor:
                     kept.append(selected)
             return b"".join(kept)
 
+        stdout_task = asyncio.create_task(drain(process.stdout))
+        stderr_task = asyncio.create_task(drain(process.stderr))
+
         async def communicate() -> tuple[int, bytes, bytes]:
             if stdin is not None and process.stdin is not None:
-                process.stdin.write(stdin)
-                await process.stdin.drain()
-                process.stdin.close()
-            stdout_task = asyncio.create_task(drain(process.stdout))
-            stderr_task = asyncio.create_task(drain(process.stderr))
+                try:
+                    process.stdin.write(stdin)
+                    await process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    process.stdin.close()
             return_code = await process.wait()
-            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+            stdout, stderr = await asyncio.gather(
+                asyncio.shield(stdout_task), asyncio.shield(stderr_task)
+            )
             return return_code, stdout, stderr
+
+        async def terminate() -> None:
+            try:
+                if os.name != "nt":
+                    os.killpg(process.pid, signal.SIGKILL)
+                elif process.returncode is None:
+                    process.kill()
+            except (ProcessLookupError, PermissionError):
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(process.wait(), stdout_task, stderr_task),
+                    timeout=5,
+                )
+            finally:
+                for task in (stdout_task, stderr_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
         try:
             return_code, stdout, stderr = await asyncio.wait_for(
                 communicate(), timeout=timeout_seconds
             )
+        except asyncio.CancelledError:
+            await terminate()
+            raise
         except TimeoutError:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                process.kill()
-            await process.wait()
+            await terminate()
             return ExecutionResult(
                 status=ExecutionStatus.TIMED_OUT,
                 exit_code=None,

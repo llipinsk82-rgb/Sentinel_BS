@@ -174,3 +174,44 @@ async def test_git_supports_safe_actions_and_denies_dangerous(tmp_path) -> None:
     )
     assert denied.status is ExecutionStatus.FAILED
     assert denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_termination_cleans_up_descendant_process(tmp_path, cancel) -> None:
+    policy, root = _policy(tmp_path, timeout=5)
+    started = root / "child-started"
+    survived = root / "child-survived"
+    child = (
+        "import pathlib,sys,time;"
+        "pathlib.Path(sys.argv[1]).touch();"
+        "time.sleep(3);"
+        "pathlib.Path(sys.argv[2]).touch()"
+    )
+    parent = "import subprocess,sys; subprocess.run(sys.argv[1:], check=True)"
+    task = asyncio.create_task(OperationExecutor(policy).execute(
+        OperationRequest(
+            "exec",
+            {"argv": [
+                sys.executable, "-c", parent, sys.executable, "-c", child,
+                str(started), str(survived),
+            ]},
+            timeout_seconds=2 if not cancel else 5,
+        )
+    ))
+    try:
+        async with asyncio.timeout(1.5):
+            while not started.exists():
+                await asyncio.sleep(0.02)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert (await task).status is ExecutionStatus.TIMED_OUT
+        await asyncio.sleep(3.1)
+        assert not survived.exists(), "descendant survived process termination"
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
