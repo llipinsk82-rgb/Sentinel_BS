@@ -1,9 +1,10 @@
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 
 from sentinel_bs_agent.windows.identity import AgentIdentityFile, load_identity, save_identity
-from sentinel_bs_agent.windows.main import enroll_identity, resolve_run_identity
+from sentinel_bs_agent.windows.main import enroll_identity, resolve_run_identity, read_enrollment_input
 
 
 @pytest.mark.asyncio
@@ -58,3 +59,13 @@ def test_run_requires_preexisting_identity(tmp_path) -> None:
     existing = tmp_path / "identity.json"
     save_identity(existing, AgentIdentityFile("host-1", "value-1"))
     assert resolve_run_identity(existing) == AgentIdentityFile("host-1", "value-1")
+
+@pytest.mark.parametrize("prefix", [b"", bytes([239, 187, 191])])
+def test_enrollment_stdin_accepts_windows_utf8_bom(prefix):
+    assert read_enrollment_input(BytesIO(prefix + b"fixture-input\r\n")) == "fixture-input"
+
+
+@pytest.mark.parametrize("raw", [b"", b"fixture input\n", b"\xff", b"x"*4097])
+def test_enrollment_stdin_rejects_malformed_input(raw):
+    with pytest.raises(RuntimeError):
+        read_enrollment_input(BytesIO(raw))

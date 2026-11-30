@@ -8,6 +8,7 @@ import socket
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 from .. import __version__
 from .config import ConfigManager
@@ -102,9 +103,23 @@ async def _run_agent(args: argparse.Namespace) -> None:
     await runtime.run(asyncio.Event())
 
 
+def read_enrollment_input(stream: BinaryIO) -> str:
+    """Read one bounded ASCII enrollment value from a Windows stdin pipe."""
+    raw = stream.readline(4097)
+    if len(raw) > 4096:
+        raise RuntimeError("Enrollment input exceeds maximum size")
+    try:
+        value = raw.decode("utf-8-sig").rstrip("\r\n")
+    except UnicodeError:
+        raise RuntimeError("Invalid enrollment input encoding") from None
+    if not value or not value.isascii() or any(not c.isprintable() or c.isspace() for c in value):
+        raise RuntimeError("Invalid enrollment input")
+    return value
+
+
 async def _run_enrollment(args: argparse.Namespace) -> None:
     if args.token_stdin:
-        token = sys.stdin.readline().rstrip("\r\n")
+        token = read_enrollment_input(sys.stdin.buffer)
     elif args.token_prompt:
         if not sys.stdin.isatty():
             raise RuntimeError("Interactive enrollment requires a console")
