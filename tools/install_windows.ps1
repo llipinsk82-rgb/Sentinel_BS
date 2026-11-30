@@ -87,6 +87,39 @@ function Assert-PrivateRoot([string]$Path, [string]$ServiceSid) {
     }
 }
 
+function New-NativeService([string]$Command) {
+    # Virtual accounts require a NULL password, not an empty string.
+    if (-not ('SentinelBS.NativeInstaller' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace SentinelBS {
+    public static class NativeInstaller {
+        [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        private static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        private static extern IntPtr CreateServiceW(IntPtr manager, string name, string display,
+            uint access, uint type, uint start, uint error, string command, string group,
+            IntPtr tag, string dependencies, string account, string password);
+        [DllImport("advapi32.dll", SetLastError=true)]
+        private static extern bool CloseServiceHandle(IntPtr handle);
+        public static void Create(string name, string command, string account) {
+            IntPtr manager = OpenSCManagerW(null, null, 0x0002);
+            if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                IntPtr service = CreateServiceW(manager, name, "Sentinel_BS Agent", 0x0004,
+                    0x10, 3, 1, command, null, IntPtr.Zero, null, account, null);
+                if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+                CloseServiceHandle(service);
+            } finally { CloseServiceHandle(manager); }
+        }
+    }
+}
+'@
+    }
+    [SentinelBS.NativeInstaller]::Create($Name, $Command, $Account)
+}
 function Get-ServiceRecord {
     Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'"
 }
@@ -224,12 +257,7 @@ if ($Action -eq 'Install') {
     $target = Join-Path $Releases $release.id
     $created = $false
     try {
-        $result = Invoke-CimMethod -ClassName Win32_Service -MethodName Create -Arguments @{
-            Name=$Name; DisplayName='Sentinel_BS Agent'; PathName=(Service-Command $release $ws)
-            ServiceType=[byte]16; ErrorControl=[byte]1; StartMode='Manual'
-            DesktopInteract=$false; StartName=$Account; StartPassword=''
-        }
-        if ($result.ReturnValue -ne 0) { throw "SCM Create failed: $($result.ReturnValue)" }
+        New-NativeService (Service-Command $release $ws)
         $created = $true
         $sid = [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value
         Set-PrivateAcl $App $sid
