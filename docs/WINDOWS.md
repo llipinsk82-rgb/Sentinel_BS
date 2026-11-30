@@ -1,0 +1,64 @@
+# Sentinel_BS Windows agent (x64)
+
+The Windows agent uses the same authenticated Hub protocol as Linux. It is
+separate from SentinelX. Windows operations enforce the local YAML policy;
+unrestricted interpreters and elevated Unix helpers are disabled by default.
+The service runs as the dedicated virtual account NT SERVICE\SentinelBS,
+not LocalSystem or the interactive administrator.
+
+## Build and validate
+
+From a clean Git checkout on Windows x64, with Python 3.13 x64:
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python -m tools.build_windows_release --output C:\temp\sentinel-bs-release
+```
+
+The builder verifies the official Python 3.13.16 embeddable ZIP SHA-256,
+exports the exact Git revision, builds a Windows wheelhouse with pinned
+runtime versions and embeds the runtime. No system Python is required on
+the target. The ZIP hash must be obtained through a trusted release channel;
+a matching hash from the same untrusted source is not authentication.
+
+## Install
+
+Use a trusted copy of tools/install_windows.ps1 from the tested revision.
+Run it in an elevated Windows PowerShell 5.1 session. Replace the bundle
+path, trusted hash and Hub address with actual deployment values:
+
+```powershell
+.\tools\install_windows.ps1 -Action Install -Bundle C:\temp\sentinel-bs.zip -SHA256 <64-hex-hash> -HubUrl https://hub.example.org
+```
+
+The installer prompts for an enrollment token without echoing it. Use
+-Config to supply an operator-reviewed profile before the first install.
+The default profile allows hostname, whoami, ipconfig /all, workspace
+files and read-only EventLog status. Script execution is off.
+HTTP enrollment is accepted only with -AllowLoopbackHttp and only for
+loopback testing. Confirm the actual production Hub enrollment and WSS
+routes before deploying.
+
+The installer creates protected application and state roots in Program Files
+and ProgramData. The service can read runtime/configuration, read its
+protected identity and write logs/workspace. Service privileges follow its
+Windows access token; a YAML rule does not elevate the OS account.
+
+## Lifecycle
+
+```powershell
+.\tools\install_windows.ps1 -Action Upgrade -Bundle C:\temp\new-release.zip -SHA256 <64-hex-hash>
+.\tools\install_windows.ps1 -Action Rollback
+.\tools\install_windows.ps1 -Action Uninstall
+```
+
+Upgrade and rollback verify release file hashes, retain identity/configuration
+and restore the old SCM command if starting the next version fails. A running
+SCM state is not proof of Hub connectivity; after every change, verify the
+host's heartbeat and a policy-approved job in the Hub. Uninstall removes the
+service only; data and releases are intentionally retained. A second fresh
+install over retained data is refused. Failed first-install directories are
+also preserved for operator diagnosis rather than silently deleted.
+The lifecycle smoke uses a disposable GitHub-hosted Windows runner and a
+local temporary Hub; it never contacts production.
