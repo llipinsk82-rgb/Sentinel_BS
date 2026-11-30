@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import ipaddress
 import base64
-import grp
 import hashlib
 import hmac
 import json
 import os
+if os.name != 'nt':
+    import grp
 import stat
 import time
 import unicodedata
@@ -142,6 +143,11 @@ class PolicyManagerSecuritySettings:
     @classmethod
     def from_values(cls, *, mode: str="off", panel_auth_mode: str="off", public_origin: str|None=None, owner_subjects_file: Path|str|None=None, csrf_secret_file: Path|str|None=None, signing_key_file: Path|str|None=None, enforce_root_owner: bool=True, expected_group_gid: int|None=None):
         if mode not in {"off","enabled"}: raise ValueError("unsupported policy manager mode")
+        if os.name == "nt":
+            if mode != "off" or any((owner_subjects_file, csrf_secret_file, signing_key_file)):
+                raise ValueError("Windows Hub supports only isolated mode without policy authority")
+            return cls("off", None, frozenset(), b"", None)
+
         if mode == "off":
             subjects = frozenset()
             if owner_subjects_file:

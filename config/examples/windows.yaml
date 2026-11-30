@@ -1,0 +1,27 @@
+# Minimal Windows profile. Verify the actual Windows installation path before use.
+# Keep unrestricted interpreters disabled unless the operator explicitly approves them.
+agent:
+  label: windows
+allowed_commands:
+  - 'C:\Windows\System32\hostname.exe'
+  - 'C:\Windows\System32\whoami.exe'
+  - command: 'C:\Windows\System32\ipconfig.exe'
+    allowed_subcommands: ['/all']
+file_ops:
+  paths:
+    - path: 'C:\ProgramData\SentinelBS\workspace'
+      access: rw
+services:
+  eventlog:
+    unit: EventLog
+    actions: [status, is-active]
+features:
+  heartbeat: true
+  exec: true
+  files: true
+  services: true
+  git: true
+  script_run: false
+limits:
+  max_timeout_seconds: 120
+  max_parallel_jobs: 2

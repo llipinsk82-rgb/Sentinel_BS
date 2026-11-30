@@ -1,0 +1,197 @@
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from websockets.asyncio.server import serve
+
+from sentinel_bs_agent.windows.config import ConfigManager
+from sentinel_bs_agent.windows.executor import ExecutionResult, ExecutionStatus, OperationExecutor
+from sentinel_bs_agent.windows.identity import AgentIdentityFile
+from sentinel_bs_agent.windows.job_runner import AgentJobRunner
+from sentinel_bs_agent.windows.runtime import AgentRuntime
+from sentinel_bs_shared.protocol import (
+    Envelope,
+    JobDispatchPayload,
+    JobResultPayload,
+    MessageType,
+)
+
+
+def _dispatch(job_id: str, operation: str = "exec", args=None, timeout: float = 5.0) -> Envelope:
+    payload = JobDispatchPayload(
+        operation=operation,
+        args=args or {"argv": ["echo", "ok"]},
+        timeout_seconds=timeout,
+    )
+    return Envelope.new(
+        MessageType.JOB_DISPATCH,
+        host_id="host-1",
+        job_id=job_id,
+        payload=payload.model_dump(),
+    )
+
+
+class CountingExecutor:
+    def __init__(self, delay: float = 0.0) -> None:
+        self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.delay = delay
+
+    async def execute(self, request):
+        self.calls += 1
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout="ok\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+        finally:
+            self.active -= 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_job_id_returns_cached_result_without_reexecution() -> None:
+    executor = CountingExecutor()
+    runner = AgentJobRunner(executor, max_parallel=2, cache_size=8)
+    sent = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    await runner.handle_dispatch(_dispatch("job-1"), send)
+    await runner.handle_dispatch(_dispatch("job-1"), send)
+
+    assert executor.calls == 1
+    assert [message.message_type for message in sent] == [
+        MessageType.JOB_ACK,
+        MessageType.JOB_RESULT,
+        MessageType.JOB_RESULT,
+    ]
+    assert JobResultPayload.model_validate(sent[-1].payload).status == "success"
+
+
+@pytest.mark.asyncio
+async def test_job_runner_enforces_parallel_limit() -> None:
+    executor = CountingExecutor(delay=0.04)
+    runner = AgentJobRunner(executor, max_parallel=2, cache_size=8)
+
+    async def send(message: Envelope) -> None:
+        return None
+
+    await asyncio.gather(
+        *(runner.handle_dispatch(_dispatch(f"job-{idx}"), send) for idx in range(3))
+    )
+    assert executor.calls == 3
+    assert executor.max_active == 2
+
+
+@pytest.mark.asyncio
+async def test_policy_swap_applies_to_next_job(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        f"allowed_commands: [{sys.executable if os.name == 'nt' else Path(sys.executable).name}]\nfeatures:\n  exec: true\n",
+        encoding="utf-8",
+    )
+    manager = ConfigManager(config)
+    first = manager.load()
+    runner = AgentJobRunner(OperationExecutor(first.policy), max_parallel=1, cache_size=8)
+    sent = []
+
+    async def send(message: Envelope) -> None:
+        sent.append(message)
+
+    args = {"argv": [sys.executable, "-c", "print('one')"]}
+    await runner.handle_dispatch(_dispatch("job-1", args=args), send)
+
+    config.write_text("allowed_commands: []\nfeatures:\n  exec: true\n", encoding="utf-8")
+    second = manager.load()
+    runner.set_policy(second.policy)
+    await runner.handle_dispatch(_dispatch("job-2", args=args), send)
+
+    results = [
+        JobResultPayload.model_validate(message.payload)
+        for message in sent
+        if message.message_type is MessageType.JOB_RESULT
+    ]
+    assert results[0].status == "success"
+    assert results[1].status == "failed"
+    assert results[1].error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
+async def test_runtime_heartbeats_while_job_is_running(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        f"""
+allowed_commands: [{sys.executable if os.name == 'nt' else Path(sys.executable).name}]
+features:
+  exec: true
+  heartbeat: true
+limits:
+  max_timeout_seconds: 10
+  max_output_bytes: 1024
+  max_read_bytes: 1024
+  max_write_bytes: 1024
+  max_parallel_jobs: 1
+  job_cache_size: 8
+""",
+        encoding="utf-8",
+    )
+    identity = AgentIdentityFile("host-1", "credential-1")
+    stop = asyncio.Event()
+    observed = []
+
+    async def handler(websocket) -> None:
+        hello = Envelope.model_validate_json(await websocket.recv())
+        await websocket.send(
+            Envelope.new(MessageType.PONG, host_id=hello.host_id).model_dump_json()
+        )
+        update = Envelope.model_validate_json(await websocket.recv())
+        assert update.message_type is MessageType.CAPABILITIES_UPDATE
+        await websocket.send(
+            _dispatch(
+                "job-slow",
+                args={
+                    "argv": [
+                        sys.executable,
+                        "-c",
+                        "import time; time.sleep(0.15); print('done')",
+                    ]
+                },
+            ).model_dump_json()
+        )
+        while True:
+            message = Envelope.model_validate_json(await websocket.recv())
+            observed.append(message.message_type)
+            if message.message_type is MessageType.JOB_RESULT:
+                assert message.payload["status"] == "success"
+                stop.set()
+                return
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        runtime = AgentRuntime(
+            identity=identity,
+            hostname="os1.blackserv.eu",
+            hub_ws_url=f"ws://127.0.0.1:{port}",
+            config_manager=ConfigManager(config_path),
+            heartbeat_interval=0.02,
+            config_poll_interval=0.01,
+            jitter_fn=lambda: 0.0,
+        )
+        await asyncio.wait_for(runtime.run(stop), timeout=10)
+
+    assert MessageType.JOB_ACK in observed
+    assert MessageType.HEARTBEAT in observed
+    assert MessageType.JOB_RESULT in observed
+    assert observed.index(MessageType.HEARTBEAT) < observed.index(MessageType.JOB_RESULT)

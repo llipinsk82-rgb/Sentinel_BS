@@ -1,0 +1,51 @@
+"""Exercise an installed Windows service against an isolated local Hub."""
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+async def smoke(base_url: str, host_id: str) -> None:
+    async with streamable_http_client(base_url + "/mcp") as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+
+            async def tool(name, args):
+                result = await session.call_tool(name, args)
+                assert not result.isError, name
+                return result.structuredContent
+
+            async def job(name, **args):
+                submission = await tool(name, {"host_id": host_id, **args})
+                deadline = asyncio.get_running_loop().time() + 40
+                while asyncio.get_running_loop().time() < deadline:
+                    record = await tool("job_get", {"job_id": submission["job_id"]})
+                    if record.get("status") in {"success", "failed", "timeout", "cancelled"}:
+                        return record
+                    await asyncio.sleep(0.1)
+                raise AssertionError("job did not finish")
+
+            who = await job("host_exec", argv=[str(Path(os.environ["SystemRoot"]) / "System32/whoami.exe")])
+            assert who["status"] == "success", who
+            assert who["stdout"].strip().lower() == r"nt service\sentinelbs", who
+            workspace = Path(os.environ["ProgramData"]) / "SentinelBS/workspace"
+            path = str(workspace / "smoke.txt")
+            assert (await job("host_edit", path=path, operation="write", content="scm-smoke"))["status"] == "success"
+            read = await job("host_read", path=path)
+            assert read["status"] == "success" and "scm-smoke" in read["stdout"], read
+            denied = await job("host_exec", argv=[str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe"), "/c", "echo denied"])
+            assert denied["status"] == "failed", denied
+            denied_file = await job("host_read", path=str(Path(os.environ["ProgramData"]) / "SentinelBS/identity.json"))
+            assert denied_file["status"] == "failed", denied_file
+            status = await job("host_service", service="eventlog", action="status")
+            assert status["status"] == "success", status
+            audit = await tool("audit_recent", {"host_id": host_id})
+            assert audit["result"], "missing audit records"
+            print("SCM agent exec, scoped files, denial, services and audit: PASS")
+
+
+if __name__ == "__main__":
+    asyncio.run(smoke(sys.argv[1], sys.argv[2]))
