@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from pathlib import Path
 from typing import Sequence
@@ -13,6 +14,7 @@ from .enrollment import EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
 from .panel.auth import PanelAuthSettings
 from .public_auth import DEFAULT_INTERNAL_CIDRS, PublicAuthSettings
+from .ps4_mcp import PS4MCPSettings
 from .storage import SQLiteStorage
 
 
@@ -118,6 +120,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             audience=panel_auth_settings.audience,
         )
 
+    # Optional PS4 configuration must never prevent the existing Hub starting.
+    try:
+        ps4_mcp_settings = PS4MCPSettings.from_env(os.environ)
+    except ValueError:
+        logging.getLogger(__name__).error("Invalid PS4 MCP configuration; endpoint disabled")
+        ps4_mcp_settings = None
+
     uvicorn.run(
         create_app(
             storage=storage,
@@ -127,6 +136,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             access_verifier=access_verifier,
             panel_auth_settings=panel_auth_settings,
             panel_access_verifier=panel_access_verifier,
+            ps4_mcp_settings=ps4_mcp_settings,
         ),
         host=host,
         port=port,
