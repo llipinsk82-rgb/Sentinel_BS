@@ -22,7 +22,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -q --ignore=tests/windows
+      - name: Linux root-trust regression on disposable runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo -n "$(command -v python)" -m pytest -q --ignore=tests/windows
   linux-production-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -39,7 +43,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[dev]" setuptools wheel
-      - run: python -m pytest -q --ignore=tests/windows
+      - name: Linux root-trust regression on disposable runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo -n "$(command -v python)" -m pytest -q --ignore=tests/windows
   windows-regression:
     runs-on: windows-latest
     timeout-minutes: 15
