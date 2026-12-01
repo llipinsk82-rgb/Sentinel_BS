@@ -654,3 +654,27 @@ def test_forced_session_close_finalizes_active_lifecycle_before_ws_handler_exit(
             assert failed is not None
             assert failed.status is JobStatus.FAILED
             assert failed.error_code == "agent_disconnected_outcome_unknown"
+
+
+def test_pre_authentication_hello_deadline(tmp_path, monkeypatch):
+    from sentinel_bs_hub import app as app_module
+    monkeypatch.setattr(app_module, "_AGENT_HELLO_TIMEOUT_SECONDS", 0.05)
+    app, storage, host, _ = _app_and_two_hosts(tmp_path)
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as failure:
+            with client.websocket_connect("/agent/ws", headers={"Authorization": f"Bearer {host.credential}"}) as ws:
+                ws.receive_text()
+        assert failure.value.code == 1008
+    assert storage.get_host(host.host_id).status is HostStatus.OFFLINE
+    assert not app.state.sessions.is_connected(host.host_id)
+
+
+def test_pre_authentication_hello_size_limit(tmp_path, monkeypatch):
+    from sentinel_bs_hub import app as app_module
+    monkeypatch.setattr(app_module, "_AGENT_HELLO_MAX_BYTES", 1024)
+    app, storage, host, _ = _app_and_two_hosts(tmp_path)
+    with TestClient(app) as client:
+        assert _expect_policy_close(client,
+            headers={"Authorization": f"Bearer {host.credential}"},
+            message=_hello(host.host_id, hostname="a" * 2048)) == 1008
+    assert storage.get_host(host.host_id).status is HostStatus.OFFLINE

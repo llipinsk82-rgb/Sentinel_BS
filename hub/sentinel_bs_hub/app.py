@@ -52,6 +52,8 @@ from .storage import SQLiteStorage
 
 
 _POLICY_RECOVERY_RETRY_DELAYS = (0.5, 2.0, 5.0)
+_AGENT_HELLO_TIMEOUT_SECONDS = 10.0
+_AGENT_HELLO_MAX_BYTES = 65536
 
 
 async def _reconcile_policy_unknown_with_retries(
@@ -542,7 +544,7 @@ def create_app(
         return app.state.registry.public_hosts()
 
     @app.post("/api/enroll", response_model=EnrollmentResponse, status_code=201)
-    async def enroll(request: EnrollmentRequest) -> EnrollmentResponse:
+    async def enroll(request: EnrollmentRequest, response: Response) -> EnrollmentResponse:
         try:
             attestation_public_key = (
                 _b64u_decode_32(request.attestation_public_key_b64u)
@@ -557,7 +559,9 @@ def create_app(
                 attestation_key_id=request.attestation_key_id,
             )
         except EnrollmentError as exc:
-            raise HTTPException(status_code=401, detail="invalid enrollment token") from exc
+            raise HTTPException(status_code=401, detail="invalid enrollment token",
+                                headers={"Cache-Control": "no-store"}) from exc
+        response.headers["Cache-Control"] = "no-store"
         return EnrollmentResponse(
             host_id=result.host_id,
             credential=result.credential,
@@ -951,8 +955,17 @@ def create_app(
         try:
             while True:
                 try:
-                    message = Envelope.model_validate_json(await websocket.receive_text())
-                except ValidationError:
+                    if connected_host_id is None:
+                        raw = await asyncio.wait_for(
+                            websocket.receive_text(), timeout=_AGENT_HELLO_TIMEOUT_SECONDS
+                        )
+                        if len(raw.encode("utf-8")) > _AGENT_HELLO_MAX_BYTES:
+                            await websocket.close(code=1008)
+                            return
+                    else:
+                        raw = await websocket.receive_text()
+                    message = Envelope.model_validate_json(raw)
+                except (TimeoutError, ValidationError):
                     await websocket.close(code=1008)
                     return
 

@@ -656,6 +656,7 @@ def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
                 payload["attestation_key_id"] = key_id_for_public_key(key)
             response = client.post("/api/enroll", json=payload)
             assert response.status_code == 201
+            assert response.headers["cache-control"] == "no-store"
             identity = response.json()
             identities.append(identity)
             retry = client.post("/api/enroll", json=payload)
