@@ -403,6 +403,7 @@ def _enroll_client(
     subject: str | None = "owner-sub",
     default_origin: bool = True,
     issuer: _EnrollmentIssuer | None = None,
+    agent_download_root=None,
 ):
     issuer = issuer or _EnrollmentIssuer()
     security = PolicyManagerSecuritySettings(
@@ -419,6 +420,7 @@ def _enroll_client(
         storage=None,
         policy_security=security,
         enrollment_service=issuer,
+        **({"agent_download_root": agent_download_root} if agent_download_root is not None else {}),
     )
     client = TestClient(
         _PanelSubjectMiddleware(app, subject),
@@ -440,7 +442,7 @@ def test_enroll_get_never_mints_secret() -> None:
     response = client.get("/enroll")
 
     assert hosts.status_code == 200
-    assert "Enroll host" in hosts.text
+    assert "+ Add host" in hosts.text
     assert response.status_code == 200
     assert "Generate enrollment token" in response.text
     assert issuer.token not in response.text
@@ -514,3 +516,87 @@ def test_v63_fresh_host_renders_embedded_details_and_resource_dials(panel_fixtur
     assert "Policy summary" in response.text
     assert "Recent activity" in response.text
     assert "40.0 GiB" in response.text
+
+
+@pytest.fixture
+def agent_catalog(tmp_path):
+    import hashlib
+    import json
+
+    release = "a" * 40
+    packages = {
+        "windows": tmp_path / f"sentinel-bs-{release[:12]}-windows-x86_64.zip",
+        "linux": tmp_path / f"sentinel-bs-{release[:12]}-linux-x86_64.tar.gz",
+    }
+    hashes = {}
+    for platform, path in packages.items():
+        path.write_bytes(("fixture-" + platform).encode())
+        hashes[platform] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (tmp_path / "catalog.json").write_text(json.dumps({
+        "release_id": release, "origin": "https://agents.example", "sha256": hashes,
+    }), encoding="utf-8")
+    return tmp_path, packages
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_universal_enrollment_and_owner_download(agent_catalog, platform):
+    root, packages = agent_catalog
+    client, issuer = _enroll_client(agent_download_root=root)
+    page = client.get("/enroll")
+    assert page.status_code == 200
+    assert "Download Windows" in page.text and "Download Linux" in page.text
+    assert issuer.ttls == []
+    download = client.get(f"/enroll/download/{platform}")
+    assert download.status_code == 200
+    assert download.content == packages[platform].read_bytes()
+    assert download.headers["cache-control"] == "no-store"
+    assert packages[platform].name in download.headers["content-disposition"]
+    assert issuer.ttls == []
+    result = client.post("/enroll", data={
+        "platform": platform, "enrollment_csrf_token": _enrollment_csrf(page.text),
+    })
+    assert result.status_code == 200
+    assert result.text.count(issuer.token) == 1
+    assert "https://agents.example" in result.text
+    assert result.headers["cache-control"] == "no-store"
+    assert issuer.ttls == [600]
+
+
+@pytest.mark.parametrize("platform", ["unknown", "legacy", "../../foo"])
+def test_invalid_platform_never_mints_token(agent_catalog, platform):
+    root, _ = agent_catalog
+    client, issuer = _enroll_client(agent_download_root=root)
+    csrf = _enrollment_csrf(client.get("/enroll").text)
+    result = client.post("/enroll", data={
+        "platform": platform, "enrollment_csrf_token": csrf,
+    })
+    assert result.status_code == 400
+    assert issuer.ttls == []
+
+
+def test_agent_download_access_and_integrity(agent_catalog):
+    root, packages = agent_catalog
+    for subject in (None, "reader-sub"):
+        reader, issuer = _enroll_client(subject=subject, agent_download_root=root)
+        assert reader.get("/enroll/download/windows").status_code == 403
+        assert issuer.ttls == []
+    owner, issuer = _enroll_client(agent_download_root=root)
+    packages["windows"].write_bytes(b"tampered")
+    assert owner.get("/enroll/download/windows").status_code == 503
+    assert owner.get("/enroll/download/nope").status_code == 404
+    csrf = _enrollment_csrf(owner.get("/enroll").text)
+    assert owner.post("/enroll", data={
+        "platform": "windows", "enrollment_csrf_token": csrf,
+    }).status_code == 503
+    assert issuer.ttls == []
+
+
+def test_unpublished_package_fails_closed(tmp_path):
+    owner, issuer = _enroll_client(agent_download_root=tmp_path)
+    page = owner.get("/enroll")
+    assert "Agent downloads unavailable" in page.text
+    assert owner.get("/enroll/download/windows").status_code == 404
+    assert owner.post("/enroll", data={
+        "platform": "windows", "enrollment_csrf_token": _enrollment_csrf(page.text),
+    }).status_code == 400
+    assert issuer.ttls == []

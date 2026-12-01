@@ -1,0 +1,20 @@
+# Initial restricted profile for a new Linux x64 host.
+# No unrestricted shell, privileged helper rules, or arbitrary file access.
+allowed_commands:
+  - hostname
+  - uptime
+  - free
+  - df
+file_ops:
+  paths: []
+services: {}
+features:
+  heartbeat: true
+  exec: true
+  files: false
+  services: false
+  git: false
+  script_run: false
+limits:
+  max_timeout_seconds: 30
+  max_parallel_jobs: 1

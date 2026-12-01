@@ -1,7 +1,7 @@
 # Minimal Windows profile. Verify the actual Windows installation path before use.
 # Keep unrestricted interpreters disabled unless the operator explicitly approves them.
-agent:
-  label: windows
+# Use the real hostname as the default panel label.
+agent: {}
 allowed_commands:
   - command: 'C:\Windows\System32\hostname.exe'
     allowed_argv: [[]]

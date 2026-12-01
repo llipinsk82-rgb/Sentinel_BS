@@ -1,31 +1,61 @@
 {% extends "base.html" %}
-{% block title %}Enroll host · Sentinel_BS{% endblock %}
+{% block title %}Add host · Sentinel_BS{% endblock %}
 {% block content %}
 <header class="config-header">
   <div>
     <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/">← Back to Hosts</a>
-    <h1>Enroll host</h1>
-    <p class="muted">Create a one-time token for a host you control.</p>
+    <h1>Add host</h1>
+    <p class="muted">Install an agent on a computer you control. Each host receives its own identity.</p>
   </div>
 </header>
-
+{% if packages %}
 <section class="enroll-card">
-  {% if enrollment_token %}
-  <h2>Enrollment token</h2>
-  <p class="muted">Valid for 10 minutes and accepted once.</p>
+  <h2>1. Download the agent</h2>
+  <p>Windows and Linux x64 use the same Hub. No per-host network configuration is needed.</p>
+  {% for os, package in packages.items() %}
+  <p><a class="button-link" href="{{ panel_base }}/enroll/download/{{ os }}">Download {{ "Windows" if os == "windows" else "Linux" }} x64</a></p>
+  <p class="muted">Release {{ package.release_id[:12] }} · SHA-256 <code>{{ package.sha256 }}</code></p>
+  {% endfor %}
+  <p class="muted">Verify the download checksum before extracting. Follow the included installation guide as a local administrator.</p>
+</section>
+<section class="enroll-card">
+  <h2>2. Register the computer</h2>
+  <p>Generate a token only when the installer is ready. It expires in 10 minutes and is accepted once.</p>
+  {% if enrollment_token and platform in packages %}
+  <p>Selected system: {{ "Windows" if platform == "windows" else "Linux" }}</p>
   <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
-
-  <h2>Enroll the Agent</h2>
-  <p class="muted">Run this on a host where the Sentinel_BS release is already installed or staged.</p>
-  <pre class="enroll-command"><code>read -rsp 'Enrollment token: ' SENTINEL_BS_TOKEN; printf '\n'; printf '%s\n' "$SENTINEL_BS_TOKEN" | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url {{ hub_http_url }} --policy-trust-dir /etc/sentinel-bs --token-stdin; unset SENTINEL_BS_TOKEN</code></pre>
-  {% else %}
-  <h2>One-time enrollment</h2>
-  <p class="muted">Generate a token only when the target host is ready. The token expires after 10 minutes.</p>
+  <p>Hub address: <code>{{ packages[platform].origin }}</code></p>
+  <p>Paste the token into the local installer prompt, never into a command line. Return to Hosts to check that the new host is online.</p>
   {% endif %}
-
-  <form method="post" action="{{ panel_base }}/enroll" novalidate>
+  <form method="post" action="{{ panel_base }}/enroll">
     <input type="hidden" name="enrollment_csrf_token" value="{{ enrollment_csrf_token }}">
+    <label for="platform">Operating system</label>
+    <select id="platform" name="platform" required>
+      <option value="windows"{% if platform == "windows" %} selected{% endif %}>Windows x64</option>
+      <option value="linux"{% if platform == "linux" %} selected{% endif %}>Linux x64</option>
+    </select>
     <button type="submit" class="button-primary">Generate enrollment token</button>
   </form>
 </section>
+{% else %}
+<section class="enroll-card">
+  <h2>Agent downloads unavailable</h2>
+  <p>The administrator has not published both packages and the approved agent endpoint. New Windows/Linux downloads are not ready.</p>
+  <details{% if enrollment_token %} open{% endif %}>
+    <summary>Legacy enrollment (already staged Linux hosts only)</summary>
+    {% if enrollment_token and platform == "legacy" %}
+    <h2>Enrollment token</h2>
+    <p class="muted">Valid for 10 minutes and accepted once.</p>
+    <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
+    <p>Use the approved existing internal agent endpoint rather than the public panel address.</p>
+    <pre class="enroll-command"><code>read -rsp 'Enrollment token: ' SENTINEL_BS_TOKEN; printf '\n'; printf '%s\n' "$SENTINEL_BS_TOKEN" | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url APPROVED_INTERNAL_HUB_URL --policy-trust-dir /etc/sentinel-bs --token-stdin; unset SENTINEL_BS_TOKEN</code></pre>
+    {% endif %}
+    <form method="post" action="{{ panel_base }}/enroll">
+      <input type="hidden" name="enrollment_csrf_token" value="{{ enrollment_csrf_token }}">
+      <input type="hidden" name="platform" value="legacy">
+      <button type="submit" class="button-primary">Generate enrollment token</button>
+    </form>
+  </details>
+</section>
+{% endif %}
 {% endblock %}

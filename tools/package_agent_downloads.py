@@ -1,0 +1,153 @@
+"""Assemble owner-downloadable packages from the same tested Git release.
+
+Run in a clean checkout; use trusted, previously verified raw build artifacts.
+The output is a staging directory, never a live Hub configuration.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import tarfile
+import zipfile
+from pathlib import Path
+
+from sentinel_bs_hub.panel.agent_downloads import PLATFORMS, valid_origin
+from tools.build_release import current_git_sha, ensure_source_matches_release
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _raw_release_ids(windows: Path, linux: Path) -> tuple[str, str]:
+    with zipfile.ZipFile(windows) as bundle:
+        manifest = json.loads(bundle.read("release.json"))
+        if manifest["platform"] != "windows-x86_64":
+            raise ValueError("wrong Windows bundle platform")
+        win_id = manifest["release_id"]
+    with tarfile.open(linux, "r:gz") as bundle:
+        roots = {member.name.split("/")[0] for member in bundle.getmembers()}
+        if len(roots) != 1:
+            raise ValueError("unexpected Linux bundle root")
+        root = next(iter(roots))
+        member = bundle.getmember(root + "/manifest.json")
+        if not member.isfile() or member.size > 16 * 1024 * 1024:
+            raise ValueError("invalid Linux manifest")
+        handle = bundle.extractfile(member)
+        if handle is None:
+            raise ValueError("missing Linux manifest")
+        manifest = json.load(handle)
+        if manifest["platform"] != "linux-x86_64":
+            raise ValueError("wrong Linux bundle platform")
+        linux_id = manifest["release_id"]
+        if root != f"sentinel-bs-{linux_id[:12]}-linux-x86_64":
+            raise ValueError("wrong Linux bundle directory")
+    return win_id, linux_id
+
+
+def _add_text(archive: tarfile.TarFile, name: str, text: str, mode: int = 0o644) -> None:
+    data = text.encode("utf-8")
+    member = tarfile.TarInfo(name)
+    member.mode = mode
+    member.size = len(data)
+    archive.addfile(member, io.BytesIO(data))
+
+
+def package(repo: Path, windows: Path, linux: Path, output: Path, origin: str) -> Path:
+    if not valid_origin(origin):
+        raise ValueError("explicit approved HTTPS agent origin required")
+    release = current_git_sha(repo)
+    ensure_source_matches_release(repo, release)
+    if _raw_release_ids(windows, linux) != (release, release):
+        raise ValueError("both raw bundles must match the exact Git revision")
+    if output.exists():
+        raise FileExistsError(output)
+    output.mkdir(parents=True)
+    short = release[:12]
+    win_name = f"sentinel-bs-{short}-{PLATFORMS['windows']}"
+    linux_name = f"sentinel-bs-{short}-{PLATFORMS['linux']}"
+    # The install scripts use a fixed trusted payload SHA, not a value supplied by the user.
+    win_start = f"""#Requires -Version 5.1
+#Requires -RunAsAdministrator
+$ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'install_windows.ps1') -Action Install -Bundle (Join-Path $PSScriptRoot 'agent.zip') -SHA256 '{digest(windows)}' -HubUrl '{origin}'
+"""
+    with zipfile.ZipFile(output / win_name, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(windows, "agent.zip", compress_type=zipfile.ZIP_STORED)
+        archive.write(repo / "tools/install_windows.ps1", "install_windows.ps1")
+        archive.writestr("Install-SentinelBS.ps1", win_start)
+        archive.writestr("README.txt", (
+            "Verify the outer ZIP SHA-256 against the authenticated panel. "
+            "Extract the full ZIP. Open Windows PowerShell as administrator "
+            "in the extracted directory and run .\\Install-SentinelBS.ps1. "
+            "Generate an enrollment token in the panel only when prompted, paste it locally, "
+            "then verify the host is online. Follow your organization's script execution policy. "
+            "No Cloudflare credential is embedded.\n"
+        ))
+    root = f"sentinel-bs-{short}-linux-x86_64"
+    linux_start = rf"""#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${{BASH_SOURCE[0]}}")"
+if [[ "$(id -u)" != 0 ]]; then
+    echo 'Run sudo bash install-linux.sh' >&2
+    exit 1
+fi
+if [[ "$(uname -m)" != x86_64 ]]; then
+    echo 'Linux x86_64 required' >&2
+    exit 1
+fi
+if [[ -e /etc/sentinel-bs/identity.json || -e /opt/sentinel-bs/current ]]; then
+    echo 'Existing Sentinel_BS installation; use the documented upgrade path' >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cp -- agent.tar.gz "$work/agent.tar.gz"
+cp -- config.yaml "$work/config.yaml"
+cd -- "$work"
+printf '%s  %s\n' '{digest(linux)}' agent.tar.gz | sha256sum -c -
+tar -xzf agent.tar.gz -C "$work"
+cd -- "$work/{root}"
+read -rsp 'Enrollment token: ' enrollment
+printf '\n'
+printf '%s\n' "$enrollment" | runtime/bin/python3.12 -B install.py install --source . --role agent --config "$work/config.yaml" --hub-http-url '{origin}' --hub-ws-url '{origin.replace("https://", "wss://", 1)}/agent/ws' --policy-trust-bootstrap --enrollment-stdin
+unset enrollment
+"""
+    # Compress the trusted raw archive as an opaque payload; never unpack untrusted input here.
+    with tarfile.open(output / linux_name, "x:gz") as archive:
+        archive.add(linux, arcname="agent.tar.gz", recursive=False)
+        archive.add(repo / "config/examples/linux-onboarding.yaml", arcname="config.yaml", recursive=False)
+        _add_text(archive, "install-linux.sh", linux_start, 0o755)
+        _add_text(archive, "README.txt", (
+            "Verify the outer TAR.GZ SHA-256 against the authenticated panel. "
+            "Extract into a new directory. Run sudo bash install-linux.sh. "
+            "Generate the enrollment token only when prompted, paste it locally, "
+            "and verify the host is online. Linux x64 with systemd is required. "
+            "No Cloudflare credential is embedded.\n"
+        ))
+    catalog = {"release_id": release, "origin": origin, "sha256": {
+        "windows": digest(output / win_name), "linux": digest(output / linux_name),
+    }}
+    (output / "catalog.json").write_text(
+        json.dumps(catalog, indent=2) + "\n", encoding="utf-8"
+    )
+    return output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--windows", type=Path, required=True)
+    parser.add_argument("--linux", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--origin", required=True)
+    args = parser.parse_args()
+    print(package(args.repo.resolve(), args.windows.resolve(), args.linux.resolve(),
+                  args.output.resolve(), args.origin))
+
+
+if __name__ == "__main__":
+    main()

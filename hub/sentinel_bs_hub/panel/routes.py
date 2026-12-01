@@ -10,7 +10,7 @@ from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
@@ -23,6 +23,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
+from .agent_downloads import DEFAULT_ROOT, load_packages, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -524,6 +525,7 @@ def build_panel_app(
     lifecycle_service: HostLifecycle | None = None,
     enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
+    agent_download_root: Path = DEFAULT_ROOT,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -638,6 +640,8 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": csrf_token,
                 "enrollment_token": None,
+                "packages": load_packages(agent_download_root),
+                "platform": None,
                 "hub_http_url": app.state.policy_security.public_origin or "",
             },
         )
@@ -660,6 +664,14 @@ def build_panel_app(
         except PanelOperationsError as exc:
             raise HTTPException(status_code=403, detail="forbidden") from exc
 
+        packages = load_packages(agent_download_root)
+        platform = _one_field(fields, "platform") if "platform" in fields else "legacy"
+        if platform != "legacy" and platform not in packages:
+            raise HTTPException(status_code=400, detail="agent package unavailable")
+        if platform == "legacy" and packages:
+            raise HTTPException(status_code=400, detail="choose an agent platform")
+        if platform in packages and not await asyncio.to_thread(verified, packages[platform]):
+            raise HTTPException(status_code=503, detail="agent package integrity failure")
         enrollment_token = service.create_token(ttl_seconds=600)
         next_csrf = issue_operations_csrf(
             app.state.enrollment_csrf_secret, subject
@@ -670,8 +682,27 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": next_csrf,
                 "enrollment_token": enrollment_token,
+                "packages": packages,
+                "platform": platform,
                 "hub_http_url": app.state.policy_security.public_origin or "",
             },
+        )
+
+    @app.get("/enroll/download/{platform}")
+    async def enrollment_download(request: Request, platform: str):
+        if app.state.enrollment_service is None:
+            raise HTTPException(status_code=404, detail="enrollment unavailable")
+        if not _owner_actions_allowed(request):
+            raise HTTPException(status_code=403, detail="forbidden")
+        package = load_packages(agent_download_root).get(platform)
+        if package is None:
+            raise HTTPException(status_code=404, detail="agent package unavailable")
+        if not await asyncio.to_thread(verified, package):
+            raise HTTPException(status_code=503, detail="agent package integrity failure")
+        return FileResponse(
+            package.path, filename=package.path.name,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/hosts/{host_id}", response_class=HTMLResponse)
