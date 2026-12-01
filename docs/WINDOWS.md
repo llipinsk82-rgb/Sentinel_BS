@@ -118,6 +118,31 @@ unless overwrite is explicitly requested. Windows mode values in metadata
 are Python's portable stat representation, not NTFS access-control lists.
 Bounded case-insensitive filename search and directory project snapshots are
 supported. Content search and Git statistics in project snapshots are not
-implemented. Copy, move, delete, chmod and chown are currently unsupported; the agent returns an explicit failure rather than substituting
+implemented. Bounded copy, same-volume move without overwrite, and delete-to-explicit-backup are supported. chmod and chown are currently unsupported; the agent returns an explicit failure rather than substituting
 another operation. File writes use atomic replacement in the agent's dedicated
 workspace; do not use that workspace for files requiring distinct custom ACLs.
+
+
+## Private TLS agent ingress (candidate, not installed)
+
+Keep the existing public panel and MCP routes unchanged. The optional renderer
+`tools/render_agent_ingress.py` creates a separate Nginx HTTP-context
+configuration on an explicitly chosen private IPv4 address and dedicated
+port. It refuses wildcard/public binds, broad public CIDRs, and malformed
+configuration values. The only forwarded routes are POST /api/enroll and
+GET /agent/ws. The Hub continues to validate enrollment and per-host
+credentials. The renderer does not install, reload, or edit live Nginx.
+
+Before any deployment, the operator must approve the dedicated private
+transport (authenticated VPN), source subnet, DNS name and verified TLS
+certificate, and firewall restrictions. Do not expose the new port through
+public NAT, Cloudflare Access exceptions, or a public proxy. Verify the actual
+network route from the enrolled Windows computer. The TLS certificate must
+match the private DNS hostname and be trusted by Windows/Python.
+
+Deployment gate: stage the rendered file, verify nginx configuration syntax,
+back up the affected site/configuration, confirm no existing listener
+conflict and no public route, then reload only the approved proxy. Test denied
+routes and disallowed peers as well as verified HTTPS enrollment and WSS.
+Rollback removes only the staged dedicated ingress and reloads the previous
+configuration. The existing public panel and MCP must remain healthy.

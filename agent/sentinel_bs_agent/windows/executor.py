@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
-from .windows_files import locked_parents, locked_directory, read_verified
+from .windows_files import locked_parents, locked_directory, read_verified, rename_verified
 
 
 class ExecutionStatus(StrEnum):
@@ -402,6 +402,43 @@ class OperationExecutor:
                 temp.unlink(missing_ok=True)
         return self._success_result(started_at=started)
 
+    def _transfer_file(self, source_path: str, mode: str,
+                       args: dict[str, Any], started: float) -> ExecutionResult:
+        destination = args.get("backup_path" if mode == "delete" else "destination")
+        overwrite = args.get("overwrite", False)
+        if not isinstance(destination, str) or not destination or type(overwrite) is not bool:
+            raise ValueError("invalid transfer destination or overwrite")
+        if mode in {"move", "delete"} and overwrite:
+            return self._failure_result("overwrite_not_supported", started)
+        source = (self.policy.authorize_read(source_path) if mode == "copy"
+                  else self.policy.authorize_write(source_path))
+        target = self.policy.authorize_write(destination)
+        if source == target:
+            raise ValueError("source and destination must differ")
+        if os.name != "nt":
+            return self._failure_result("unsupported_operation", started)
+        with locked_parents(source), locked_parents(target):
+            validate_local_windows_path(source)
+            validate_local_windows_path(target)
+            if target.exists() and not overwrite:
+                return self._failure_result("destination_exists", started)
+            if mode == "copy":
+                limit = min(self.policy.limits.max_read_bytes, self.policy.limits.max_write_bytes, 512 * 1024)
+                data = read_verified(source, limit + 1)
+                if len(data) > limit:
+                    return self._failure_result("input_too_large", started)
+                return self._upload(target, {
+                    "content_base64": base64.b64encode(data).decode("ascii"),
+                    "sha256": hashlib.sha256(data).hexdigest(), "overwrite": overwrite,
+                }, started)
+            if source.drive.casefold() != target.drive.casefold():
+                return self._failure_result("cross_volume_move_not_supported", started)
+            try:
+                rename_verified(source, target)
+            except FileExistsError:
+                return self._failure_result("destination_exists", started)
+        return self._success_result(started_at=started)
+
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
         if self.execution_context == "privileged":
             raise PolicyDenied("operation unsupported by privileged helper")
@@ -412,6 +449,8 @@ class OperationExecutor:
             raise ValueError("invalid edit path")
         if mode == "upload":
             return self._upload(self.policy.authorize_write(path), request.args, started)
+        if mode in {"copy", "move", "delete"}:
+            return self._transfer_file(path, mode, request.args, started)
         if mode not in {"write", "append", "replace"}:
             return self._failure_result("unsupported_operation", started)
         if not isinstance(content, str):

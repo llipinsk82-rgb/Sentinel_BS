@@ -156,3 +156,26 @@ async def test_bounded_discovery_and_project_snapshot(tmp_path):
     assert result["top_level_dirs"] == ["src"]
     assert result["extensions"] == {".md": 1, ".py": 1}
     assert result["git"] is None
+
+@pytest.mark.asyncio
+async def test_copy_move_and_backup_delete(tmp_path):
+    executor, workspace = _executor(tmp_path)
+    source, copied, moved, backup = [workspace/name for name in ("source.txt", "copy.txt", "moved.txt", "backup.txt")]
+    source.write_bytes(b"fixture")
+    async def edit(mode, path, **kwargs):
+        return await executor.execute(OperationRequest("edit", {"path": str(path), "mode": mode, **kwargs}))
+    result = await edit("copy", source, destination=str(copied))
+    assert result.exit_code == 0, result
+    assert copied.read_bytes() == source.read_bytes() == b"fixture"
+    assert (await edit("copy", source, destination=str(copied))).error_code == "destination_exists"
+    assert (await edit("move", copied, destination=str(source), overwrite=True)).error_code == "overwrite_not_supported"
+    result = await edit("move", copied, destination=str(moved))
+    assert result.exit_code == 0, result
+    assert not copied.exists() and moved.read_bytes() == b"fixture"
+    result = await edit("delete", moved, backup_path=str(backup))
+    assert result.exit_code == 0, result
+    assert not moved.exists() and backup.read_bytes() == b"fixture"
+    denied = await edit("delete", source, backup_path=str(tmp_path/"outside.txt"))
+    assert denied.error_code == "policy_denied" and source.exists()
+    assert (await edit("delete", source, backup_path=str(backup))).error_code == "destination_exists"
+    assert source.exists() and backup.read_bytes() == b"fixture"

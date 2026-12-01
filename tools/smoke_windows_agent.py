@@ -66,7 +66,16 @@ async def smoke(base_url: str, host_id: str) -> None:
             snapshot = await job("host_read", path=str(workspace), operation="project_snapshot")
             assert snapshot["status"] == "success", snapshot
             assert json.loads(snapshot["stdout"])["extensions"][".bin"] >= 1
-            print("SCM agent stat, list, binary transfer, discovery and collision denial: PASS")
+            copy_path = binary_path + ".copy"
+            moved_path = binary_path + ".moved"
+            backup_path = binary_path + ".backup"
+            assert (await job("host_edit", path=binary_path, operation="copy", destination=copy_path))["status"] == "success"
+            assert (await job("host_edit", path=copy_path, operation="move", destination=moved_path))["status"] == "success"
+            assert (await job("host_edit", path=moved_path, operation="delete", backup_path=backup_path))["status"] == "success"
+            archived = await job("host_read", path=backup_path, operation="download")
+            assert archived["status"] == "success" and json.loads(archived["stdout"])["sha256"] == digest
+            assert (await job("host_read", path=moved_path))["status"] == "failed"
+            print("SCM agent stat, list, binary transfer, discovery, copy/move and backup-delete: PASS")
             denied = await job("host_exec", argv=[str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe"), "/c", "echo denied"])
             assert denied["status"] == "failed", denied
             denied_file = await job("host_read", path=str(Path(os.environ["ProgramData"]) / "SentinelBS/identity.json"))

@@ -126,3 +126,42 @@ def locked_directory(path: Path):
             yield
         finally:
             k.CloseHandle(handle)
+
+class _RenameInformation(ctypes.Structure):
+    _fields_ = [
+        ("replace", wintypes.DWORD),
+        ("root_directory", wintypes.HANDLE),
+        ("name_length", wintypes.DWORD),
+        ("name", wintypes.WCHAR * 1),
+    ]
+
+
+def rename_verified(source: Path, target: Path) -> None:
+    """Rename the verified source handle without replacing an existing file."""
+    if os.name != "nt":
+        raise PolicyDenied("native Windows rename required")
+    k = _api()
+    k.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    k.SetFileInformationByHandle.restype = wintypes.BOOL
+    # DELETE + READ_ATTRIBUTES, no sharing of writes or deletes.
+    handle = k.CreateFileW(str(source), 0x10080, 1, None, 3, 0x00200000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        _verify(k, handle, source, directory=False)
+        encoded = str(target).encode("utf-16-le")
+        offset = _RenameInformation.name.offset
+        size = max(ctypes.sizeof(_RenameInformation), offset + len(encoded) + 2)
+        buffer = ctypes.create_string_buffer(size)
+        info = _RenameInformation.from_buffer(buffer)
+        info.replace = 0
+        info.root_directory = None
+        info.name_length = len(encoded)
+        ctypes.memmove(ctypes.addressof(buffer) + offset, encoded, len(encoded))
+        if not k.SetFileInformationByHandle(handle, 3, buffer, size):
+            raise ctypes.WinError(ctypes.get_last_error())
+        _verify(k, handle, target, directory=False)
+    finally:
+        k.CloseHandle(handle)
