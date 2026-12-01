@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROD = ROOT / "config/production"
 
 
-@pytest.mark.parametrize("name,label", [("os1","os1"), ("os2","os2"), ("franek","franek")])
+@pytest.mark.parametrize("name,label", [("os1","os1"), ("os2","os2")])
 def test_vm_production_profiles_have_expected_safe_control_plane(name: str, label: str) -> None:
     snapshot = ConfigManager(PROD / f"{name}.yaml").load()
     policy = snapshot.policy
@@ -25,6 +26,24 @@ def test_vm_production_profiles_have_expected_safe_control_plane(name: str, labe
         policy.authorize_write("/etc/shadow")
     with pytest.raises(PolicyDenied):
         policy.authorize_exec(["bash", "-lc", "id"])
+
+
+def test_franek_trusted_operator_exception_is_exact_and_not_confined() -> None:
+    # Explicit historical owner-admin profile, introduced by 35a0f37.
+    # Never interpret this as proof of a restricted file/command policy.
+    profile = PROD / "franek.yaml"
+    source = profile.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(source).hexdigest() == "b10a924cd84deda0bf3216854a6572435e922245bda1f30edc9e546b7b727283"
+    assert b"TRUSTED OPERATOR MODE" in source
+    snapshot = ConfigManager(profile).load()
+    assert snapshot.label == "franek"
+    assert {"exec", "files", "git", "services", "script_run"} <= set(snapshot.capabilities)
+    policy = snapshot.policy
+    assert any(str(rule.path) == "/" and rule.access == "rw" for rule in policy.file_rules)
+    # Policy authorization only: these assertions do not read or write any real file.
+    assert policy.authorize_write("/etc/shadow") == Path("/etc/shadow").resolve()
+    assert policy.resolve_exec_rule(["bash", "-lc", "id"]).command == "bash"
+    assert not any(rule.command == "sudo" and rule.allowed_subcommands is None for rule in policy.command_rules)
 
 
 def test_proxmox_profile_uses_explicit_simple_sudo_prefixes() -> None:

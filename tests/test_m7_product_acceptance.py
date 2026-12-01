@@ -133,35 +133,33 @@ def test_m7_parity_matrix_matches_current_public_tool_surface() -> None:
 
 
 def test_m7_intentional_nonparity_is_reflected_in_production_policy() -> None:
-    profiles = []
-    for path in sorted((REPO / "config" / "production").glob("*.yaml")):
-        profiles.append(yaml.safe_load(path.read_text(encoding="utf-8")))
-    assert len(profiles) == 4
-    # Owner's Core v1 reset intentionally enables project scripts as the Agent user.
-    assert all(profile["features"].get("script_run") is True for profile in profiles)
-    assert all(
-        not any(
-            rule.get("path") == "/" and rule.get("access") == "rw"
-            for rule in profile.get("file_ops", {}).get("paths", [])
-        )
-        for profile in profiles
-    )
-    broad_reference_commands = {
-        "bash -lc",
-        "sudo -i",
-        "ssh",
-        "scp",
-        "sftp",
-        "rsync",
-        "wget",
-        "apt",
-        "apt-get",
+    # M7 was written for four original hosts. Inventory and host-specific
+    # service approvals subsequently grew. Preserve the typed tool boundary,
+    # rather than applying the original four-host service list to new roles.
+    profiles = {p.stem: yaml.safe_load(p.read_text(encoding="utf-8"))
+                for p in sorted((REPO / "config" / "production").glob("*.yaml"))}
+    expected_services = {
+        "franek": {"franek-runner", "franek-bridge", "franek-git-push", "blackserv-cto-bridge", "sentinel-agent"},
+        "hub": {"sentinel-agent", "sentinel-hub", "sentinel-tunnel"},
+        "mx1": {"sentinel-agent", "stalwart", "docker", "postfix"},
+        "os1": {"vm100-bootstrap", "qemu-guest-agent", "sentinel-agent"},
+        "os2": {"blackserv-panel", "oscam-panel", "oscam-expiry", "health-watch", "nginx", "unbound", "docker", "sentinel-agent"},
+        "proxmox": {"pveproxy", "pvedaemon", "pvestatd", "pve-cluster", "blackserv-nightly-backup", "sentinel-agent"},
+        "proxy": {"sentinel-agent", "nginx", "certbot"},
     }
-    configured_commands = {
-        rule.get("command")
-        for profile in profiles
-        for rule in profile.get("allowed_commands", [])
-        if isinstance(rule, dict)
-    }
-    assert configured_commands.isdisjoint(broad_reference_commands)
-    assert all(set(profile.get("services", {})) == {"sentinel-agent"} for profile in profiles)
+    assert set(profiles) == set(expected_services)
+    for name, profile in profiles.items():
+        assert profile["features"].get("script_run") is True
+        assert profile["features"].get("lifecycle_update") is False
+        assert set(profile["services"]) == expected_services[name]
+        root_write = any(rule.get("path") == "/" and rule.get("access") == "rw"
+                         for rule in profile.get("file_ops", {}).get("paths", []))
+        assert root_write == (name == "franek")
+        commands = {rule if isinstance(rule, str) else rule["command"]
+                    for rule in profile.get("allowed_commands", [])}
+        assert commands.isdisjoint({"sudo", "sudo -i", "ssh", "scp", "sftp", "apt", "apt-get"})
+        if name != "franek":
+            assert commands.isdisjoint({"bash", "sh", "bash -lc"})
+    # Per-host wget/rsync and script execution are operator choices, not a
+    # dedicated cross-host coordinator. The historical trusted Frank profile
+    # is explicitly pinned separately; do not expand the exception.

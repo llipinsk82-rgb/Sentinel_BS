@@ -54,3 +54,21 @@ The current public MCP surface remains exactly 10 tools: `hosts_list`, `host_cap
 ## Release interpretation
 
 This matrix closes source-level capability disposition only. It does not prove the real four-host daily matrix, production rollout, independent exact-head review, or SentinelX-OFF cutover. Those remain later Task 8/9 gates; current `RELEASE_READY` remains `NOT_VERIFIED`.
+
+
+## Production profile review after the M7 snapshot (2026-12-01)
+
+The original matrix was a four-host snapshot. The repository now contains seven
+host-specific profiles, with explicitly selected additional services and script
+execution. Some profiles allow wget/rsync. This does not establish a new typed
+cross-host coordinator or authorize unrestricted sudo.
+
+Franek is a historical trusted-operator exception introduced in 35a0f37.
+It deliberately permits root-path RW and shell execution; the configuration
+is **not a least-privilege sandbox**. The exact checked-in source is pinned
+by a dedicated regression test, and ordinary restricted profiles must still
+deny broad root access. No permission or runtime change was made on Franek.
+The test records the existing contract and flags drift; it does not certify
+that the trusted-operator mode is safe. Any change to that authority requires
+separate operator review. Production access and deployment gates remain open
+until individually verified.
