@@ -111,3 +111,18 @@ def read_verified(path: Path, limit: int) -> bytes:
         raise
     with os.fdopen(fd, "rb") as stream:
         return stream.read(limit)
+
+@contextmanager
+def locked_directory(path: Path):
+    """Verify and hold the directory itself, as well as its ancestors."""
+    with locked_parents(path):
+        if os.name != "nt":
+            yield
+            return
+        k = _api()
+        handle = _open(k, path, directory=True)
+        try:
+            _verify(k, handle, path, directory=True)
+            yield
+        finally:
+            k.CloseHandle(handle)

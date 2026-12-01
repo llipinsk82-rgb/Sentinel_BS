@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hashlib
+import json
+import stat
 import os
 import signal
 import shutil
@@ -13,7 +18,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
-from .windows_files import locked_parents, read_verified
+from .windows_files import locked_parents, locked_directory, read_verified
 
 
 class ExecutionStatus(StrEnum):
@@ -182,12 +187,48 @@ class OperationExecutor:
         if not isinstance(path, str):
             raise ValueError("read.path is required")
         target = self.policy.authorize_read(path)
+        mode = request.args.get("mode", "read")
+        if mode not in {"read", "stat", "list", "download"}:
+            return self._failure_result("unsupported_operation", started)
+        if mode == "stat":
+            with locked_parents(target):
+                if os.name == "nt":
+                    validate_local_windows_path(target)
+                metadata = self._metadata(target.lstat(), str(target))
+            return self._structured_result({"operation": "stat", **metadata}, started)
+        if mode == "list":
+            maximum = request.args.get("max_entries", 200)
+            if type(maximum) is not int or not 1 <= maximum <= 1000:
+                raise ValueError("max_entries must be 1..1000")
+            entries = []
+            truncated = False
+            with locked_directory(target), os.scandir(target) as iterator:
+                for entry in iterator:
+                    if len(entries) >= maximum:
+                        truncated = True
+                        break
+                    entries.append(self._metadata(entry.stat(follow_symlinks=False), entry.name))
+            entries.sort(key=lambda row: str(row["path"]))
+            return self._structured_result(
+                {"operation": "list", "path": str(target), "entries": entries, "truncated": truncated},
+                started, collection_key="entries",
+            )
         requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
         if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
             raise ValueError("max_bytes must be positive integer")
         limit = min(requested, self.policy.limits.max_read_bytes)
+        if mode == "download":
+            limit = min(limit, 512 * 1024)
         with locked_parents(target):
             data = read_verified(target, limit + 1)
+        if mode == "download":
+            if len(data) > limit:
+                return self._failure_result("download_too_large", started)
+            return self._structured_result({
+                "operation": "download", "path": str(target), "encoding": "base64",
+                "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                "content_base64": base64.b64encode(data).decode("ascii"),
+            }, started)
         truncated = len(data) > limit
         data = data[:limit]
         return ExecutionResult(
@@ -199,14 +240,91 @@ class OperationExecutor:
             duration_ms=self._duration_ms(started),
         )
 
+    @staticmethod
+    def _metadata(info, path: str) -> dict[str, object]:
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            kind = "symlink"
+        elif stat.S_ISDIR(info.st_mode):
+            kind = "directory"
+        elif stat.S_ISREG(info.st_mode):
+            kind = "file"
+        else:
+            kind = "other"
+        return {"path": path, "kind": kind, "size": info.st_size,
+                "mode": f"{stat.S_IMODE(info.st_mode):04o}", "mtime_ns": info.st_mtime_ns}
+
+    def _structured_result(self, payload: dict[str, Any], started: float,
+                           *, collection_key: str | None = None) -> ExecutionResult:
+        limit = self.policy.limits.max_output_bytes
+        while True:
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(data) <= limit:
+                return ExecutionResult(ExecutionStatus.SUCCESS, 0, data.decode("utf-8"), "",
+                                       bool(payload.get("truncated", False)), self._duration_ms(started))
+            if collection_key is None or not payload.get(collection_key):
+                return self._failure_result("output_too_large", started)
+            payload[collection_key].pop()
+            payload["truncated"] = True
+
+    def _upload(self, target: Path, args: dict[str, Any], started: float) -> ExecutionResult:
+        encoded = args.get("content_base64")
+        digest = args.get("sha256")
+        overwrite = args.get("overwrite", False)
+        if not isinstance(encoded, str) or type(overwrite) is not bool:
+            raise ValueError("invalid upload arguments")
+        limit = min(self.policy.limits.max_write_bytes, 512 * 1024)
+        if len(encoded) > 4 * ((limit + 2) // 3):
+            return self._failure_result("input_too_large", started)
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise ValueError("invalid base64") from None
+        if base64.b64encode(data).decode("ascii") != encoded:
+            raise ValueError("noncanonical base64")
+        if len(data) > limit:
+            return self._failure_result("input_too_large", started)
+        if not isinstance(digest, str) or hashlib.sha256(data).hexdigest() != digest:
+            return self._failure_result("checksum_mismatch", started)
+        with locked_parents(target):
+            if os.name == "nt":
+                validate_local_windows_path(target)
+            if target.exists() and not overwrite:
+                return self._failure_result("destination_exists", started)
+            fd, name = tempfile.mkstemp(prefix=".sb-upload-", dir=target.parent)
+            temp = Path(name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if overwrite:
+                    os.replace(temp, target)
+                elif os.name == "nt":
+                    try:
+                        os.rename(temp, target)
+                    except FileExistsError:
+                        return self._failure_result("destination_exists", started)
+                else:
+                    try:
+                        os.link(temp, target)
+                    except FileExistsError:
+                        return self._failure_result("destination_exists", started)
+            finally:
+                temp.unlink(missing_ok=True)
+        return self._success_result(started_at=started)
+
     async def _edit(self, request: OperationRequest, started: float) -> ExecutionResult:
         if self.execution_context == "privileged":
             raise PolicyDenied("operation unsupported by privileged helper")
         path = request.args.get("path")
         mode = request.args.get("mode")
         content = request.args.get("content")
-        if not isinstance(path, str) or mode not in {"write", "append", "replace"}:
-            raise ValueError("invalid edit path/mode")
+        if not isinstance(path, str):
+            raise ValueError("invalid edit path")
+        if mode == "upload":
+            return self._upload(self.policy.authorize_write(path), request.args, started)
+        if mode not in {"write", "append", "replace"}:
+            return self._failure_result("unsupported_operation", started)
         if not isinstance(content, str):
             raise ValueError("edit.content must be text")
         if len(content.encode("utf-8")) > self.policy.limits.max_write_bytes:

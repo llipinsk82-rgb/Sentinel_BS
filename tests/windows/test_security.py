@@ -1,4 +1,7 @@
 import os
+import base64
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -93,3 +96,37 @@ def test_invalid_windows_config_rejected(tmp_path, text):
     config.write_text(text)
     with pytest.raises(ConfigError):
         ConfigManager(config).load()
+
+@pytest.mark.asyncio
+async def test_typed_windows_file_operations(tmp_path):
+    executor, workspace = _executor(tmp_path)
+    file = workspace/"binary.dat"
+    data = bytes(range(16))
+    args = {"path": str(file), "mode": "upload",
+            "content_base64": base64.b64encode(data).decode("ascii"),
+            "sha256": hashlib.sha256(data).hexdigest(), "overwrite": False}
+    result = await executor.execute(OperationRequest("edit", args))
+    assert result.exit_code == 0, result
+    assert file.read_bytes() == data
+    duplicate = await executor.execute(OperationRequest("edit", args))
+    assert duplicate.error_code == "destination_exists"
+    invalid = await executor.execute(OperationRequest("edit", dict(args, sha256="0"*64, overwrite=True)))
+    assert invalid.error_code == "checksum_mismatch"
+    assert file.read_bytes() == data
+    info = await executor.execute(OperationRequest("read", {"path": str(file), "mode": "stat"}))
+    assert json.loads(info.stdout)["size"] == len(data)
+    listing = await executor.execute(OperationRequest("read", {"path": str(workspace), "mode": "list"}))
+    assert json.loads(listing.stdout)["entries"][0]["path"] == "binary.dat"
+    result = await executor.execute(OperationRequest("read", {"path": str(file), "mode": "download"}))
+    payload = json.loads(result.stdout)
+    assert base64.b64decode(payload["content_base64"]) == data
+    assert payload["sha256"] == args["sha256"]
+    small = await executor.execute(OperationRequest("read", {"path": str(file), "mode": "download", "max_bytes": 4}))
+    assert small.error_code == "download_too_large"
+    for mode in ("search", "project_snapshot"):
+        denied = await executor.execute(OperationRequest("read", {"path": str(file), "mode": mode}))
+        assert denied.error_code == "unsupported_operation"
+    outside = tmp_path/"outside.dat"
+    denied = await executor.execute(OperationRequest("edit", dict(args, path=str(outside))))
+    assert denied.error_code == "policy_denied"
+    assert not outside.exists()
