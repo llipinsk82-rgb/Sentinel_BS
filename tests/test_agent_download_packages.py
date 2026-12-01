@@ -40,10 +40,18 @@ def test_packages_use_same_release_and_fixed_tls_origin(raw_bundles):
     assert set(packages) == {"windows", "linux"}
     assert all(verified(package) and package.origin == origin for package in packages.values())
     with zipfile.ZipFile(packages["windows"].path) as archive:
-        assert set(archive.namelist()) == {"agent.zip", "install_windows.ps1", "Install-SentinelBS.ps1", "README.txt"}
+        assert set(archive.namelist()) == {
+            "agent.zip", "install_windows.ps1", "Install-SentinelBS.ps1",
+            "Install-SentinelBS.cmd", "README.txt",
+        }
         launcher = archive.read("Install-SentinelBS.ps1").decode()
         assert origin in launcher and builder.digest(windows) in launcher
+        assert " -Admin " in launcher
         assert "-AllowLoopbackHttp" not in launcher and "-EnrollmentFromStdin" not in launcher
+        cmd = archive.read("Install-SentinelBS.cmd").decode()
+        assert "ExecutionPolicy Bypass" in cmd and "-Verb RunAs" in cmd
+        assert "SENTINELBS_INSTALL=%~dp0Install-SentinelBS.ps1" in cmd
+        assert "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q)" in cmd
         assert archive.read("agent.zip") == windows.read_bytes()
     with tarfile.open(packages["linux"].path, "r:gz") as archive:
         assert set(archive.getnames()) == {"agent.tar.gz", "config.yaml", "install-linux.sh", "README.txt"}

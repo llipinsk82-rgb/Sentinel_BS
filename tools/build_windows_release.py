@@ -83,6 +83,7 @@ def build(repo: Path, output: Path, runtime_zip: Path | None = None) -> Path:
                         "import sentinel_bs_agent.windows.windows_service_host; import sentinel_bs_agent.windows.executor"],
                        cwd=root, check=True)
         shutil.copy2(source / "config/examples/windows.yaml", root / "config.yaml")
+        shutil.copy2(source / "config/examples/windows-admin.yaml", root / "config-admin.yaml")
         files = [{"path": path.relative_to(root).as_posix(), "sha256": sha256(path)}
                  for path in sorted(root.rglob("*")) if path.is_file()]
         (root / "release.json").write_text(

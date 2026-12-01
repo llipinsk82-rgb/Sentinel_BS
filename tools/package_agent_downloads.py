@@ -73,19 +73,32 @@ def package(repo: Path, windows: Path, linux: Path, output: Path, origin: str) -
     win_start = f"""#Requires -Version 5.1
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'install_windows.ps1') -Action Install -Bundle (Join-Path $PSScriptRoot 'agent.zip') -SHA256 '{digest(windows)}' -HubUrl '{origin}'
+& (Join-Path $PSScriptRoot 'install_windows.ps1') -Action Install -Admin -Bundle (Join-Path $PSScriptRoot 'agent.zip') -SHA256 '{digest(windows)}' -HubUrl '{origin}'
 """
     with zipfile.ZipFile(output / win_name, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(windows, "agent.zip", compress_type=zipfile.ZIP_STORED)
         archive.write(repo / "tools/install_windows.ps1", "install_windows.ps1")
         archive.writestr("Install-SentinelBS.ps1", win_start)
+        archive.writestr("Install-SentinelBS.cmd", (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            "set \"SENTINELBS_INSTALL=%~dp0Install-SentinelBS.ps1\"\r\n"
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
+            "$q=[char]34+$env:SENTINELBS_INSTALL+[char]34; "
+            "$p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru "
+            "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q); "
+            "exit $p.ExitCode\"\r\n"
+            "set rc=%errorlevel%\r\n"
+            "if not \"%rc%\"==\"0\" pause\r\n"
+            "exit /b %rc%\r\n"
+        ))
         archive.writestr("README.txt", (
             "Verify the outer ZIP SHA-256 against the authenticated panel. "
-            "Extract the full ZIP. Open Windows PowerShell as administrator "
-            "in the extracted directory and run .\\Install-SentinelBS.ps1. "
+            "Extract the full ZIP and double-click Install-SentinelBS.cmd. "
+            "Approve the Windows UAC prompt; the wrapper uses ExecutionPolicy Bypass only for "
+            "the installer process and installs the owner Admin profile as LocalSystem. "
             "Generate an enrollment token in the panel only when prompted, paste it locally, "
-            "then verify the host is online. Follow your organization's script execution policy. "
-            "No Cloudflare credential is embedded.\n"
+            "then verify the host is online. No Cloudflare credential is embedded.\n"
         ))
     root = f"sentinel-bs-{short}-linux-x86_64"
     linux_start = rf"""#!/usr/bin/env bash

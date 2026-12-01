@@ -27,6 +27,20 @@ def test_default_profile_is_minimum_authority():
     assert "git" not in policy.capabilities and "script_run" not in policy.capabilities
 
 
+def test_admin_profile_explicitly_enables_owner_admin_surface():
+    path = Path(__file__).resolve().parents[2] / "config/examples/windows-admin.yaml"
+    policy = ConfigManager(path).load().policy
+    assert {"heartbeat", "exec", "files", "services", "git", "script_run"} <= policy.capabilities
+    policy.authorize_exec(["powershell.exe", "-NoProfile", "-Command", "Get-ComputerInfo"])
+    policy.authorize_exec(["cmd.exe", "/c", "ver"])
+    policy.authorize_script("powershell.exe")
+    roots = {str(rule.path).rstrip("\\").casefold(): rule.access for rule in policy.file_rules}
+    for drive in ("c:", "d:", "e:", "f:", "g:"):
+        assert roots[drive] == "rw"
+    service = policy.resolve_service_rule("sentinelbs", "restart")
+    assert service.unit == "SentinelBS"
+
+
 def _executor(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

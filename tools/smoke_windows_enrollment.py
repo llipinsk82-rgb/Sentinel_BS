@@ -11,7 +11,12 @@ from sentinel_bs_hub.storage import SQLiteStorage
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Only a disposable GitHub-hosted runner may run this smoke")
-    db, installer, bundle, url = sys.argv[1:]
+    if len(sys.argv) not in {5, 6}:
+        raise RuntimeError("usage: smoke_windows_enrollment.py DB INSTALLER BUNDLE URL [admin]")
+    db, installer, bundle, url = sys.argv[1:5]
+    admin = len(sys.argv) == 6 and sys.argv[5] == "admin"
+    if len(sys.argv) == 6 and not admin:
+        raise RuntimeError("unknown smoke profile")
     if url != "http://127.0.0.1:28780":
         raise RuntimeError("Smoke requires the isolated loopback Hub")
     storage = SQLiteStorage(Path(db))
@@ -20,10 +25,12 @@ def main():
     with Path(bundle).open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-File", installer,
-                    "-Action", "Install", "-Bundle", bundle, "-SHA256", digest,
-                    "-HubUrl", url, "-EnrollmentFromStdin", "-AllowLoopbackHttp"],
-                   input=fixture + "\n", text=True, check=True, timeout=180)
+    command = [str(powershell), "-NoProfile", "-NonInteractive", "-File", installer,
+               "-Action", "Install", "-Bundle", bundle, "-SHA256", digest,
+               "-HubUrl", url, "-EnrollmentFromStdin", "-AllowLoopbackHttp"]
+    if admin:
+        command.append("-Admin")
+    subprocess.run(command, input=fixture + "\n", text=True, check=True, timeout=180)
 
 
 if __name__ == "__main__":

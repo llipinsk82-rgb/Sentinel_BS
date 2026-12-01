@@ -1,0 +1,60 @@
+# Full-administrator Windows profile for trusted owner-managed hosts.
+# The installer must run this profile as LocalSystem. PowerShell/cmd deliberately
+# provide unrestricted local administration; use only on hosts you fully control.
+agent: {}
+
+allowed_commands:
+  - powershell.exe
+  - cmd.exe
+  - hostname.exe
+  - whoami.exe
+  - ipconfig.exe
+  - systeminfo.exe
+  - tasklist.exe
+  - driverquery.exe
+  - netstat.exe
+  - sc.exe
+  - reg.exe
+  - schtasks.exe
+  - msiexec.exe
+  - dism.exe
+  - sfc.exe
+  - shutdown.exe
+  - bcdedit.exe
+  - net.exe
+  - netsh.exe
+  - robocopy.exe
+
+file_ops:
+  paths:
+    - path: 'C:\'
+      access: rw
+    - path: 'D:\'
+      access: rw
+    - path: 'E:\'
+      access: rw
+    - path: 'F:\'
+      access: rw
+    - path: 'G:\'
+      access: rw
+
+services:
+  sentinelbs:
+    unit: SentinelBS
+    actions: [status, is-active, start, stop, restart]
+
+features:
+  heartbeat: true
+  exec: true
+  files: true
+  services: true
+  git: true
+  script_run: true
+
+limits:
+  max_timeout_seconds: 600
+  max_output_bytes: 65536
+  max_read_bytes: 262144
+  max_write_bytes: 262144
+  max_parallel_jobs: 2
+  job_cache_size: 128

@@ -10,13 +10,15 @@ param(
     [string]$SHA256,
     [string]$HubUrl,
     [string]$Config,
+    [switch]$Admin,
     [switch]$EnrollmentFromStdin,
     [switch]$AllowLoopbackHttp
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Name = 'SentinelBS'
-$Account = "NT SERVICE\$Name"
+$VirtualAccount = "NT SERVICE\$Name"
+$Account = $(if ($Admin) { 'LocalSystem' } else { $VirtualAccount })
 $App = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $Name
 $Data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $Name
 $Releases = Join-Path $App 'releases'
@@ -46,10 +48,15 @@ function Set-PrivateAcl([string]$Path, [string]$ServiceSid = '', [string]$Servic
     }
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($AdminSid))
-    foreach ($sid in @($SystemSid, $AdminSid, $ServiceSid)) {
-        if (-not $sid) { continue }
-        $rights = 'FullControl'
-        if ($sid -eq $ServiceSid) { $rights = $ServiceRights }
+    $aclSids = @($SystemSid, $AdminSid, $ServiceSid) | Where-Object { $_ } | Select-Object -Unique
+    foreach ($sid in $aclSids) {
+        $rights = if ($sid -in @($SystemSid, $AdminSid)) {
+            'FullControl'
+        } elseif ($sid -eq $ServiceSid) {
+            $ServiceRights
+        } else {
+            throw "Unexpected ACL trustee: $sid"
+        }
         $rule = [Security.AccessControl.FileSystemAccessRule]::new(
             [Security.Principal.SecurityIdentifier]::new($sid),
             [Security.AccessControl.FileSystemRights]$rights, $inherit,
@@ -82,7 +89,7 @@ function Assert-PrivateRoot([string]$Path, [string]$ServiceSid) {
         if ($rule.FileSystemRights -ne $expected) { throw "Unexpected root rights: $Path" }
         $seen[$sid] = $true
     }
-    foreach ($sid in @($SystemSid, $AdminSid, $ServiceSid)) {
+    foreach ($sid in (@($SystemSid, $AdminSid, $ServiceSid) | Where-Object { $_ } | Select-Object -Unique)) {
         if (-not $seen.ContainsKey($sid)) { throw "Missing root trustee: $Path" }
     }
 }
@@ -108,8 +115,9 @@ namespace SentinelBS {
             IntPtr manager = OpenSCManagerW(null, null, 0x0002);
             if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             try {
+                string startName = String.Equals(account, "LocalSystem", StringComparison.OrdinalIgnoreCase) ? null : account;
                 IntPtr service = CreateServiceW(manager, name, "Sentinel_BS Agent", 0x0004,
-                    0x10, 3, 1, command, null, IntPtr.Zero, null, account, null);
+                    0x10, 3, 1, command, null, IntPtr.Zero, null, startName, null);
                 if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
                 CloseServiceHandle(service);
             } finally { CloseServiceHandle(manager); }
@@ -242,9 +250,9 @@ function Save-State($State) {
         }
     }
 }
-function Validate-Config($Release) {
+function Validate-Config($Release, [string]$Path = $ConfigPath) {
     $python = Join-Path (Join-Path $Releases $Release.id) 'runtime\python.exe'
-    & $python -I -B -c 'from sentinel_bs_agent.windows.config import ConfigManager; import sys; ConfigManager(sys.argv[1]).load()' $ConfigPath
+    & $python -I -B -c 'from sentinel_bs_agent.windows.config import ConfigManager; import sys; ConfigManager(sys.argv[1]).load()' $Path
     if ($LASTEXITCODE -ne 0) { throw 'Agent configuration validation failed' }
 }
 
@@ -270,7 +278,7 @@ if ($Action -eq 'Install') {
     try {
         New-NativeService (Service-Command $release $ws)
         $created = $true
-        $sid = [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid = $(if ($Account -eq 'LocalSystem') { $SystemSid } else { [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value })
         Set-PrivateAcl $App $sid
         Set-PrivateAcl $target $sid
         Set-PrivateAcl $Data $sid
@@ -282,7 +290,8 @@ if ($Action -eq 'Install') {
         if ($Config) {
             Copy-Item -LiteralPath $Config -Destination $ConfigPath
         } else {
-            $default = Get-Content -LiteralPath (Join-Path $target 'config.yaml') -Raw
+            $configName = $(if ($Admin) { 'config-admin.yaml' } else { 'config.yaml' })
+            $default = Get-Content -LiteralPath (Join-Path $target $configName) -Raw
             $default.Replace('C:\ProgramData\SentinelBS\workspace', (Join-Path $Data 'workspace')).Replace('C:\Windows\System32', (Join-Path $env:SystemRoot 'System32')) |
                 Set-Content -LiteralPath $ConfigPath -Encoding UTF8
         }
@@ -313,7 +322,7 @@ if ($Action -eq 'Install') {
         Set-PrivateAcl $Identity $sid 'FullControl'
         Start-Agent
         Set-Service -Name $Name -StartupType Automatic
-        Save-State ([pscustomobject]@{ active=$release; previous=$null; ws=$ws; sid=$sid })
+        Save-State ([pscustomobject]@{ active=$release; previous=$null; ws=$ws; sid=$sid; account=$Account; admin=[bool]$Admin })
         Write-Output "Installed $($release.id); SCM running"
     } catch {
         if ($created) {
@@ -330,7 +339,10 @@ if (-not $service -or -not (Test-Path -LiteralPath $StatePath)) { throw 'Managed
 Assert-NotReparse $Data
 Assert-NotReparse $StatePath
 $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
-$sid = [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value
+$ExistingAccount = $(if ($state.PSObject.Properties.Name -contains 'account') { [string]$state.account } else { $VirtualAccount })
+$ExistingSid = $(if ($ExistingAccount -eq 'LocalSystem') { $SystemSid } else { [Security.Principal.NTAccount]::new($ExistingAccount).Translate([Security.Principal.SecurityIdentifier]).Value })
+$Account = $ExistingAccount
+$sid = $ExistingSid
 Assert-PrivateRoot $App $sid
 Assert-PrivateRoot $Data $sid
 Assert-NotReparse $Releases
@@ -345,9 +357,22 @@ if ($Action -eq 'Uninstall') {
     return
 }
 
+$promoteAdmin = ($Action -eq 'Upgrade' -and $Admin)
+$configBackup = $null
+
 if ($Action -eq 'Upgrade') {
     $next = Stage-Release
     Set-PrivateAcl (Join-Path $Releases $next.id) $sid
+    if ($promoteAdmin) {
+        $adminConfig = Join-Path (Join-Path $Releases $next.id) 'config-admin.yaml'
+        if (-not (Test-Path -LiteralPath $adminConfig -PathType Leaf)) {
+            throw 'Admin profile missing from Windows release'
+        }
+        $configBackup = Join-Path $Data ('.config-pre-admin-' + [Guid]::NewGuid().ToString('N') + '.yaml')
+        Copy-Item -LiteralPath $ConfigPath -Destination $configBackup
+        Set-PrivateAcl $configBackup
+        Validate-Config $next $adminConfig
+    }
 } else {
     if (-not $state.previous) { throw 'No previous release to roll back to' }
     $next = $state.previous
@@ -355,20 +380,72 @@ if ($Action -eq 'Upgrade') {
 if ($next.id -notmatch '^[0-9a-f]{40}$') { throw 'Invalid rollback release ID' }
 $null = Verify-Release (Join-Path $Releases $next.id) $next.manifest
 $null = Verify-Release (Join-Path $Releases $state.active.id) $state.active.manifest
-Validate-Config $next
+if (-not $promoteAdmin) { Validate-Config $next }
 $oldCommand = $service.PathName
 $wasRunning = (Get-Service -Name $Name).Status -eq 'Running'
 try {
     Stop-Agent
-    Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{ PathName=(Service-Command $next $state.ws) }
+    if ($promoteAdmin) {
+        Copy-Item -LiteralPath $adminConfig -Destination $ConfigPath -Force
+        Set-PrivateAcl $ConfigPath $SystemSid 'Read'
+    }
+    if ($promoteAdmin -and $ExistingAccount -ne 'LocalSystem') {
+        Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{
+            PathName=(Service-Command $next $state.ws)
+            StartName='LocalSystem'
+            StartPassword=$null
+        }
+        $Account = 'LocalSystem'
+        $sid = $SystemSid
+    } else {
+        Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{ PathName=(Service-Command $next $state.ws) }
+        if ($promoteAdmin) {
+            $Account = 'LocalSystem'
+            $sid = $SystemSid
+        }
+    }
+    if ($promoteAdmin) {
+        Set-PrivateAcl $App $sid
+        Set-PrivateAcl (Join-Path $Releases $next.id) $sid
+        Set-PrivateAcl $Data $sid
+        foreach ($dir in @('logs','workspace')) {
+            Set-PrivateAcl (Join-Path $Data $dir) $sid 'Modify'
+        }
+        Set-PrivateAcl $ConfigPath $sid 'Read'
+        Set-PrivateAcl $Identity $sid 'FullControl'
+    }
     Start-Agent
-    Save-State ([pscustomobject]@{ active=$next; previous=$state.active; ws=$state.ws; sid=$sid })
+    Save-State ([pscustomobject]@{ active=$next; previous=$state.active; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
+    if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
+        Remove-Item -LiteralPath $configBackup -Force
+    }
     Write-Output "$Action complete: $($next.id); SCM running"
 } catch {
     try {
         Stop-Agent
-        Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{ PathName=$oldCommand }
+        if ($promoteAdmin -and $ExistingAccount -ne 'LocalSystem') {
+            Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{
+                PathName=$oldCommand
+                StartName=$ExistingAccount
+                StartPassword=$null
+            }
+        } else {
+            Invoke-ServiceMethod (Get-ServiceRecord) 'Change' @{ PathName=$oldCommand }
+        }
+        if ($promoteAdmin -and $configBackup -and (Test-Path -LiteralPath $configBackup)) {
+            Copy-Item -LiteralPath $configBackup -Destination $ConfigPath -Force
+            Set-PrivateAcl $ConfigPath $ExistingSid 'Read'
+            Set-PrivateAcl $App $ExistingSid
+            Set-PrivateAcl $Data $ExistingSid
+            foreach ($dir in @('logs','workspace')) {
+                Set-PrivateAcl (Join-Path $Data $dir) $ExistingSid 'Modify'
+            }
+            Set-PrivateAcl $Identity $ExistingSid 'FullControl'
+        }
         if ($wasRunning) { Start-Agent }
+        if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
+            Remove-Item -LiteralPath $configBackup -Force
+        }
     } catch { throw 'Upgrade/rollback failed AND restoration failed; inspect SCM before proceeding' }
     throw
 }

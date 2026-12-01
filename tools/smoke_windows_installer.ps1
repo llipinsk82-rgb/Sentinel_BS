@@ -38,10 +38,12 @@ function Wait-Online([string]$HostId, [string]$ReleaseId) {
     }
     throw 'SCM agent did not authenticate or report expected release and native telemetry'
 }
-function Test-Agent([string]$HostId) {
+function Test-Agent([string]$HostId, [switch]$Admin) {
     $installed = Get-Content -LiteralPath (Join-Path $env:ProgramData 'SentinelBS\install-state.json') -Raw | ConvertFrom-Json
     Wait-Online $HostId $installed.active.id
-    & python (Join-Path $PSScriptRoot 'smoke_windows_agent.py') $base $HostId
+    $smokeArgs = @((Join-Path $PSScriptRoot 'smoke_windows_agent.py'), $base, $HostId)
+    if ($Admin) { $smokeArgs += 'admin' }
+    & python @smokeArgs
     if ($LASTEXITCODE -ne 0) { throw 'SCM agent operation smoke failed' }
 }
 try {
@@ -60,18 +62,41 @@ try {
     $fixture = Join-Path $temp 'upgrade.zip'
     & python -c "import zipfile,json,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED); [(b.writestr(n,json.dumps(dict(json.loads(a.read(n)),release_id='f'*40))) if n=='release.json' else b.writestr(n,a.read(n))) for n in a.namelist()]; b.close(); a.close()" $Bundle $fixture
     if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture creation failed' }
-    & $installer -Action Upgrade -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
+    & $installer -Action Upgrade -Admin -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
     $upgraded = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-    if ($upgraded.active.id -ne ('f'*40) -or $upgraded.previous.id -ne $initial.active.id) { throw 'Upgrade state mismatch' }
-    Test-Agent $hostId
+    $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if ($upgraded.active.id -ne ('f'*40) -or $upgraded.previous.id -ne $initial.active.id -or
+        -not $upgraded.admin -or $upgraded.account -ne 'LocalSystem' -or $service.StartName -ne 'LocalSystem') {
+        throw 'Admin upgrade state or SCM identity mismatch'
+    }
+    Test-Agent $hostId -Admin
     & $installer -Action Rollback
     $rolled = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-    if ($rolled.active.id -ne $initial.active.id -or (Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) { throw 'Rollback did not preserve release or identity' }
-    Test-Agent $hostId
+    $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if ($rolled.active.id -ne $initial.active.id -or (Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash -or
+        -not $rolled.admin -or $rolled.account -ne 'LocalSystem' -or $service.StartName -ne 'LocalSystem') {
+        throw 'Rollback did not preserve release, identity or Admin mode'
+    }
+    Test-Agent $hostId -Admin
     & $installer -Action Uninstall
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Uninstall did not remove SCM registration' }
     if ((Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) { throw 'Uninstall changed identity' }
-    'Install, automatic startup, upgrade, rollback and uninstall: PASS'
+
+    # Disposable runner only: remove retained state and prove a fresh owner Admin install.
+    Remove-Item -LiteralPath (Join-Path $env:ProgramFiles 'SentinelBS') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $env:ProgramData 'SentinelBS') -Recurse -Force
+    & python (Join-Path $PSScriptRoot 'smoke_windows_enrollment.py') $db $installer $Bundle $base admin
+    if ($LASTEXITCODE -ne 0) { throw 'Fresh Admin enrollment/install failed' }
+    $adminState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    $adminHostId = (Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json).host_id
+    $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if (-not $adminState.admin -or $adminState.account -ne 'LocalSystem' -or $service.StartName -ne 'LocalSystem') {
+        throw 'Fresh Admin install did not use LocalSystem'
+    }
+    Test-Agent $adminHostId -Admin
+    & $installer -Action Uninstall
+    if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Admin uninstall did not remove SCM registration' }
+    'Standard install, Admin upgrade, rollback, fresh Admin install and uninstall: PASS'
 } finally {
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") {
         try { & $installer -Action Uninstall } catch { Write-Warning 'Smoke cleanup failed; disposable runner only' }
