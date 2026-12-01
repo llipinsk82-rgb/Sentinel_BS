@@ -28,9 +28,9 @@
   <p>Paste the token into the local installer prompt, never into a command line. Return to Hosts to check that the new host is online.</p>
   {% if platform == "linux" %}
   <p>From the directory containing the downloaded Linux package, run:</p>
-  <pre id="linux-install-command" class="enroll-command"><code>tmp=$(mktemp -d); tar -xzf '{{ packages["linux"].path.name }}' -C "$tmp" &amp;&amp; sudo bash "$tmp/install-linux.sh"; rc=$?; rm -rf "$tmp"; test $rc -eq 0</code></pre>
+  <pre id="linux-install-command" class="enroll-command"><code>tmp=$(mktemp -d) &amp;&amp; (trap 'rm -rf -- "$tmp"' EXIT; cp -- '{{ packages["linux"].path.name }}' "$tmp/package.tar.gz" &amp;&amp; printf '%s  %s\n' '{{ packages["linux"].sha256 }}' "$tmp/package.tar.gz" | sha256sum -c - &amp;&amp; tar -xzf "$tmp/package.tar.gz" -C "$tmp" &amp;&amp; sudo bash "$tmp/install-linux.sh")</code></pre>
   <button type="button" class="button-link" data-copy-target="#linux-install-command">Copy command</button>
-  <p class="muted">The installer verifies the embedded release, then asks for the enrollment token without putting it in shell history.</p>
+  <p class="muted">The command verifies the downloaded package before extraction. The installer also checks the embedded release and asks for the enrollment token without putting it in shell history.</p>
   {% endif %}
   {% endif %}
   <form method="post" action="{{ panel_base }}/enroll">

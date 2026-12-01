@@ -564,10 +564,82 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
         assert packages["linux"].name in result.text
         assert "install-linux.sh" in result.text
         assert "Copy command" in result.text
+        import hashlib
+        import html
+        import re
+        command = html.unescape(re.search(
+            r'<pre id="linux-install-command"[^>]*><code>(.*?)</code>',
+            result.text, re.DOTALL,
+        ).group(1))
+        assert hashlib.sha256(packages["linux"].read_bytes()).hexdigest() in command
+        assert command.index("sha256sum -c -") < command.index("tar -xzf") < command.index("sudo bash")
+        assert issuer.token not in command
     else:
         assert 'id="linux-install-command"' not in result.text
     assert result.headers["cache-control"] == "no-store"
     assert issuer.ttls == [600]
+
+
+def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_catalog):
+    import hashlib
+    import io
+    import json
+    import os
+    import shutil
+    import subprocess
+    import tarfile
+    from pathlib import Path
+
+    if os.name == "nt":
+        git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe"
+        bash = str(git_bash) if git_bash.is_file() else None
+    else:
+        bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("requires Bash with standard archive tools")
+
+    root, packages = agent_catalog
+    package = packages["linux"]
+    with tarfile.open(package, "w:gz") as archive:
+        content = b"#!/bin/bash\nexit 0\n"
+        entry = tarfile.TarInfo("install-linux.sh")
+        entry.size = len(content)
+        archive.addfile(entry, io.BytesIO(content))
+    catalog_path = root / "catalog.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    catalog["sha256"]["linux"] = hashlib.sha256(package.read_bytes()).hexdigest()
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    client, issuer = _enroll_client(agent_download_root=root)
+    page = client.get("/enroll")
+    result = client.post("/enroll", data={
+        "platform": "linux", "enrollment_csrf_token": _enrollment_csrf(page.text),
+    })
+    assert result.status_code == 200
+    command = html.unescape(re.search(
+        r'<pre id="linux-install-command"[^>]*><code>(.*?)</code>',
+        result.text, re.DOTALL,
+    ).group(1))
+    # Never invoke real sudo in this test. Trace extraction and require the expected
+    # launcher to exist, but do not execute any installation or modify the host.
+    prelude = (
+        'sudo() { test "$1" = bash && test -f "$2" && touch sudo-called; }; '
+        'tar() { touch tar-called; command tar "$@"; }; '
+    )
+    def run():
+        return subprocess.run(
+            [bash, "--noprofile", "--norc", "-c", prelude + command],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        )
+    valid = run()
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    assert (root / "tar-called").is_file() and (root / "sudo-called").is_file()
+    (root / "tar-called").unlink()
+    (root / "sudo-called").unlink()
+    package.write_bytes(package.read_bytes() + b"tampered")
+    invalid = run()
+    assert invalid.returncode != 0
+    assert not (root / "tar-called").exists()
+    assert not (root / "sudo-called").exists()
 
 
 @pytest.mark.parametrize("platform", ["unknown", "legacy", "../../foo"])
