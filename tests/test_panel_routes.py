@@ -558,6 +558,14 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     assert result.status_code == 200
     assert result.text.count(issuer.token) == 1
     assert "https://agents.example" in result.text
+    if platform == "linux":
+        assert 'id="linux-install-command"' in result.text
+        assert 'data-copy-target="#linux-install-command"' in result.text
+        assert packages["linux"].name in result.text
+        assert "install-linux.sh" in result.text
+        assert "Copy command" in result.text
+    else:
+        assert 'id="linux-install-command"' not in result.text
     assert result.headers["cache-control"] == "no-store"
     assert issuer.ttls == [600]
 
