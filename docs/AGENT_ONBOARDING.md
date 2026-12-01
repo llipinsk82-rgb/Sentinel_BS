@@ -3,7 +3,9 @@
 The existing Hub enrollment API and per-host credentials are reused.
 No new database or separate Windows Hub is needed. The owner-only Add host
 page provides the two x64 packages, their SHA-256 hashes, and a one-time token
-(valid 600 seconds). The host selects its own identity via enrollment; the OS
+(valid 600 seconds). The token creates only one host. Existing signed Linux bootstrap supports an
+exact retry of that same registration until the token expires. Windows rejects
+replay. The host obtains its own identity via enrollment; the OS
 selection chooses the installer, not a new authorization mechanism. The Hub
 continues to authenticate each connection using its individually issued
 credential. The label defaults to the actual hostname.
@@ -31,7 +33,8 @@ authenticated panel before extraction and execution.
 After approval and end-to-end validation of the network path, publish the
 packages under /opt/sentinel-bs/agent-downloads. The directory, its ancestors,
 catalog and artifacts must be root-owned, not group/world writable or symlinked.
-Publish the catalog last; retain previous release files for rollback. The Hub
+The catalog must match the actual running Hub release. Publish the catalog last;
+retain previous release files and their catalog for rollback. The Hub
 service has read-only access. Do not edit deployed packages in place. Keep
 downloads and token generation owner-only, retain the existing Origin/CSRF
 checks and no-store response policy. Downloads verify the catalog SHA-256

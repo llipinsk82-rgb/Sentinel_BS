@@ -600,3 +600,109 @@ def test_unpublished_package_fails_closed(tmp_path):
         "platform": "windows", "enrollment_csrf_token": _enrollment_csrf(page.text),
     }).status_code == 400
     assert issuer.ttls == []
+
+
+def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
+    """Real enrollment storage and agent WS, with isolated panel subject fixture."""
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from starlette.websockets import WebSocketDisconnect
+    from sentinel_bs_hub.app import create_app
+    from sentinel_bs_shared.policy_crypto import key_id_for_public_key
+    from sentinel_bs_shared.protocol import Envelope, HelloPayload, MessageType
+
+    root, _ = agent_catalog
+    authority = Ed25519PrivateKey.generate()
+    public = authority.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    storage = SQLiteStorage(tmp_path / "onboarding.db")
+    storage.initialize()
+    hub = create_app(storage=storage, policy_authority_public_key=public)
+    security = PolicyManagerSecuritySettings(
+        mode="enabled", public_origin="https://hub.example",
+        owner_subjects=frozenset({"owner-sub"}), csrf_secret=b"t" * 32,
+        signing_key_file=None,
+    )
+    # Fixture only: supply a verified panel subject without real Cloudflare credentials.
+    # Production create_app remains responsible for mounting its authenticated panel.
+    panel = build_panel_app(
+        registry=_EmptyRegistry(), jobs=_EmptyJobs(), audit=_EmptyAudit(),
+        storage=storage, policy_security=security,
+        enrollment_service=hub.state.enrollment, agent_download_root=root,
+    )
+    hub.mount("/fixture-owner-panel", _PanelSubjectMiddleware(panel, "owner-sub"))
+    hub.router.routes.insert(-1, hub.router.routes.pop())
+    tokens = []
+    identities = []
+    with TestClient(hub) as client:
+        for platform in ("windows", "linux"):
+            page = client.get("/fixture-owner-panel/enroll")
+            issued = client.post("/fixture-owner-panel/enroll", data={
+                "platform": platform, "enrollment_csrf_token": _enrollment_csrf(page.text),
+            }, headers={"Origin": "https://hub.example"})
+            assert issued.status_code == 200
+            match = re.search(r'<pre class="enroll-token"><code>([^<]+)</code></pre>', issued.text)
+            assert match is not None
+            token = html.unescape(match.group(1))
+            tokens.append(token)
+            payload = {"token": token, "hostname": f"fixture-{platform}", "agent_version": "0.1.0"}
+            if platform == "linux":
+                key = Ed25519PrivateKey.generate().public_key()
+                payload["attestation_public_key_b64u"] = base64.urlsafe_b64encode(
+                    key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+                ).decode().rstrip("=")
+                payload["attestation_key_id"] = key_id_for_public_key(key)
+            response = client.post("/api/enroll", json=payload)
+            assert response.status_code == 201
+            identity = response.json()
+            identities.append(identity)
+            retry = client.post("/api/enroll", json=payload)
+            if platform == "linux":
+                # Existing signed-bootstrap recovery permits exact retry for the
+                # original host, but never creates a second identity.
+                assert retry.status_code == 201 and retry.json() == identity
+                other = Ed25519PrivateKey.generate().public_key()
+                other_payload = dict(payload, hostname="other-linux",
+                    attestation_public_key_b64u=base64.urlsafe_b64encode(
+                        other.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+                    ).decode().rstrip("="), attestation_key_id=key_id_for_public_key(other))
+                assert client.post("/api/enroll", json=other_payload).status_code == 401
+            else:
+                assert retry.status_code == 401
+            assert storage.get_host(identity["host_id"]).credential_hash != identity["credential"]
+            trust = storage.get_host_trust(identity["host_id"])
+            assert (trust is not None) == (platform == "linux")
+            if platform == "linux":
+                assert identity["authority_key_id"] == key_id_for_public_key(authority.public_key())
+        assert tokens[0] != tokens[1]
+        assert identities[0]["host_id"] != identities[1]["host_id"]
+        assert identities[0]["credential"] != identities[1]["credential"]
+
+        def hello(identity, hostname):
+            return Envelope.new(MessageType.HELLO, host_id=identity["host_id"],
+                payload=HelloPayload(hostname=hostname, agent_version="0.1.0",
+                    capabilities=["heartbeat"], capabilities_hash="fixture",
+                    config_revision=1).model_dump())
+
+        def headers(identity):
+            return {"Authorization": "Bearer " + identity["credential"]}
+
+        # The signed-policy Linux host can connect with legacy hello only if it
+        # doesn't advertise policy control; this tests transport identity, not attestation.
+        with client.websocket_connect("/agent/ws", headers=headers(identities[0])) as win:
+            win.send_text(hello(identities[0], "fixture-windows").model_dump_json())
+            assert Envelope.model_validate_json(win.receive_text()).message_type is MessageType.PONG
+            with client.websocket_connect("/agent/ws", headers=headers(identities[1])) as lin:
+                lin.send_text(hello(identities[1], "fixture-linux").model_dump_json())
+                assert Envelope.model_validate_json(lin.receive_text()).message_type is MessageType.PONG
+                hosts = client.get("/api/hosts").json()
+                assert {h["hostname"] for h in hosts if h["status"] == "online"} == {
+                    "fixture-windows", "fixture-linux",
+                }
+                with pytest.raises(WebSocketDisconnect) as failure:
+                    with client.websocket_connect("/agent/ws", headers=headers(identities[0])) as invalid:
+                        invalid.send_text(hello(identities[1], "spoofed").model_dump_json())
+                        invalid.receive_text()
+                assert failure.value.code == 1008

@@ -78,3 +78,33 @@ def test_catalog_rejects_bad_hash_and_missing_file(raw_bundles):
     builder.package(repo, windows, linux, output, "https://agents.example")
     (output / "catalog.json").write_text("{}", encoding="utf-8")
     assert not load_packages(output)
+
+
+def test_production_catalog_requires_actual_running_release(raw_bundles, monkeypatch):
+    from sentinel_bs_hub.panel import agent_downloads
+    repo, windows, linux, output = raw_bundles
+    builder.package(repo, windows, linux, output, "https://agents.example")
+    # Simulate trusted root ownership for this isolated test only.
+    monkeypatch.setattr(agent_downloads, "DEFAULT_ROOT", output)
+    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: True)
+    monkeypatch.setattr(agent_downloads, "running_release_id", lambda: "b" * 40)
+    assert not load_packages(output)
+    monkeypatch.setattr(agent_downloads, "running_release_id", lambda: "a" * 40)
+    assert set(load_packages(output)) == {"windows", "linux"}
+    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: False)
+    assert not load_packages(output)
+
+
+def test_linux_initial_profile_supports_signed_policy_and_no_unrestricted_tools():
+    from sentinel_bs_agent.config import ConfigManager
+    repo = Path(__file__).resolve().parents[1]
+    snapshot = ConfigManager(repo / "config/examples/linux-onboarding.yaml").load()
+    assert snapshot.policy_manager_compatible
+    assert snapshot.label is None
+    assert set(snapshot.capabilities) == {"exec", "heartbeat"}
+    assert {rule.command for rule in snapshot.managed_config.allowed_commands} == {
+        "hostname", "uptime", "free", "df",
+    }
+    assert not any(rule.privileged for rule in snapshot.managed_config.allowed_commands)
+    assert not snapshot.managed_config.file_ops.paths
+    assert not snapshot.managed_config.services

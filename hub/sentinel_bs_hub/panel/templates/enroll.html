@@ -20,7 +20,7 @@
 </section>
 <section class="enroll-card">
   <h2>2. Register the computer</h2>
-  <p>Generate a token only when the installer is ready. It expires in 10 minutes and is accepted once.</p>
+  <p>Generate a token only when the installer is ready. It expires in 10 minutes and registers one host.</p>
   {% if enrollment_token and platform in packages %}
   <p>Selected system: {{ "Windows" if platform == "windows" else "Linux" }}</p>
   <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
@@ -45,7 +45,7 @@
     <summary>Legacy enrollment (already staged Linux hosts only)</summary>
     {% if enrollment_token and platform == "legacy" %}
     <h2>Enrollment token</h2>
-    <p class="muted">Valid for 10 minutes and accepted once.</p>
+    <p class="muted">Valid for 10 minutes and registers one host.</p>
     <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
     <p>Use the approved existing internal agent endpoint rather than the public panel address.</p>
     <pre class="enroll-command"><code>read -rsp 'Enrollment token: ' SENTINEL_BS_TOKEN; printf '\n'; printf '%s\n' "$SENTINEL_BS_TOKEN" | sudo /opt/sentinel-bs/current/venv/bin/sentinel-bs-agent enroll --identity-path /etc/sentinel-bs/identity.json --hub-http-url APPROVED_INTERNAL_HUB_URL --policy-trust-dir /etc/sentinel-bs --token-stdin; unset SENTINEL_BS_TOKEN</code></pre>

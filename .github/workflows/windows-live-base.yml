@@ -75,3 +75,58 @@ jobs:
         run: |
           $bundle = (Get-ChildItem "$env:RUNNER_TEMP\sentinel-bs-release" -Filter '*.zip' | Select-Object -First 1).FullName
           & tools/smoke_windows_installer.ps1 -Bundle $bundle
+
+      - name: Retain tested raw Windows release
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-windows-x86_64
+          path: ${{ runner.temp }}/sentinel-bs-release/*.zip
+          if-no-files-found: error
+          retention-days: 14
+  linux-release-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[dev]"
+      - name: Build exact portable Linux release
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_archive="$RUNNER_TEMP/python-runtime.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$runtime_archive" 'https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.12.14%2B20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
+          printf '%s  %s\n' '269b2c99e4db15b242bf01832f4fea1e8f1a664f273cff519393f296e9820b41' "$runtime_archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/portable-runtime"
+          tar -xzf "$runtime_archive" -C "$RUNNER_TEMP/portable-runtime"
+          runtime="$RUNNER_TEMP/portable-runtime/python"
+          "$runtime/bin/python3.12" --version
+          "$runtime/bin/python3.12" -m ensurepip --upgrade
+          python -m tools.build_release --runtime "$runtime" --output-dir "$RUNNER_TEMP/sentinel-bs-linux-release" --release-id "$GITHUB_SHA"
+      - name: Verify relocated release on Debian 12 without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/relocated"
+          archive="$RUNNER_TEMP/sentinel-bs-linux-release/sentinel-bs-${GITHUB_SHA:0:12}-linux-x86_64.tar.gz"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/relocated"
+          bundle="$RUNNER_TEMP/relocated/sentinel-bs-${GITHUB_SHA:0:12}-linux-x86_64"
+          python -c 'import sys; from tools.sentinel_bs_release import verify_manifest; assert verify_manifest(sys.argv[1])["release_id"] == sys.argv[2]' "$bundle" "$GITHUB_SHA"
+          docker pull debian:12
+          docker run --rm --network none -v "$bundle:/bundle:ro" debian:12 /bin/sh -ec '
+            export PYTHONDONTWRITEBYTECODE=1
+            /bundle/runtime/bin/python3.12 -B -m venv /tmp/agent-venv
+            /tmp/agent-venv/bin/python -B -m pip install --no-index --no-compile --find-links=/bundle/wheelhouse sentinel-bs
+            /tmp/agent-venv/bin/python -B -c "import sentinel_bs_agent.main; import sentinel_bs_hub.main; import sentinel_bs_hub.panel.agent_downloads"
+          '
+      - name: Retain tested raw Linux release
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-linux-x86_64
+          path: ${{ runner.temp }}/sentinel-bs-linux-release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14

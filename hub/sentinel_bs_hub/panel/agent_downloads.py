@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sentinel_bs_shared.release_runtime import running_release_id
+
 DEFAULT_ROOT = Path("/opt/sentinel-bs/agent-downloads")
 PLATFORMS = {"windows": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
 
@@ -57,6 +59,8 @@ def load_packages(root: Path) -> dict[str, AgentPackage]:
             return {}
         release_id, origin, hashes = raw["release_id"], raw["origin"], raw["sha256"]
         if not isinstance(release_id, str) or not re.fullmatch(r"[0-9a-f]{40}", release_id):
+            return {}
+        if root == DEFAULT_ROOT and running_release_id() != release_id:
             return {}
         if not valid_origin(origin) or not isinstance(hashes, dict) or set(hashes) != set(PLATFORMS):
             return {}
