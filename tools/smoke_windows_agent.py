@@ -1,5 +1,9 @@
 """Exercise an installed Windows service against an isolated local Hub."""
 import asyncio
+import base64
+import hashlib
+import json
+import uuid
 import os
 import sys
 from pathlib import Path
@@ -36,6 +40,27 @@ async def smoke(base_url: str, host_id: str) -> None:
             assert (await job("host_edit", path=path, operation="write", content="scm-smoke"))["status"] == "success"
             read = await job("host_read", path=path)
             assert read["status"] == "success" and "scm-smoke" in read["stdout"], read
+            binary_path = str(workspace / ("smoke-" + uuid.uuid4().hex + ".bin"))
+            binary = bytes(range(256))
+            digest = hashlib.sha256(binary).hexdigest()
+            args = {"path": binary_path, "operation": "upload",
+                    "content_base64": base64.b64encode(binary).decode("ascii"),
+                    "sha256": digest}
+            uploaded = await job("host_edit", **args)
+            assert uploaded["status"] == "success", uploaded
+            duplicate = await job("host_edit", **args)
+            assert duplicate["error_code"] == "destination_exists", duplicate
+            metadata = await job("host_read", path=binary_path, operation="stat")
+            assert metadata["status"] == "success", metadata
+            assert json.loads(metadata["stdout"])["size"] == len(binary)
+            listing = await job("host_read", path=str(workspace), operation="list")
+            assert listing["status"] == "success", listing
+            assert Path(binary_path).name in {e["path"] for e in json.loads(listing["stdout"])["entries"]}
+            downloaded = await job("host_read", path=binary_path, operation="download")
+            assert downloaded["status"] == "success", downloaded
+            payload = json.loads(downloaded["stdout"])
+            assert payload["sha256"] == digest and base64.b64decode(payload["content_base64"]) == binary
+            print("SCM agent stat, list, binary upload/download and collision denial: PASS")
             denied = await job("host_exec", argv=[str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe"), "/c", "echo denied"])
             assert denied["status"] == "failed", denied
             denied_file = await job("host_read", path=str(Path(os.environ["ProgramData"]) / "SentinelBS/identity.json"))
