@@ -16,6 +16,7 @@ from .policy import (
     PolicyLimits,
     ServiceRule,
     trusted_windows_executable,
+    validate_local_windows_path,
 )
 
 
@@ -89,11 +90,15 @@ class ConfigManager:
         if not isinstance(raw, dict):
             raise ConfigError("config root must be a mapping")
 
+        if set(raw) - {"agent", "features", "allowed_commands", "file_ops", "services", "limits"}:
+            raise ConfigError("unknown Windows config field")
         agent = raw.get("agent", {})
         features = raw.get("features", {})
         if not isinstance(agent, dict) or not isinstance(features, dict):
             raise ConfigError("agent and features must be mappings")
 
+        if set(agent) - {"label"}:
+            raise ConfigError("unknown Windows agent field")
         label = agent.get("label")
         if label is not None:
             if not isinstance(label, str) or not label.strip():
@@ -107,7 +112,9 @@ class ConfigManager:
             if not isinstance(enabled, bool):
                 raise ConfigError("feature values must be booleans")
             if enabled:
-                capabilities.append(name.strip())
+                if name not in {"ping", "heartbeat", "exec", "files", "services", "git", "script_run"}:
+                    raise ConfigError("unsupported Windows capability")
+                capabilities.append(name)
         capabilities.sort()
 
         command_rules = cls._parse_command_rules(raw.get("allowed_commands", []))
@@ -132,12 +139,13 @@ class ConfigManager:
         rules: list[CommandRule] = []
         seen: set[str] = set()
         for item in raw:
+            allowed_argv = None
             if isinstance(item, str):
                 command = item.strip()
                 allowed = None
                 privileged = False
             elif isinstance(item, dict):
-                unknown = set(item) - {"command", "allowed_subcommands", "privileged"}
+                unknown = set(item) - {"command", "allowed_subcommands", "allowed_argv", "privileged"}
                 if unknown:
                     raise ConfigError("unknown command rule field")
                 command = item.get("command")
@@ -147,11 +155,20 @@ class ConfigManager:
                     raise ConfigError("command privileged must be boolean")
                 if not isinstance(command, str) or not command.strip():
                     raise ConfigError("command rule requires command")
-                if not isinstance(subcommands, list) or not subcommands:
-                    raise ConfigError("structured command rule requires allowed_subcommands")
-                if not all(isinstance(value, str) and value.strip() for value in subcommands):
-                    raise ConfigError("allowed_subcommands must contain non-empty strings")
-                allowed = frozenset(value.strip() for value in subcommands)
+                vectors = item.get("allowed_argv")
+                if vectors is not None:
+                    if subcommands is not None or not isinstance(vectors, list) or not vectors:
+                        raise ConfigError("allowed_argv must be a non-empty list without allowed_subcommands")
+                    if not all(isinstance(v, list) and all(isinstance(a, str) and "\x00" not in a for a in v) for v in vectors):
+                        raise ConfigError("allowed_argv must contain lists of strings")
+                    allowed_argv = frozenset(tuple(v) for v in vectors)
+                    allowed = None
+                else:
+                    if not isinstance(subcommands, list) or not subcommands:
+                        raise ConfigError("structured command rule requires allowed_subcommands or allowed_argv")
+                    if not all(isinstance(value, str) and value.strip() for value in subcommands):
+                        raise ConfigError("allowed_subcommands must contain non-empty strings")
+                    allowed = frozenset(value.strip() for value in subcommands)
                 command = command.strip()
             else:
                 raise ConfigError("invalid command rule")
@@ -161,6 +178,9 @@ class ConfigManager:
             executable_path = None
             if os.name == "nt":
                 if candidate.is_absolute():
+                    validate_local_windows_path(candidate, deny_hardlinks=False)
+                    if candidate.suffix.lower() not in {".exe", ".com"}:
+                        raise ConfigError("Windows command must be a native executable")
                     executable_path = str(candidate.resolve(strict=False))
                 elif candidate.name != command:
                     raise ConfigError("relative Windows command path is forbidden")
@@ -178,6 +198,7 @@ class ConfigManager:
                     allowed_subcommands=allowed,
                     privileged=privileged,
                     executable_path=executable_path,
+                    allowed_argv=allowed_argv,
                 )
             )
         return rules
@@ -188,6 +209,8 @@ class ConfigManager:
             return []
         if not isinstance(raw, dict):
             raise ConfigError("file_ops must be a mapping")
+        if set(raw) - {"paths"}:
+            raise ConfigError("unknown Windows file_ops field")
         paths = raw.get("paths", [])
         if not isinstance(paths, list):
             raise ConfigError("file_ops.paths must be a list")
@@ -195,12 +218,16 @@ class ConfigManager:
         for item in paths:
             if not isinstance(item, dict):
                 raise ConfigError("file rule must be a mapping")
+            if set(item) - {"path", "access"}:
+                raise ConfigError("unknown Windows file rule field")
             path = item.get("path")
             access = item.get("access")
             if not isinstance(path, str) or not Path(path).is_absolute():
                 raise ConfigError("file rule path must be absolute")
             if access not in {"r", "rw"}:
                 raise ConfigError("file rule access must be r or rw")
+            if os.name == "nt":
+                validate_local_windows_path(Path(path))
             rules.append(FileRule(path=Path(path).resolve(strict=False), access=access))
         return rules
 

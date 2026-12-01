@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import re
+import stat
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,12 +54,37 @@ class PolicyDenied(PermissionError):
     pass
 
 
+def validate_local_windows_path(path: Path, *, deny_hardlinks: bool = True) -> None:
+    """Restrict Windows file operations to conventional local filesystem paths."""
+    if not re.fullmatch(r"[A-Za-z]:", path.drive) or not path.is_absolute():
+        raise PolicyDenied("local drive path required")
+    for part in path.parts[1:]:
+        if (part in {".", ".."} or part.endswith((" ", ".")) or
+                any(c in part for c in '<>:"|?*') or
+                any(ord(c) < 32 for c in part) or
+                re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])",
+                             part.split(".")[0].rstrip(" "))):
+            raise PolicyDenied("ambiguous or special Windows path denied")
+    # Reject junctions, symlinks and other reparse points before canonicalizing.
+    for component in [*reversed(path.parents), path]:
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise PolicyDenied("Windows reparse point denied")
+        if deny_hardlinks and stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+            raise PolicyDenied("Windows hard-linked file denied")
+
+
+
 @dataclass(frozen=True, slots=True)
 class CommandRule:
     command: str
     allowed_subcommands: frozenset[str] | None = None
     privileged: bool = False
     executable_path: str | None = None
+    allowed_argv: frozenset[tuple[str, ...]] | None = None
 
     def canonical(self) -> dict[str, object]:
         result = {
@@ -69,6 +96,8 @@ class CommandRule:
             ),
             "privileged": self.privileged,
         }
+        if self.allowed_argv is not None:
+            result["allowed_argv"] = [list(x) for x in sorted(self.allowed_argv)]
         if self.executable_path is not None:
             result["executable_path"] = self.executable_path
         return result
@@ -151,6 +180,10 @@ class LocalPolicy:
         for rule in self.command_rules:
             if not self._matches_command(rule, values[0]):
                 continue
+            if rule.allowed_argv is not None:
+                if tuple(values[1:]) not in rule.allowed_argv:
+                    raise PolicyDenied("argument vector denied")
+                return rule
             if rule.allowed_subcommands is None:
                 return rule
             if len(values) >= 2 and values[1] in rule.allowed_subcommands:
@@ -164,7 +197,7 @@ class LocalPolicy:
     def authorize_script(self, interpreter: str) -> CommandRule:
         self.require_capability("script_run")
         for rule in self.command_rules:
-            if not self._matches_command(rule, interpreter) or rule.allowed_subcommands is not None:
+            if not self._matches_command(rule, interpreter) or rule.allowed_subcommands is not None or rule.allowed_argv is not None:
                 continue
             if rule.privileged:
                 raise PolicyDenied("privileged script_run denied")
@@ -234,8 +267,12 @@ class LocalPolicy:
         if not candidate.is_absolute():
             raise PolicyDenied("path must be absolute")
         try:
+            if os.name == "nt":
+                validate_local_windows_path(candidate)
             return candidate.resolve(strict=False)
         except OSError as exc:
+            if isinstance(exc, PolicyDenied):
+                raise
             raise PolicyDenied("path resolution failed") from exc
 
     @staticmethod

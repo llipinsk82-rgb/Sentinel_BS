@@ -3,10 +3,12 @@
 agent:
   label: windows
 allowed_commands:
-  - 'C:\Windows\System32\hostname.exe'
-  - 'C:\Windows\System32\whoami.exe'
+  - command: 'C:\Windows\System32\hostname.exe'
+    allowed_argv: [[]]
+  - command: 'C:\Windows\System32\whoami.exe'
+    allowed_argv: [[]]
   - command: 'C:\Windows\System32\ipconfig.exe'
-    allowed_subcommands: ['/all']
+    allowed_argv: [['/all']]
 file_ops:
   paths:
     - path: 'C:\ProgramData\SentinelBS\workspace'
@@ -20,7 +22,7 @@ features:
   exec: true
   files: true
   services: true
-  git: true
+  git: false
   script_run: false
 limits:
   max_timeout_seconds: 120

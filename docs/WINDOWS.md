@@ -62,3 +62,27 @@ install over retained data is refused. Failed first-install directories are
 also preserved for operator diagnosis rather than silently deleted.
 The lifecycle smoke uses a disposable GitHub-hosted Windows runner and a
 local temporary Hub; it never contacts production.
+
+
+## Local Windows security boundaries
+
+The default profile uses exact argument vectors (\`allowed_argv\`), not a
+subcommand prefix. For example, \`allowed_argv: [[]]\` allows no arguments.
+Legacy \`allowed_subcommands\` permits additional arguments; use it only where
+that is intentional. Unrestricted executables and interpreters execute with
+the service account's OS authority; YAML is not an application sandbox.
+Git is disabled in the default profile. Enable it only for trusted
+repositories and configurations: Git hooks, filters and local config can
+execute subprocesses with the service account's permissions.
+
+Files use conventional local Windows paths. Reparse points, hard-linked
+files, device paths, alternate data streams and ambiguous Windows names are
+refused. Ancestor directory handles prevent renaming while file operations
+are active; reads verify the final handle path and link count before reading.
+Append/replace are bounded and use atomic replacement. Keep writable roots
+dedicated to the agent's service account; don't share them with untrusted
+local writers. Windows ACLs remain the primary OS security boundary.
+
+The current backend does not advertise signed remote policy management.
+Use administrator-managed local YAML, and test an updated configuration
+before replacing the current one.

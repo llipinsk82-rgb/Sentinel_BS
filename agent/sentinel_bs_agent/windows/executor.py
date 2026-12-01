@@ -12,7 +12,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable
+from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
+from .windows_files import locked_parents, read_verified
 
 
 class ExecutionStatus(StrEnum):
@@ -185,8 +186,8 @@ class OperationExecutor:
         if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
             raise ValueError("max_bytes must be positive integer")
         limit = min(requested, self.policy.limits.max_read_bytes)
-        with target.open("rb") as handle:
-            data = handle.read(limit + 1)
+        with locked_parents(target):
+            data = read_verified(target, limit + 1)
         truncated = len(data) > limit
         data = data[:limit]
         return ExecutionResult(
@@ -214,24 +215,35 @@ class OperationExecutor:
         if not target.parent.exists():
             raise ValueError("target parent does not exist")
 
-        if mode == "write":
-            self._atomic_write(target, content)
-        elif mode == "append":
-            with target.open("a", encoding="utf-8") as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-        else:
-            old = request.args.get("old")
-            if not isinstance(old, str) or not old:
-                raise ValueError("replace.old must be non-empty text")
-            current = target.read_text(encoding="utf-8")
-            if old not in current:
-                return self._failure_result("replace_not_found", started)
-            updated = current.replace(old, content, 1)
-            if len(updated.encode("utf-8")) > self.policy.limits.max_write_bytes:
-                return self._failure_result("result_too_large", started)
-            self._atomic_write(target, updated)
+        with locked_parents(target):
+            if os.name == "nt":
+                validate_local_windows_path(target)
+            if mode == "write":
+                self._atomic_write(target, content)
+            else:
+                limit = self.policy.limits.max_write_bytes
+                try:
+                    current_bytes = read_verified(target, limit + 1)
+                except FileNotFoundError:
+                    if mode != "append":
+                        raise
+                    current_bytes = b""
+                if len(current_bytes) > limit:
+                    return self._failure_result("result_too_large", started)
+                if mode == "append":
+                    current = current_bytes.decode("utf-8")
+                    updated = current + content
+                else:
+                    old = request.args.get("old")
+                    if not isinstance(old, str) or not old:
+                        raise ValueError("replace.old must be non-empty text")
+                    current = current_bytes.decode("utf-8")
+                    if old not in current:
+                        return self._failure_result("replace_not_found", started)
+                    updated = current.replace(old, content, 1)
+                if len(updated.encode("utf-8")) > limit:
+                    return self._failure_result("result_too_large", started)
+                self._atomic_write(target, updated)
 
         return self._success_result(started_at=started)
 
@@ -322,7 +334,7 @@ class OperationExecutor:
         fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         temp = Path(temp_name)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
