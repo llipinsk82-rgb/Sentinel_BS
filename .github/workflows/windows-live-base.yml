@@ -119,9 +119,15 @@ jobs:
           docker pull debian:12
           docker run --rm --network none -v "$bundle:/bundle:ro" debian:12 /bin/sh -ec '
             export PYTHONDONTWRITEBYTECODE=1
-            /bundle/runtime/bin/python3.12 -B -m venv /tmp/agent-venv
-            /tmp/agent-venv/bin/python -B -m pip install --no-index --no-compile --find-links=/bundle/wheelhouse sentinel-bs
-            /tmp/agent-venv/bin/python -B -c "import sentinel_bs_agent.main; import sentinel_bs_hub.main; import sentinel_bs_hub.panel.agent_downloads"
+            cp -a /bundle /tmp/installed-release
+            cd /tmp/installed-release
+            umask 077
+            runtime/bin/python3.12 -B -c "from pathlib import Path; from install import _default_venv_builder; _default_venv_builder(Path.cwd())"
+            runuser -u nobody -- venv/bin/python -B -c "import sentinel_bs_agent.main; import sentinel_bs_hub.main; import sentinel_bs_hub.panel.agent_downloads"
+            runuser -u nobody -- venv/bin/sentinel-bs-hub --help
+            runuser -u nobody -- venv/bin/sentinel-bs-agent --help
+            test "$(stat -c %a venv)" = 755
+            test "$(stat -c %a venv/lib)" = 755
           '
       - name: Retain tested raw Linux release
         uses: actions/upload-artifact@v4

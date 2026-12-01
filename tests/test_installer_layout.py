@@ -61,6 +61,24 @@ def _fake_enrollment_runner(release_dir: Path, identity_path: Path, hub_http_url
     save_identity(identity_path, AgentIdentityFile("host-test", "local-value"))
 
 
+def test_fresh_release_store_is_traversable_under_private_umask(tmp_path) -> None:
+    source = _release(tmp_path, "a" * 40)
+    root = tmp_path / "root"
+    root.mkdir()
+    before = os.umask(0o077)
+    try:
+        install_release(
+            source, target_root=root, role="hub", no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+    finally:
+        os.umask(before)
+    for path in ("opt", "opt/sentinel-bs", "opt/sentinel-bs/releases"):
+        assert (root / path).stat().st_mode & 0o777 == 0o755
+    assert (root / "etc/sentinel-bs").stat().st_mode & 0o777 == 0o750
+    assert (root / "var/lib/sentinel-bs").stat().st_mode & 0o777 == 0o750
+
+
 def test_agent_staging_layout_is_non_root_and_persists_no_enrollment_input(tmp_path) -> None:
     release_id = "a" * 40
     source = _release(tmp_path, release_id)

@@ -10,10 +10,10 @@ def test_venv_builder_disables_bytecode_for_all_release_runtime_processes(tmp_pa
     runtime_python.write_text("fixture", encoding="utf-8")
     (release / "wheelhouse").mkdir()
 
-    calls: list[tuple[list[str], dict[str, str] | None]] = []
+    calls: list[tuple[list[str], dict[str, str] | None, int]] = []
 
-    def fake_run(command, *, env=None):
-        calls.append((list(command), env))
+    def fake_run(command, *, env=None, umask=-1):
+        calls.append((list(command), env, umask))
         if "venv" in command:
             pip = release / "venv/bin/pip"
             pip.parent.mkdir(parents=True)
@@ -23,7 +23,29 @@ def test_venv_builder_disables_bytecode_for_all_release_runtime_processes(tmp_pa
     installer._default_venv_builder(release)
 
     assert len(calls) == 2
-    assert all(env is not None and env.get("PYTHONDONTWRITEBYTECODE") == "1" for _, env in calls)
+    assert all(env is not None and env.get("PYTHONDONTWRITEBYTECODE") == "1" for _, env, _ in calls)
+    assert [umask for _, _, umask in calls] == [0o022, 0o022]
+
+
+def test_runtime_child_umask_preserves_private_caller_defaults(tmp_path) -> None:
+    import os
+    import stat
+    import sys
+
+    runtime = tmp_path / "runtime"
+    private = tmp_path / "private"
+    before = os.umask(0o077)
+    try:
+        installer._run(
+            [sys.executable, "-c", "import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.mkdir(); (p/'module.py').write_text('pass')", str(runtime)],
+            umask=0o022,
+        )
+        private.write_text("fixture")
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(runtime.stat().st_mode) == 0o755
+    assert stat.S_IMODE((runtime / "module.py").stat().st_mode) == 0o644
+    assert stat.S_IMODE(private.stat().st_mode) == 0o600
 
 
 def test_activate_services_restarts_hub_after_current_switch(monkeypatch) -> None:
