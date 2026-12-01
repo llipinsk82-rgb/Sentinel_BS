@@ -22,8 +22,13 @@ function Wait-Health {
 }
 function Wait-Online([string]$HostId, [string]$ReleaseId) {
     for ($i=0; $i -lt 60; $i++) {
-        $hosts = @(Invoke-RestMethod "$base/api/hosts")
-        $records = @($hosts | Where-Object { $_.host_id -eq $HostId -and $_.status -eq 'online' })
+        $response = Invoke-RestMethod "$base/api/hosts"
+        $records = New-Object System.Collections.Generic.List[object]
+        foreach ($hostRecord in $response) {
+            if ($hostRecord.host_id -eq $HostId -and $hostRecord.status -eq 'online') {
+                $records.Add($hostRecord)
+            }
+        }
         if ($records.Count -eq 1) {
             $telemetry = $records[0].telemetry
             if ($telemetry -and $telemetry.release_id -eq $ReleaseId -and
