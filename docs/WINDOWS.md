@@ -146,3 +146,16 @@ conflict and no public route, then reload only the approved proxy. Test denied
 routes and disallowed peers as well as verified HTTPS enrollment and WSS.
 Rollback removes only the staged dedicated ingress and reloads the previous
 configuration. The existing public panel and MCP must remain healthy.
+
+
+## Regression gate
+
+The original production SHA 565afc3 was tested as a diagnostic baseline in
+GitHub Actions runs 46603180210 and 46610480816. Its pre-existing root-trust
+and historical-profile failures were recorded, not silently skipped. The
+candidate was repaired separately; run 46610480816 confirmed both candidate
+Linux jobs and both candidate Windows jobs passed. The old baseline is not a
+release artifact and is no longer rerun on every push. The candidate Linux
+3.12/3.13 suite, Windows 3.12/3.13 suite, and real Windows service lifecycle
+smoke remain mandatory, without continue-on-error. The Linux suite requires
+the actual Nginx and OpenSSL ingress fixture to be present.
