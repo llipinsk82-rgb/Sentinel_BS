@@ -507,7 +507,7 @@ class OperationExecutor:
         if os.name == "nt":
             if action == "reload":
                 return self._failure_result("unsupported_operation", started)
-            argv = [sys._base_executable, "-I", "-S",
+            argv = [sys._base_executable, "-I", "-B", "-S",
                     str(Path(__file__).with_name("windows_services.py")), action, rule.unit]
         else:
             argv = ["systemctl", action, rule.unit]
@@ -609,6 +609,7 @@ class OperationExecutor:
             argv = [
                 sys._base_executable,
                 "-I",
+                "-B",
                 "-S",
                 str(Path(__file__).with_name("windows_process.py")),
                 str(Path(executable).resolve()),

@@ -152,7 +152,8 @@ async def test_service_uses_logical_mapping(tmp_path, monkeypatch) -> None:
     assert result.status is ExecutionStatus.SUCCESS
     if os.name == "nt":
         assert seen[0][0] == sys._base_executable
-        assert Path(seen[0][3]).name == "windows_services.py"
+        assert seen[0][1:4] == ["-I", "-B", "-S"]
+        assert Path(seen[0][4]).name == "windows_services.py"
         assert seen[0][-2:] == ["status", "demo.service"]
     else:
         assert seen == [["systemctl", "status", "demo.service"]]
