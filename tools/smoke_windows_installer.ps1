@@ -29,6 +29,8 @@ function Wait-Online([string]$HostId, [string]$ReleaseId) {
             if ($telemetry -and $telemetry.release_id -eq $ReleaseId -and
                 $telemetry.os_name -eq 'Windows' -and $telemetry.memory_total_bytes -gt 0 -and
                 $telemetry.storage_total_bytes -gt 0 -and $telemetry.cpu_count -gt 0) {
+                $summary = $telemetry.config | ConvertTo-Json -Compress
+                Write-Output "Hub config summary host=$HostId release=$ReleaseId $summary"
                 if ($telemetry.config.policy_manager_compatible) { throw 'Windows must not claim signed policy support' }
                 Write-Output "Hub telemetry and actual running release PASS: $ReleaseId"
                 return
@@ -90,6 +92,7 @@ try {
     $adminState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
     $adminHostId = (Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json).host_id
     $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    Write-Output ("Fresh Admin SCM StartName=" + $service.StartName + " PathName=" + $service.PathName)
     if (-not $adminState.admin -or $adminState.account -ne 'LocalSystem' -or $service.StartName -ne 'LocalSystem') {
         throw 'Fresh Admin install did not use LocalSystem'
     }
