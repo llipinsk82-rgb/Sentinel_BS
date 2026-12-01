@@ -66,9 +66,9 @@ local temporary Hub; it never contacts production.
 
 ## Local Windows security boundaries
 
-The default profile uses exact argument vectors (\`allowed_argv\`), not a
-subcommand prefix. For example, \`allowed_argv: [[]]\` allows no arguments.
-Legacy \`allowed_subcommands\` permits additional arguments; use it only where
+The default profile uses exact argument vectors (`allowed_argv`), not a
+subcommand prefix. For example, `allowed_argv: [[]]` allows no arguments.
+Legacy `allowed_subcommands` permits additional arguments; use it only where
 that is intentional. Unrestricted executables and interpreters execute with
 the service account's OS authority; YAML is not an application sandbox.
 Git is disabled in the default profile. Enable it only for trusted
@@ -86,3 +86,26 @@ local writers. Windows ACLs remain the primary OS security boundary.
 The current backend does not advertise signed remote policy management.
 Use administrator-managed local YAML, and test an updated configuration
 before replacing the current one.
+
+
+## Transport and production onboarding
+
+Production enrollment and runtime require certificate-verified HTTPS/WSS.
+The client rejects redirected endpoints and disables automatic HTTP and
+WebSocket environment proxies. Plain HTTP/WS is restricted to literal
+loopback addresses for isolated tests. Do not pass enrollment values as
+command-line arguments or through chat; use the installer console prompt.
+
+Production check on 2026-12-01 from DELL: the existing public Hub returns
+HTTP 403 to unauthenticated agent routes, and the internal 192.168.1.200:8780
+health request timed out. Do not weaken Cloudflare Access, open a plaintext
+port or bypass enrollment. A separately authorized, TLS-protected agent
+ingress (or authenticated private transport with verified TLS) is required.
+The owner must generate a one-time enrollment token in the existing
+authenticated enrollment UI and enter it locally.
+
+The agent publishes Windows OS/version/architecture, CPU count, RAM,
+system-drive space, uptime, local policy counts and its running release
+when installed. This is ordinary authenticated agent telemetry, not signed
+policy attestation. Signed remote policy and Linux lifecycle operations
+remain unsupported by the Windows backend.

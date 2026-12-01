@@ -8,7 +8,6 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, MessageType
@@ -19,6 +18,8 @@ from .config import AgentConfigSnapshot, ConfigError, ConfigManager
 from .executor import OperationExecutor, PrivilegedClient
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
+from .transport import connect_hub, validate_endpoint
+from .telemetry import collect_host_telemetry
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
 
@@ -29,8 +30,8 @@ async def enroll_once(
     hostname: str,
     agent_version: str = __version__,
 ) -> AgentIdentityFile:
-    url = f"{hub_http_url.rstrip('/')}/api/enroll"
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    url = f"{validate_endpoint(hub_http_url, websocket=False).rstrip('/')}/api/enroll"
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
         response = await client.post(
             url,
             json={
@@ -91,7 +92,7 @@ class AgentRuntime:
             raise ValueError("runtime intervals must be positive")
         self.identity = identity
         self.hostname = hostname
-        self.hub_ws_url = hub_ws_url
+        self.hub_ws_url = validate_endpoint(hub_ws_url, websocket=True)
         self.config_manager = config_manager
         self.heartbeat_interval = heartbeat_interval
         self.config_poll_interval = config_poll_interval
@@ -113,12 +114,12 @@ class AgentRuntime:
                     return
             except asyncio.CancelledError:
                 raise
-            except (OSError, ConnectionClosed, InvalidHandshake):
+            except (OSError, TimeoutError, ConnectionClosed, InvalidHandshake):
                 if stop_event.is_set():
                     return
                 if self._session_ready:
                     attempt = 0
-                delay = min(2**attempt, self.max_backoff) + max(0.0, self.jitter_fn())
+                delay = min(2**min(attempt, 30), self.max_backoff) + max(0.0, self.jitter_fn())
                 attempt += 1
                 await self.backoff_sleep_fn(delay)
 
@@ -148,7 +149,7 @@ class AgentRuntime:
         )
         headers = {"Authorization": f"Bearer {self.identity.credential}"}
 
-        async with connect(self.hub_ws_url, additional_headers=headers) as websocket:
+        async with connect_hub(self.hub_ws_url, additional_headers=headers) as websocket:
             send_lock = asyncio.Lock()
 
             async def send_envelope(message: Envelope) -> None:
@@ -156,7 +157,7 @@ class AgentRuntime:
                     await websocket.send(message.model_dump_json())
 
             await send_envelope(client.build_hello())
-            raw_reply = await websocket.recv()
+            raw_reply = await asyncio.wait_for(websocket.recv(), timeout=10)
             if not isinstance(raw_reply, str):
                 raise RuntimeError("Hub returned binary hello response")
             reply = Envelope.model_validate_json(raw_reply)
@@ -228,7 +229,7 @@ class AgentRuntime:
                         heartbeat = Envelope.new(
                             MessageType.HEARTBEAT,
                             host_id=self.identity.host_id,
-                            payload=HeartbeatPayload(status="ok").model_dump(),
+                            payload=HeartbeatPayload(status="ok", telemetry=collect_host_telemetry(current_snapshot)).model_dump(),
                         )
                         await send_envelope(heartbeat)
                         next_heartbeat = now + self.heartbeat_interval

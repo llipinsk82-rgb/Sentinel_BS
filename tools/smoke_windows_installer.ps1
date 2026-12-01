@@ -20,16 +20,27 @@ function Wait-Health {
     }
     throw 'Test Hub did not become healthy'
 }
-function Wait-Online([string]$HostId) {
+function Wait-Online([string]$HostId, [string]$ReleaseId) {
     for ($i=0; $i -lt 60; $i++) {
         $hosts = @(Invoke-RestMethod "$base/api/hosts")
-        if (@($hosts | Where-Object { $_.host_id -eq $HostId -and $_.status -eq 'online' }).Count -eq 1) { return }
+        $records = @($hosts | Where-Object { $_.host_id -eq $HostId -and $_.status -eq 'online' })
+        if ($records.Count -eq 1) {
+            $telemetry = $records[0].telemetry
+            if ($telemetry -and $telemetry.release_id -eq $ReleaseId -and
+                $telemetry.os_name -eq 'Windows' -and $telemetry.memory_total_bytes -gt 0 -and
+                $telemetry.storage_total_bytes -gt 0 -and $telemetry.cpu_count -gt 0) {
+                if ($telemetry.config.policy_manager_compatible) { throw 'Windows must not claim signed policy support' }
+                Write-Output "Hub telemetry and actual running release PASS: $ReleaseId"
+                return
+            }
+        }
         Start-Sleep -Seconds 1
     }
-    throw 'SCM agent did not authenticate and connect'
+    throw 'SCM agent did not authenticate or report expected release and native telemetry'
 }
 function Test-Agent([string]$HostId) {
-    Wait-Online $HostId
+    $installed = Get-Content -LiteralPath (Join-Path $env:ProgramData 'SentinelBS\install-state.json') -Raw | ConvertFrom-Json
+    Wait-Online $HostId $installed.active.id
     & python (Join-Path $PSScriptRoot 'smoke_windows_agent.py') $base $HostId
     if ($LASTEXITCODE -ne 0) { throw 'SCM agent operation smoke failed' }
 }

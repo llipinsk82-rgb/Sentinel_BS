@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from websockets.asyncio.client import connect
 
 from sentinel_bs_shared.protocol import (
     CapabilitiesUpdatePayload,
@@ -15,6 +14,8 @@ from sentinel_bs_shared.protocol import (
 
 from .. import __version__
 from .config import AgentConfigSnapshot
+from .transport import connect_hub
+from .telemetry import collect_host_telemetry
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +23,7 @@ class AgentIdentity:
     host_id: str
     hostname: str
     agent_version: str = __version__
-    credential: str | None = None
+    credential: str | None = field(default=None, repr=False)
 
 
 class AgentClient:
@@ -53,6 +54,7 @@ class AgentClient:
             capabilities=capabilities,
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
+            telemetry=collect_host_telemetry(self.config),
         )
         return Envelope.new(
             MessageType.HELLO,
@@ -83,7 +85,7 @@ class AgentClient:
         headers = None
         if self.identity.credential is not None:
             headers = {"Authorization": f"Bearer {self.identity.credential}"}
-        async with connect(self.hub_ws_url, additional_headers=headers) as websocket:
+        async with connect_hub(self.hub_ws_url, additional_headers=headers) as websocket:
             await websocket.send(self.build_hello().model_dump_json())
             reply = await websocket.recv()
         if not isinstance(reply, str):
