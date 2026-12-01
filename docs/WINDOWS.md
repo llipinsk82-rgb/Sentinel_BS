@@ -116,7 +116,8 @@ Text read/write/append/replace, stat, bounded list, and SHA-256 checked inline
 binary upload/download are supported. Upload refuses existing destinations
 unless overwrite is explicitly requested. Windows mode values in metadata
 are Python's portable stat representation, not NTFS access-control lists.
-Search, project_snapshot, copy, move, delete, chmod and chown are currently
-unsupported; the agent returns an explicit failure rather than substituting
+Bounded case-insensitive filename search and directory project snapshots are
+supported. Content search and Git statistics in project snapshots are not
+implemented. Copy, move, delete, chmod and chown are currently unsupported; the agent returns an explicit failure rather than substituting
 another operation. File writes use atomic replacement in the agent's dedicated
 workspace; do not use that workspace for files requiring distinct custom ACLs.

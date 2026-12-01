@@ -60,7 +60,13 @@ async def smoke(base_url: str, host_id: str) -> None:
             assert downloaded["status"] == "success", downloaded
             payload = json.loads(downloaded["stdout"])
             assert payload["sha256"] == digest and base64.b64decode(payload["content_base64"]) == binary
-            print("SCM agent stat, list, binary upload/download and collision denial: PASS")
+            search = await job("host_read", path=str(workspace), operation="search", pattern="*.bin")
+            assert search["status"] == "success", search
+            assert Path(binary_path).name in {e["path"] for e in json.loads(search["stdout"])["matches"]}
+            snapshot = await job("host_read", path=str(workspace), operation="project_snapshot")
+            assert snapshot["status"] == "success", snapshot
+            assert json.loads(snapshot["stdout"])["extensions"][".bin"] >= 1
+            print("SCM agent stat, list, binary transfer, discovery and collision denial: PASS")
             denied = await job("host_exec", argv=[str(Path(os.environ["SystemRoot"]) / "System32/cmd.exe"), "/c", "echo denied"])
             assert denied["status"] == "failed", denied
             denied_file = await job("host_read", path=str(Path(os.environ["ProgramData"]) / "SentinelBS/identity.json"))

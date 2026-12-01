@@ -123,10 +123,36 @@ async def test_typed_windows_file_operations(tmp_path):
     assert payload["sha256"] == args["sha256"]
     small = await executor.execute(OperationRequest("read", {"path": str(file), "mode": "download", "max_bytes": 4}))
     assert small.error_code == "download_too_large"
-    for mode in ("search", "project_snapshot"):
-        denied = await executor.execute(OperationRequest("read", {"path": str(file), "mode": mode}))
-        assert denied.error_code == "unsupported_operation"
+    denied = await executor.execute(OperationRequest("read", {"path": str(workspace), "mode": "search", "pattern": "content:fixture"}))
+    assert denied.error_code == "unsupported_operation"
     outside = tmp_path/"outside.dat"
     denied = await executor.execute(OperationRequest("edit", dict(args, path=str(outside))))
     assert denied.error_code == "policy_denied"
     assert not outside.exists()
+
+@pytest.mark.asyncio
+async def test_bounded_discovery_and_project_snapshot(tmp_path):
+    executor, workspace = _executor(tmp_path)
+    sub = workspace/"src"
+    sub.mkdir()
+    (sub/"Main.PY").write_text("fixture")
+    (workspace/"readme.md").write_text("fixture")
+    outside = tmp_path/"outside.txt"
+    outside.write_text("not in scope")
+    os.link(outside, workspace/"linked.py")
+    found = await executor.execute(OperationRequest("read", {
+        "path": str(workspace), "mode": "search", "pattern": "*.py",
+    }))
+    assert found.exit_code == 0, found
+    assert [x["path"] for x in json.loads(found.stdout)["matches"]] == ["src/Main.PY"]
+    limited = await executor.execute(OperationRequest("read", {
+        "path": str(workspace), "mode": "search", "pattern": "*", "max_entries": 1,
+    }))
+    assert len(json.loads(limited.stdout)["matches"]) == 1 and limited.truncated
+    snap = await executor.execute(OperationRequest("read", {
+        "path": str(workspace), "mode": "project_snapshot",
+    }))
+    result = json.loads(snap.stdout)
+    assert result["top_level_dirs"] == ["src"]
+    assert result["extensions"] == {".md": 1, ".py": 1}
+    assert result["git"] is None

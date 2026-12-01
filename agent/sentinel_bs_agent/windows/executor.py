@@ -5,6 +5,8 @@ import base64
 import binascii
 import hashlib
 import json
+from collections import deque
+from fnmatch import fnmatchcase
 import stat
 import os
 import signal
@@ -188,8 +190,10 @@ class OperationExecutor:
             raise ValueError("read.path is required")
         target = self.policy.authorize_read(path)
         mode = request.args.get("mode", "read")
-        if mode not in {"read", "stat", "list", "download"}:
+        if mode not in {"read", "stat", "list", "download", "search", "project_snapshot"}:
             return self._failure_result("unsupported_operation", started)
+        if mode in {"search", "project_snapshot"}:
+            return self._discover(target, request, started, mode)
         if mode == "stat":
             with locked_parents(target):
                 if os.name == "nt":
@@ -239,6 +243,91 @@ class OperationExecutor:
             truncated=truncated,
             duration_ms=self._duration_ms(started),
         )
+
+    def _discover(self, target: Path, request: OperationRequest,
+                  started: float, mode: str) -> ExecutionResult:
+        max_depth = request.args.get("max_depth", 3)
+        max_entries = request.args.get("max_entries", 200)
+        if type(max_depth) is not int or not 1 <= max_depth <= 8:
+            raise ValueError("max_depth must be 1..8")
+        if type(max_entries) is not int or not 1 <= max_entries <= 1000:
+            raise ValueError("max_entries must be 1..1000")
+        pattern = request.args.get("pattern")
+        if mode == "search" and (not isinstance(pattern, str) or not 1 <= len(pattern) <= 256):
+            raise ValueError("invalid search pattern")
+        # Content search remains unsupported until an explicit content budget
+        # and encoding contract are implemented. Never substitute name search.
+        if mode == "search" and pattern.startswith("content:"):
+            return self._failure_result("unsupported_operation", started)
+        noise = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build"}
+        queue = deque([(target, 1)])
+        matches, directories = [], []
+        extensions = {}
+        scanned = counted = 0
+        truncated = False
+        deadline = started + self._effective_timeout(request.timeout_seconds)
+        while queue:
+            directory, depth = queue.popleft()
+            # Reauthorize every directory and verify its native handle.
+            try:
+                directory = self.policy.authorize_read(directory)
+                with locked_directory(directory), os.scandir(directory) as entries:
+                    for entry in entries:
+                        if scanned >= 10000 or time.monotonic() >= deadline:
+                            truncated = True
+                            queue.clear()
+                            break
+                        scanned += 1
+                        child = Path(entry.path)
+                        relative = str(child.relative_to(target)).replace(chr(92), "/")
+                        try:
+                            self.policy.authorize_read(child)
+                            info = entry.stat(follow_symlinks=False)
+                        except (PolicyDenied, OSError):
+                            continue
+                        metadata = self._metadata(info, relative)
+                        kind = metadata["kind"]
+                        if kind not in {"directory", "file"}:
+                            continue
+                        if mode == "search":
+                            if fnmatchcase(entry.name.casefold(), pattern.casefold()) or fnmatchcase(relative.casefold(), pattern.casefold()):
+                                if len(matches) >= max_entries:
+                                    truncated = True
+                                    queue.clear()
+                                    break
+                                matches.append(metadata)
+                        elif kind == "directory" and depth == 1 and entry.name not in noise:
+                            if len(directories) < max_entries:
+                                directories.append(entry.name)
+                            else:
+                                truncated = True
+                        elif kind == "file":
+                            if counted >= max_entries:
+                                truncated = True
+                                queue.clear()
+                                break
+                            counted += 1
+                            suffix = child.suffix.lower()
+                            if suffix:
+                                extensions[suffix] = extensions.get(suffix, 0) + 1
+                        if kind == "directory" and depth < max_depth and (mode == "search" or entry.name not in noise):
+                            queue.append((child, depth + 1))
+            except (PolicyDenied, OSError):
+                if directory == target:
+                    raise
+                truncated = True
+        if mode == "search":
+            return self._structured_result({
+                "operation": "search", "path": str(target), "pattern": pattern,
+                "max_depth": max_depth, "matches": sorted(matches, key=lambda row: row["path"]),
+                "truncated": truncated,
+            }, started, collection_key="matches")
+        return self._structured_result({
+            "operation": "project_snapshot", "path": str(target), "kind": "directory",
+            "git": None, "changes": None, "diff": None, "tracked_files": None,
+            "top_level_dirs": sorted(directories), "extensions": dict(sorted(extensions.items())),
+            "truncated": truncated,
+        }, started)
 
     @staticmethod
     def _metadata(info, path: str) -> dict[str, object]:
