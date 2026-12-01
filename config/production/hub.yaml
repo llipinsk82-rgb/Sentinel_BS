@@ -101,6 +101,13 @@ limits:
   job_cache_size: 128
 
 playbooks:
+  agent_status:
+    description: "Check Sentinel_BS agent and its Hub connection."
+    when: "Diagnose an unavailable agent."
+    steps:
+      - "Check sentinel-agent is-active and status via host_service."
+      - "Check reconnect and heartbeat; restart only when specifically needed and authorized."
+    requires: [host_service, hosts_list]
   inspect_host_health:
     description: "Check status without modifying system configuration."
     when: "ChatGPT needs host/service/health diagnostics."

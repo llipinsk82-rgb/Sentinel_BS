@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import yaml
@@ -103,20 +104,32 @@ def test_m7_parity_matrix_pins_observed_sentinelx_reference_snapshot() -> None:
 
 def test_m7_parity_matrix_matches_current_public_tool_surface() -> None:
     source = (REPO / "hub" / "sentinel_bs_hub" / "mcp_server.py").read_text(encoding="utf-8")
-    assert source.count("@mcp.tool()") == 10
-    for name in (
-        "hosts_list",
-        "host_capabilities",
-        "host_exec",
-        "host_script_run",
-        "host_read",
-        "host_edit",
-        "host_service",
-        "host_git",
-        "job_get",
-        "audit_recent",
-    ):
-        assert f"def {name}(" in source or f"async def {name}(" in source
+    functions = {
+        node.name: decorator
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        and isinstance(decorator.func, ast.Attribute)
+        and isinstance(decorator.func.value, ast.Name)
+        and decorator.func.value.id == "mcp"
+        and decorator.func.attr == "tool"
+    }
+    assert set(functions) == {
+        "hosts_list", "host_capabilities", "host_exec", "host_script_run",
+        "host_read", "host_edit", "host_service", "host_git", "job_get", "audit_recent",
+    }
+    read_only = {"hosts_list", "host_capabilities", "host_read", "job_get", "audit_recent"}
+    for name, decorator in functions.items():
+        hints = [
+            item.value
+            for keyword in decorator.keywords
+            if keyword.arg == "annotations" and isinstance(keyword.value, ast.Call)
+            for item in keyword.value.keywords
+            if item.arg == "readOnlyHint"
+        ]
+        assert bool(hints and isinstance(hints[0], ast.Constant) and hints[0].value is True) == (name in read_only)
+
 
 
 def test_m7_intentional_nonparity_is_reflected_in_production_policy() -> None:

@@ -1084,7 +1084,8 @@ def test_canonical_config_page_uses_simple_host_config_shell(tmp_path):
     page = client.get(f"/hosts/{HOST_ID}/config/edit")
 
     assert page.status_code == 200
-    assert "← Back to Hosts" in page.text
+    assert "← Back to host" in page.text
+    assert f'href="/hosts/{HOST_ID}"' in page.text
     assert "Edit config — Alpha" in page.text
     assert "Review validates the full YAML before apply." in page.text
     assert "Policy version" not in page.text

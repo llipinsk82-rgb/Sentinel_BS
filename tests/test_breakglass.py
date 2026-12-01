@@ -125,7 +125,10 @@ def test_installer_places_independent_breakglass_toolset(tmp_path) -> None:
 def test_breakglass_entrypoint_has_executable_python_shebang() -> None:
     script = Path(__file__).resolve().parents[1] / "tools/sentinel_bs_breakglass.py"
     assert script.read_bytes().startswith(b"#!/usr/bin/env -S python3 -B\n")
-    assert script.stat().st_mode & 0o777 == 0o750
+    # Git preserves the executable bit, not the full POSIX mode.
+    # The installed root-only tool's exact 0750 mode is tested separately.
+    assert script.stat().st_mode & 0o100
+    assert not script.stat().st_mode & 0o022
 
 
 def test_installed_breakglass_recovers_corrupt_current_hub_without_runtime_or_sentinelx(tmp_path) -> None:
