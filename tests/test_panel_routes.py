@@ -575,7 +575,7 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     if platform == "linux":
         assert command.index("curl ") < command.index("sha256sum -c -") < command.index("tar -xzf") < command.index("install-linux.sh")
     else:
-        assert command.index("Invoke-WebRequest") < command.index("Get-FileHash") < command.index("Expand-Archive") < command.index("Install-SentinelBS.cmd")
+        assert command.index("Invoke-WebRequest") < command.index("ComputeHash") < command.index("ExtractToDirectory") < command.index("Install-SentinelBS.cmd")
     assert result.headers["cache-control"] == "no-store"
     assert issuer.ttls == [600]
 
@@ -728,6 +728,8 @@ def test_windows_copy_command_download_verify_extract_and_cleanup(agent_catalog)
         "TMP": str(temp),
     }
     prelude = r"""
+function Get-FileHash { throw 'unexpected module dependency' }
+function Expand-Archive { throw 'unexpected module dependency' }
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing, $MaximumRedirection, $TimeoutSec, $Uri, $Headers, $OutFile)
     if ($MaximumRedirection -ne 0 -or $Uri -ne 'https://agents.example/api/agent-download/windows' -or $Headers.Authorization -notmatch '^Bearer [0-9]+[.][0-9a-f]{64}$') { throw 'unexpected request' }
