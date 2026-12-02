@@ -583,6 +583,7 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
 @pytest.mark.parametrize("platform,profile,expected", [
     ("linux","monitoring","install-linux.sh\" monitoring"),
     ("linux","standard","install-linux.sh\" standard"),
+    ("linux","administrator",'install-linux.sh" administrator'),
     ("windows","monitoring","Install-SentinelBS-Monitoring.cmd"),
     ("windows","standard","Install-SentinelBS.cmd"),
     ("windows","administrator","Install-SentinelBS-Administrator.cmd"),
@@ -604,7 +605,7 @@ def test_install_profile_selection(agent_catalog, platform, profile, expected):
 
 
 @pytest.mark.parametrize("platform,profile", [
-    ("linux","administrator"), ("windows","custom"), ("linux","; sudo bash")
+    ("linux","custom"), ("windows","custom"), ("linux","; sudo bash")
 ])
 def test_unsupported_install_profile_does_not_issue_token(agent_catalog, platform, profile):
     root, _ = agent_catalog

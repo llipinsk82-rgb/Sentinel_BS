@@ -914,7 +914,7 @@ async def test_helper_lifecycle_handoff_runs_only_for_selected_release_after_res
     assert completed.is_set()
 
 
-def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch) -> None:
+def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch, tmp_path) -> None:
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -932,7 +932,7 @@ def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch
     )
 
     privileged_module._prepare_lifecycle_handoff("f" * 40)
-    privileged_module._queue_lifecycle_service_handoff()
+    privileged_module._queue_lifecycle_service_handoff(marker_path=tmp_path / "no-marker")
 
     assert [argv for argv, _kwargs in calls] == [
         ["systemctl", "daemon-reload"],
@@ -1060,3 +1060,34 @@ def test_lifecycle_handoff_finalizer_is_queued_in_independent_systemd_unit(tmp_p
         "--lifecycle-handoff-marker",
         str(marker),
     ], {"check": True, "timeout": 30})]
+
+@pytest.mark.asyncio
+async def test_linux_admin_profile_direct_helper_and_restricted_profiles(tmp_path):
+    import os
+    import shutil
+    if os.name != "posix" or not shutil.which("bash"):
+        pytest.skip("Linux helper only")
+    examples = Path(__file__).resolve().parents[1] / "config/examples"
+    config = tmp_path / "config.yaml"
+    socket = tmp_path / "admin.sock"
+    config.write_bytes((examples / "linux-admin.yaml").read_bytes())
+    policy = ConfigManager(config).load().policy
+    assert policy.resolve_exec_rule(["id", "-u"]).privileged
+    assert policy.resolve_exec_rule(["bash", "-c", "true"]).privileged
+    server = await serve_privileged_socket(socket_path=socket, config_path=config)
+    client = UnixPrivilegedClient(socket)
+    try:
+        identity = await client.execute(OperationRequest("exec", {"argv": ["id", "-u"]}))
+        assert identity.status is ExecutionStatus.SUCCESS
+        assert identity.stdout.strip() == str(os.geteuid())
+        # Harmless fixture verifies the shell route, without installing software.
+        shell = await client.execute(OperationRequest("exec", {"argv": ["bash", "-c", "printf admin-fixture"]}))
+        assert shell.status is ExecutionStatus.SUCCESS
+        assert shell.stdout == "admin-fixture"
+        for name in ("linux-onboarding.yaml", "linux-standard.yaml"):
+            config.write_bytes((examples / name).read_bytes())
+            denied = await client.execute(OperationRequest("exec", {"argv": ["bash", "-c", "true"]}))
+            assert denied.error_code == "policy_denied"
+    finally:
+        server.close()
+        await server.wait_closed()

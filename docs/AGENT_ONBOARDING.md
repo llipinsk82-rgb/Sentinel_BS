@@ -57,8 +57,14 @@ on both platforms. Standard is the default: Windows has bounded workspace
 access and declared service status; Linux has the signed, read-only
 diagnostic and declared-service preset. Windows Administrator requires an
 explicit owner confirmation in the panel and installs as LocalSystem.
-Linux Administrator and Custom remain separate managed-policy work; do not
-claim unrestricted Linux privilege or Windows signed remote policy support.
+Linux Administrator uses the existing root helper for explicitly privileged
+commands, including a privileged Bash shell. The agent service remains
+unprivileged, with its original systemd hardening. No sudoers entry or password
+is needed for delegated commands. Invoke the configured command directly
+(e.g. host_exec argv ["id", "-u"]), not through sudo. Scripts requiring root
+use the explicitly authorized Bash command; host_script_run remains disabled
+in this preset. Custom policies remain separately managed. Do not claim
+Windows signed remote policy support.
 Existing installations are not automatically changed by this selection.
 Windows does not yet support signed remote Policy Manager administration or
 Hub-driven lifecycle updates. Install only on machines you control.

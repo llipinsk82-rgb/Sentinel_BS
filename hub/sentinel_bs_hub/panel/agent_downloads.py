@@ -142,7 +142,7 @@ def build_download_router(tickets: DownloadTickets, root: Path = DEFAULT_ROOT) -
 
 
 PROFILES = {
-    "linux": ("monitoring", "standard"),
+    "linux": ("monitoring", "standard", "administrator"),
     "windows": ("monitoring", "standard", "administrator"),
 }
 

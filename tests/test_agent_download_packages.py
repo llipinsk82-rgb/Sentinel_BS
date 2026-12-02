@@ -59,12 +59,13 @@ def test_packages_use_same_release_and_fixed_tls_origin(raw_bundles):
         assert "'-Profile','Administrator'" in archive.read("Install-SentinelBS-Administrator.cmd").decode()
         assert archive.read("agent.zip") == windows.read_bytes()
     with tarfile.open(packages["linux"].path, "r:gz") as archive:
-        assert set(archive.getnames()) == {"agent.tar.gz", "config.yaml", "config-standard.yaml", "install-linux.sh", "README.txt"}
+        assert set(archive.getnames()) == {"agent.tar.gz", "config.yaml", "config-standard.yaml", "config-admin.yaml", "install-linux.sh", "README.txt"}
         launcher = archive.extractfile("install-linux.sh").read().decode()
         assert "wss://agents.example/agent/ws" in launcher
         assert "--policy-trust-bootstrap" in launcher and "--enrollment-stdin" in launcher
         assert "standard) config=config-standard.yaml" in launcher
         assert "monitoring) config=config.yaml" in launcher
+        assert "administrator) config=config-admin.yaml" in launcher
         assert builder.digest(linux) in launcher
         assert archive.extractfile("agent.tar.gz").read() == linux.read_bytes()
 

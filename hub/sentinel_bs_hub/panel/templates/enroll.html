@@ -34,10 +34,10 @@
     <select id="profile" name="profile" required>
       <option value="standard"{% if profile == "standard" %} selected{% endif %}>Standard — bounded operations (recommended)</option>
       <option value="monitoring"{% if profile == "monitoring" %} selected{% endif %}>Monitoring — diagnostics only</option>
-      <option value="administrator"{% if profile == "administrator" %} selected{% endif %}>Administrator — Windows only</option>
+      <option value="administrator"{% if profile == "administrator" %} selected{% endif %}>Administrator — full system administration</option>
     </select>
-    <label><input type="checkbox" name="confirm_admin" value="yes"> I explicitly approve unrestricted LocalSystem administration if Administrator is selected.</label>
-    <p class="muted">Linux privileged and custom policies are configured separately. Standard and Monitoring never install Windows LocalSystem.</p>
+    <label><input type="checkbox" name="confirm_admin" value="yes"> I explicitly approve full root (Linux) or LocalSystem (Windows) administration if Administrator is selected.</label>
+    <p class="muted">Linux Administrator uses the policy-checked root helper. Standard and Monitoring do not grant unrestricted administration.</p>
     <button type="submit" class="button-primary">Generate install command</button>
   </form>
   <details>

@@ -128,6 +128,7 @@ fi
 case "${{1:-standard}}" in
     monitoring) config=config.yaml ;;
     standard) config=config-standard.yaml ;;
+    administrator) config=config-admin.yaml ;;
     *) echo 'Unsupported Linux profile' >&2; exit 1 ;;
 esac
 work=$(mktemp -d)
@@ -148,10 +149,11 @@ unset enrollment
         archive.add(linux, arcname="agent.tar.gz", recursive=False)
         archive.add(repo / "config/examples/linux-onboarding.yaml", arcname="config.yaml", recursive=False)
         archive.add(repo / "config/examples/linux-standard.yaml", arcname="config-standard.yaml", recursive=False)
+        archive.add(repo / "config/examples/linux-admin.yaml", arcname="config-admin.yaml", recursive=False)
         _add_text(archive, "install-linux.sh", linux_start, 0o755)
         _add_text(archive, "README.txt", (
             "Verify the outer TAR.GZ SHA-256 against the authenticated panel. "
-            "Extract into a new directory. Run sudo bash install-linux.sh standard or monitoring. "
+            "Extract into a new directory. Run sudo bash install-linux.sh standard, monitoring or administrator (full root authority; owner only). "
             "Generate the enrollment token only when prompted, paste it locally, "
             "and verify the host is online. Linux x64 with systemd is required. "
             "No Cloudflare credential is embedded.\n"

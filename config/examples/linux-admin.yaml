@@ -1,0 +1,38 @@
+# Explicit owner Administrator profile. Root helper executes approved commands
+# directly; no sudo password, sudoers modification or systemd sandbox removal.
+# A privileged shell grants unrestricted administration. Use only on trusted
+# owner-managed hosts. File operations are not a sandbox for shell commands.
+agent: {}
+allowed_commands:
+  - hostname
+  - uptime
+  - free
+  - df
+  - command: id
+    privileged: true
+  - command: bash
+    privileged: true
+  - command: systemctl
+    privileged: true
+  - command: journalctl
+    privileged: true
+file_ops:
+  paths:
+    - path: /
+      access: rw
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active, is-enabled, restart]
+    privileged: true
+features:
+  heartbeat: true
+  exec: true
+  files: true
+  services: true
+  git: false
+  script_run: false
+limits:
+  max_timeout_seconds: 600
+  max_parallel_jobs: 1
+  max_output_bytes: 262144
