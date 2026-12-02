@@ -404,6 +404,7 @@ def _enroll_client(
     default_origin: bool = True,
     issuer: _EnrollmentIssuer | None = None,
     agent_download_root=None,
+    download_tickets=None,
 ):
     issuer = issuer or _EnrollmentIssuer()
     security = PolicyManagerSecuritySettings(
@@ -420,6 +421,7 @@ def _enroll_client(
         storage=None,
         policy_security=security,
         enrollment_service=issuer,
+        download_tickets=download_tickets,
         **({"agent_download_root": agent_download_root} if agent_download_root is not None else {}),
     )
     client = TestClient(
@@ -558,26 +560,65 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     assert result.status_code == 200
     assert result.text.count(issuer.token) == 1
     assert "https://agents.example" in result.text
+    assert f'id="{platform}-install-command"' in result.text
+    assert f'data-copy-target="#{platform}-install-command"' in result.text
+    assert "Copy install command" in result.text
+    command = html.unescape(re.search(
+        rf'<pre id="{platform}-install-command"[^>]*><code>(.*?)</code>',
+        result.text, re.DOTALL,
+    ).group(1))
+    import hashlib
+    assert hashlib.sha256(packages[platform].read_bytes()).hexdigest() in command
+    assert f"https://agents.example/api/agent-download/{platform}" in command
+    assert issuer.token not in command
+    assert "Authorization" in command
     if platform == "linux":
-        assert 'id="linux-install-command"' in result.text
-        assert 'data-copy-target="#linux-install-command"' in result.text
-        assert packages["linux"].name in result.text
-        assert "install-linux.sh" in result.text
-        assert "Copy command" in result.text
-        import hashlib
-        import html
-        import re
-        command = html.unescape(re.search(
-            r'<pre id="linux-install-command"[^>]*><code>(.*?)</code>',
-            result.text, re.DOTALL,
-        ).group(1))
-        assert hashlib.sha256(packages["linux"].read_bytes()).hexdigest() in command
-        assert command.index("sha256sum -c -") < command.index("tar -xzf") < command.index("sudo bash")
-        assert issuer.token not in command
+        assert command.index("curl ") < command.index("sha256sum -c -") < command.index("tar -xzf") < command.index("install-linux.sh")
     else:
-        assert 'id="linux-install-command"' not in result.text
+        assert command.index("Invoke-WebRequest") < command.index("Get-FileHash") < command.index("Expand-Archive") < command.index("Install-SentinelBS.cmd")
     assert result.headers["cache-control"] == "no-store"
     assert issuer.ttls == [600]
+
+
+def test_download_ticket_owner_to_machine_endpoint(agent_catalog, monkeypatch):
+    from fastapi import FastAPI
+    from sentinel_bs_hub.panel import agent_downloads as downloads
+
+    root, packages = agent_catalog
+    clock = [2000000000]
+    monkeypatch.setattr(downloads.time, "time", lambda: clock[0])
+    tickets = downloads.DownloadTickets()
+    panel, issuer = _enroll_client(agent_download_root=root, download_tickets=tickets)
+    page = panel.get("/enroll")
+    result = panel.post("/enroll", data={
+        "platform": "linux", "enrollment_csrf_token": _enrollment_csrf(page.text),
+    })
+    assert result.status_code == 200
+    command = html.unescape(re.search(
+        r'<pre id="linux-install-command"[^>]*><code>(.*?)</code>',
+        result.text, re.DOTALL,
+    ).group(1))
+    ticket = re.search(r"Bearer ([0-9]+[.][0-9a-f]{64})", command).group(1)
+    assert issuer.token not in command
+    app = FastAPI()
+    app.include_router(downloads.build_download_router(tickets, root))
+    client = TestClient(app)
+    path = "/api/agent-download/linux"
+    headers = {"Authorization": "Bearer " + ticket}
+    assert client.get(path).status_code == 403
+    assert client.get(path, headers={"Authorization": "Bearer " + issuer.token}).status_code == 403
+    assert client.get("/api/agent-download/windows", headers=headers).status_code == 403
+    assert client.get(path + "?anything=1", headers=headers).status_code == 403
+    assert client.post(path, headers=headers).status_code == 405
+    valid = client.get(path, headers=headers)
+    assert valid.status_code == 200
+    assert valid.content == packages["linux"].read_bytes()
+    assert valid.headers["cache-control"] == "no-store"
+    assert ticket not in str(valid.request.url)
+    packages["linux"].write_bytes(b"tampered")
+    assert client.get(path, headers=headers).status_code == 503
+    clock[0] += 600
+    assert client.get(path, headers=headers).status_code == 403
 
 
 def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_catalog):
@@ -622,6 +663,8 @@ def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_cat
     # Never invoke real sudo in this test. Trace extraction and require the expected
     # launcher to exist, but do not execute any installation or modify the host.
     prelude = (
+        'id() { echo 1000; }; '
+        'curl() { while [ "$1" != --output ]; do shift; done; cp -- "$FIXTURE_PACKAGE" "$2"; }; '
         'sudo() { test "$1" = bash && test -f "$2" && touch sudo-called; }; '
         'tar() { touch tar-called; command tar "$@"; }; '
     )
@@ -629,6 +672,7 @@ def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_cat
         return subprocess.run(
             [bash, "--noprofile", "--norc", "-c", prelude + command],
             cwd=root, capture_output=True, text=True, timeout=30,
+            env=os.environ | {"FIXTURE_PACKAGE": package.name},
         )
     valid = run()
     assert valid.returncode == 0, valid.stdout + valid.stderr
@@ -640,6 +684,72 @@ def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_cat
     assert invalid.returncode != 0
     assert not (root / "tar-called").exists()
     assert not (root / "sudo-called").exists()
+
+
+def test_windows_copy_command_download_verify_extract_and_cleanup(agent_catalog):
+    import base64
+    import hashlib
+    import json
+    import os
+    import shutil
+    import subprocess
+    import zipfile
+
+    powershell = shutil.which("powershell.exe") if os.name == "nt" else None
+    if not powershell:
+        pytest.skip("requires Windows PowerShell 5.1")
+    root, packages = agent_catalog
+    package = packages["windows"]
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("Install-SentinelBS.cmd", '@echo off\r\n> "%FIXTURE_MARKER%" echo called\r\nexit /b 0\r\n')
+    catalog = root / "catalog.json"
+    doc = json.loads(catalog.read_text(encoding="utf-8"))
+    doc["sha256"]["windows"] = hashlib.sha256(package.read_bytes()).hexdigest()
+    catalog.write_text(json.dumps(doc), encoding="utf-8")
+    panel, issuer = _enroll_client(agent_download_root=root)
+    page = panel.get("/enroll")
+    result = panel.post("/enroll", data={
+        "platform": "windows", "enrollment_csrf_token": _enrollment_csrf(page.text),
+    })
+    assert result.status_code == 200
+    command = html.unescape(re.search(
+        r'<pre id="windows-install-command"[^>]*><code>(.*?)</code>',
+        result.text, re.DOTALL,
+    ).group(1))
+    assert issuer.token not in command
+    assert "\n" not in command
+    marker = root / "installer-called"
+    temp = root / "command-temp"
+    temp.mkdir()
+    env = os.environ | {
+        "FIXTURE_PACKAGE": str(package),
+        "FIXTURE_MARKER": str(marker),
+        "TEMP": str(temp),
+        "TMP": str(temp),
+    }
+    prelude = r"""
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing, $MaximumRedirection, $TimeoutSec, $Uri, $Headers, $OutFile)
+    if ($MaximumRedirection -ne 0 -or $Uri -ne 'https://agents.example/api/agent-download/windows' -or $Headers.Authorization -notmatch '^Bearer [0-9]+[.][0-9a-f]{64}$') { throw 'unexpected request' }
+    Copy-Item -LiteralPath $env:FIXTURE_PACKAGE -Destination $OutFile
+}
+"""
+    def run():
+        # Only a fixture CMD is executed. Never install a service on the test runner.
+        script = prelude + "\ntry { " + command + "; exit 0 } catch { Write-Error $_; exit 1 }"
+        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+        return subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                              env=env, capture_output=True, timeout=90)
+    valid = run()
+    assert valid.returncode == 0, (valid.stdout, valid.stderr)
+    assert marker.is_file()
+    assert list(temp.iterdir()) == []
+    marker.unlink()
+    package.write_bytes(package.read_bytes() + b"tampered")
+    invalid = run()
+    assert invalid.returncode != 0
+    assert not marker.exists()
+    assert list(temp.iterdir()) == []
 
 
 @pytest.mark.parametrize("platform", ["unknown", "legacy", "../../foo"])

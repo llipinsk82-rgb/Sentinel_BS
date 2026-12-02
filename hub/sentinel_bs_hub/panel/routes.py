@@ -23,7 +23,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, load_packages, verified
+from .agent_downloads import DEFAULT_ROOT, DownloadTickets, install_command, load_packages, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -526,6 +526,7 @@ def build_panel_app(
     enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
     agent_download_root: Path = DEFAULT_ROOT,
+    download_tickets: DownloadTickets | None = None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -537,6 +538,7 @@ def build_panel_app(
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
     app.state.enrollment_service = enrollment_service
+    tickets = download_tickets if download_tickets is not None else DownloadTickets()
     app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
     app.state.lifecycle_csrf_secret = secrets.token_bytes(32) if lifecycle_service is not None else b""
@@ -682,6 +684,7 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": next_csrf,
                 "enrollment_token": enrollment_token,
+                "install_command": install_command(packages[platform], tickets.issue(packages[platform])) if platform in packages else None,
                 "packages": packages,
                 "platform": platform,
                 "hub_http_url": app.state.policy_security.public_origin or "",

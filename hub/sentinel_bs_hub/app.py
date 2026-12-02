@@ -41,6 +41,7 @@ from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
 from .models import HostStatus
 from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
+from .panel.agent_downloads import DownloadTickets, build_download_router
 from .panel.policy_backend import HubPolicyPanelBackend
 from .panel.policy_security import PolicyManagerSecuritySettings
 from .panel.routes import build_panel_app
@@ -441,6 +442,7 @@ def create_app(
         else None
     )
     mcp_tools = MCPToolService(storage, registry, jobs)
+    download_tickets = DownloadTickets()
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,
@@ -458,6 +460,7 @@ def create_app(
             enrollment if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
         panel_auth_mode=resolved_panel_auth_settings.mode,
+        download_tickets=download_tickets,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -516,6 +519,9 @@ def create_app(
     app.state.policy_backend = policy_backend
     app.state.authority_key_store = authority_key_store
     app.state.authority_rotation = authority_rotation
+
+    if resolved_panel_auth_settings.mode == "cloudflare-access":
+        app.include_router(build_download_router(download_tickets))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:

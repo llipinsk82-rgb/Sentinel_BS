@@ -45,7 +45,8 @@ def test_edge_has_no_admin_locations_or_new_production_ports():
     assert "location = /api/enroll" in config
     assert "location = /agent/ws" in config
     assert "location / { return 404; }" in config
-    assert config.count("proxy_pass http://") == 2
+    assert config.count("proxy_pass http://") == 3
+    assert "location ~ ^/api/agent-download/(linux|windows)$" in config
     assert "location /panel" not in config
     assert "location /mcp" not in config
     assert "access_log off;" in config
@@ -66,6 +67,11 @@ def test_real_edge_mtls_and_route_isolation(tmp_path):
 
         def do_GET(self):
             received.append((self.command, self.path, b"", dict(self.headers)))
+            if self.path.startswith("/api/agent-download/"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"fixture archive")
+                return
             self.send_response(101)
             self.send_header("Connection", "Upgrade")
             self.send_header("Upgrade", "websocket")
@@ -158,6 +164,16 @@ def test_real_edge_mtls_and_route_isolation(tmp_path):
         }
         assert request("GET", "/agent/ws", headers=ws_headers)[0] == 101
         assert received[-1][3]["Authorization"] == "Bearer fixture"
+        download_path = "/api/agent-download/linux"
+        assert request("GET", download_path, headers=edge_headers)[0] == 401
+        assert request("GET", "/api/agent-download/other", headers=edge_headers)[0] == 404
+        download_headers = edge_headers | {"Authorization": "Bearer 2000000600." + "a" * 64,
+                                            "Cookie": "fixture", "Cf-Access-Jwt-Assertion": "fixture"}
+        assert request("GET", download_path, headers=download_headers) == (200, "no-store", b"fixture archive")
+        assert received[-1][1] == download_path
+        assert received[-1][3]["Authorization"] == download_headers["Authorization"]
+        assert "Cookie" not in received[-1][3]
+        assert "Cf-Access-Jwt-Assertion" not in received[-1][3]
         assert received[-1][3]["Sec-WebSocket-Key"] == "fixture"
     finally:
         if running:

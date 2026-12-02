@@ -41,6 +41,10 @@ limit_req_zone $http_cf_connecting_ip zone=sb_edge_ws_ip:1m rate=60r/m;
 limit_req_zone $server_name zone=sb_edge_ws_total:1m rate=120r/m;
 limit_conn_zone $http_cf_connecting_ip zone=sb_edge_sessions_ip:1m;
 limit_conn_zone $server_name zone=sb_edge_sessions_total:1m;
+limit_req_zone $http_cf_connecting_ip zone=sb_edge_download_ip:1m rate=6r/m;
+limit_req_zone $server_name zone=sb_edge_download_total:1m rate=30r/m;
+limit_conn_zone $http_cf_connecting_ip zone=sb_edge_download_conn_ip:1m;
+limit_conn_zone $server_name zone=sb_edge_download_conn_total:1m;
 server {{
     listen {listen} ssl;
     server_name {hostname};
@@ -99,6 +103,19 @@ server {{
         proxy_read_timeout 75s;
         proxy_send_timeout 75s;
         proxy_pass http://{upstream}:{upstream_port}/agent/ws;
+    }}
+    location ~ ^/api/agent-download/(linux|windows)$ {{
+        if ($request_method != GET) {{ return 405; }}
+        if ($http_authorization !~ "^Bearer [0-9]+[.][0-9a-f]+$") {{ return 401; }}
+        limit_req zone=sb_edge_download_ip burst=4 nodelay;
+        limit_req zone=sb_edge_download_total burst=10 nodelay;
+        limit_conn sb_edge_download_conn_ip 4;
+        limit_conn sb_edge_download_conn_total 20;
+        proxy_set_header Host {hostname};
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Connection "";
+        proxy_read_timeout 60s;
+        proxy_pass http://{upstream}:{upstream_port};
     }}
     location / {{ return 404; }}
 }}

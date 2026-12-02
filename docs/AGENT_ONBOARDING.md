@@ -2,7 +2,7 @@
 
 The existing Hub enrollment API and per-host credentials are reused.
 No new database or separate Windows Hub is needed. The owner-only Add host
-page provides the two x64 packages, their SHA-256 hashes, and a one-time token
+page provides copyable installation commands for both x64 platforms, manual fallback downloads, SHA-256 hashes, and a one-time enrollment token
 (valid 600 seconds). The token creates only one host. Existing signed Linux bootstrap supports an
 exact retry of that same registration until the token expires. Windows rejects
 replay. The host obtains its own identity via enrollment; the OS
@@ -27,37 +27,36 @@ explicitly selected by the administrator at publication, never inferred from
 the panel hostname and never supplied by a browser parameter. The package
 builder refuses a release mismatch, HTTP, embedded credentials, paths and
 command-line injection in the origin. No Cloudflare secret or enrollment token
-is present in a download. Operators must verify the outer SHA-256 against the
-authenticated panel before extraction and execution.
+is present in a download. Copyable commands verify the outer SHA-256 automatically before extraction and execution. Manual downloads still require independent checksum verification.
 
 After approval and end-to-end validation of the network path, publish the
 packages under /opt/sentinel-bs/agent-downloads. The directory, its ancestors,
 catalog and artifacts must be root-owned, not group/world writable or symlinked.
 The catalog must match the actual running Hub release. Publish the catalog last;
 retain previous release files and their catalog for rollback. The Hub
-service has read-only access. Do not edit deployed packages in place. Keep
-downloads and token generation owner-only, retain the existing Origin/CSRF
-checks and no-store response policy. Downloads verify the catalog SHA-256
+service has read-only access. Do not edit deployed packages in place. Keep manual downloads and token generation owner-only, retain the existing Origin/CSRF checks and no-store response policy. A separate short-lived HMAC download ticket is issued only by the authenticated owner action and binds the exact release, OS, origin and SHA-256. It authorizes only package retrieval and expires after 600 seconds or a Hub restart. It never contains an enrollment credential. The machine endpoint requires this ticket in the Authorization header; query-string tokens are rejected. Downloads verify the catalog SHA-256
 before serving; a corrupt/missing package fails closed. The dashboard does not
 claim the new download path is ready when the catalog is absent. Legacy
 enrollment for already staged Linux hosts remains available without a catalog.
 
 ## Operator experience
 
-1. Open Add host in the authenticated panel, download Windows or Linux x64.
-2. Verify the checksum and extract into a trusted directory. Windows requires
-   elevated Windows PowerShell 5.1; Linux requires a compatible x86_64 systemd
-   distribution and sudo. Run the included launcher.
-3. When prompted, generate the one-time token in Add host, select the OS and
-   paste the token into the installer locally. Do not share secrets in chat.
+1. Open Add host in the authenticated panel, select Windows or Linux x64,
+   and choose Generate install command.
+2. Copy the generated command into Windows PowerShell or Bash on the target.
+   It downloads the package over HTTPS, checks SHA-256, extracts it into a
+   temporary directory and invokes the local installer. Windows requests UAC;
+   Linux uses curl or wget, tar, sha256sum and sudo when not already root. Do not share the command: it contains
+   a scoped temporary download ticket, not the enrollment token.
+3. Paste the separately displayed enrollment token into the installer's local
+   prompt. If either ticket expires, generate a new command and token.
 4. Return to Hosts; verify ONLINE, actual hostname, telemetry and a permitted job.
 
-Linux starts with a small monitoring/diagnostics profile and signed policy
-bootstrap over verified HTTPS. Windows starts with its existing bounded local
-YAML policy and dedicated virtual service account. Windows does not yet support
-signed remote policy administration or Hub-driven lifecycle updates. Git and
-unrestricted interpreters are disabled by default on new hosts. Expanding
-privileges requires an explicit approved policy change.
+Manual package downloads remain a fallback. Linux starts with the signed
+onboarding policy and verified HTTPS bootstrap. The current owner Windows
+package installs the explicitly requested administrator profile as LocalSystem.
+Windows does not yet support signed remote Policy Manager administration or
+Hub-driven lifecycle updates. Install only on machines you control.
 
 ## Network release gate
 
@@ -67,7 +66,5 @@ without opening inbound ports on hosts. The previously prepared private TLS
 ingress is a private-network-only option, not a public ingress. Do not publish
 the catalog using the current panel hostname merely because its certificate
 works: the existing proxy does not expose agent routes. Reusing panel/MCP
-credentials in downloadable clients is not acceptable. A separately approved
-machine-facing ingress and its security checks remain required before live
-onboarding. A real installation of both platform packages must pass through
+credentials in downloadable clients is not acceptable. The separately approved machine-facing ingress must expose only the existing enrollment and WebSocket routes plus GET /api/agent-download/linux and /api/agent-download/windows, preserving mTLS/AOP, Cloudflare ACLs, rate limiting, no query strings, and header isolation. Deploy the Hub and matching catalog before activating the new Nginx route. A real installation of both platform packages must pass through
 that endpoint before declaring production ready.

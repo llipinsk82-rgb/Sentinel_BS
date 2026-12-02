@@ -10,28 +10,18 @@
 </header>
 {% if packages %}
 <section class="enroll-card">
-  <h2>1. Download the agent</h2>
-  <p>Windows and Linux x64 use the same Hub. No per-host network configuration is needed.</p>
-  {% for os, package in packages.items() %}
-  <p><a class="button-link" href="{{ panel_base }}/enroll/download/{{ os }}">Download {{ "Windows" if os == "windows" else "Linux" }} x64</a></p>
-  <p class="muted">Release {{ package.release_id[:12] }} · SHA-256 <code>{{ package.sha256 }}</code></p>
-  {% endfor %}
-  <p class="muted">Verify the download checksum before extracting. Follow the included installation guide as a local administrator.</p>
-</section>
-<section class="enroll-card">
-  <h2>2. Register the computer</h2>
-  <p>Generate a token only when the installer is ready. It expires in 10 minutes and registers one host.</p>
+  <h2>1. Choose the operating system</h2>
+  <p>Generate an installation command and a one-time enrollment token. Both expire in 10 minutes.</p>
   {% if enrollment_token and platform in packages %}
-  <p>Selected system: {{ "Windows" if platform == "windows" else "Linux" }}</p>
+  <h2>2. Install the agent</h2>
+  <p>Selected system: {{ "Windows x64" if platform == "windows" else "Linux x64" }}</p>
+  <p>Paste the following command into {{ "PowerShell" if platform == "windows" else "Bash" }} on the computer you control. It downloads and verifies the package, then starts the installer.</p>
+  <pre id="{{ platform }}-install-command" class="enroll-command"><code>{{ install_command }}</code></pre>
+  <button type="button" class="button-link" data-copy-target="#{{ platform }}-install-command">Copy install command</button>
+  <p class="muted">The command contains a short-lived package-only download ticket. Do not share it. It does not contain the enrollment token.</p>
+  <h2>3. Register the computer</h2>
   <pre class="enroll-token"><code>{{ enrollment_token }}</code></pre>
-  <p>Hub address: <code>{{ packages[platform].origin }}</code></p>
-  <p>Paste the token into the local installer prompt, never into a command line. Return to Hosts to check that the new host is online.</p>
-  {% if platform == "linux" %}
-  <p>From the directory containing the downloaded Linux package, run:</p>
-  <pre id="linux-install-command" class="enroll-command"><code>tmp=$(mktemp -d) &amp;&amp; (trap 'rm -rf -- "$tmp"' EXIT; cp -- '{{ packages["linux"].path.name }}' "$tmp/package.tar.gz" &amp;&amp; printf '%s  %s\n' '{{ packages["linux"].sha256 }}' "$tmp/package.tar.gz" | sha256sum -c - &amp;&amp; tar -xzf "$tmp/package.tar.gz" -C "$tmp" &amp;&amp; sudo bash "$tmp/install-linux.sh")</code></pre>
-  <button type="button" class="button-link" data-copy-target="#linux-install-command">Copy command</button>
-  <p class="muted">The command verifies the downloaded package before extraction. The installer also checks the embedded release and asks for the enrollment token without putting it in shell history.</p>
-  {% endif %}
+  <p>Paste the token into the local installer prompt, never into a command line. Return to Hosts to verify that the new host is online.</p>
   {% endif %}
   <form method="post" action="{{ panel_base }}/enroll">
     <input type="hidden" name="enrollment_csrf_token" value="{{ enrollment_csrf_token }}">
@@ -40,8 +30,15 @@
       <option value="windows"{% if platform == "windows" %} selected{% endif %}>Windows x64</option>
       <option value="linux"{% if platform == "linux" %} selected{% endif %}>Linux x64</option>
     </select>
-    <button type="submit" class="button-primary">Generate enrollment token</button>
+    <button type="submit" class="button-primary">Generate install command</button>
   </form>
+  <details>
+    <summary>Manual downloads (fallback)</summary>
+    {% for os, package in packages.items() %}
+    <p><a class="button-link" href="{{ panel_base }}/enroll/download/{{ os }}">Download {{ "Windows" if os == "windows" else "Linux" }} x64</a></p>
+    <p class="muted">Release {{ package.release_id[:12] }} · SHA-256 <code>{{ package.sha256 }}</code></p>
+    {% endfor %}
+  </details>
 </section>
 {% else %}
 <section class="enroll-card">
