@@ -17,7 +17,7 @@ import yaml
 from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
 from .config import ConfigError, ConfigManager
 from .policy import validate_local_windows_path
-from .windows_acl import is_local_system, copy_file_dacl, file_dacl
+from .windows_acl import is_local_system, copy_file_security, file_security
 
 
 class ConfigConflict(Exception):
@@ -78,21 +78,21 @@ def read_config(manager: ConfigManager) -> WindowsRuntimeConfigV1:
 def _replace_file(path: Path, candidate: Path, backup: Path | None) -> None:
     # ReplaceFileW merges ACEs instead of preserving the exact ACL. Stage
     # verified ACLs before a same-volume rename. Keep a complete backup.
-    before = file_dacl(path)
-    copy_file_dacl(path, candidate)
+    before = file_security(path)
+    copy_file_security(path, candidate)
     if backup is not None:
         with backup.open("xb") as out, path.open("rb") as inp:
             shutil.copyfileobj(inp, out)
             out.flush()
             os.fsync(out.fileno())
-        copy_file_dacl(path, backup)
+        copy_file_security(path, backup)
         if _read(backup) != _read(path):
             raise ConfigConflict()
-    if file_dacl(path) != before:
+    if file_security(path) != before:
         raise ConfigConflict()
     os.replace(candidate, path)
-    if file_dacl(path) != before:
-        raise PermissionError("published config DACL differs")
+    if file_security(path) != before:
+        raise PermissionError("published config security differs")
 
 
 def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeConfigV1):

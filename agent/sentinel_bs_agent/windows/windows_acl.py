@@ -161,35 +161,46 @@ def verify_identity_file(path: Path) -> None:
         kernel.LocalFree(descriptor)
 
 
-def file_dacl(path: Path) -> tuple[bool, bytes]:
-    """Read the complete DACL and inheritance-protection state."""
+def file_security(path: Path) -> tuple[str, str, bool, bytes]:
+    """Read owner, primary group, DACL and inheritance protection."""
     advapi, kernel = _api()
-    descriptor, dacl = _P(), _P()
+    descriptor, owner, group, dacl = _P(), _P(), _P(), _P()
     error = advapi.GetNamedSecurityInfoW(str(path), _SE_FILE_OBJECT,
-        _DACL_SECURITY_INFORMATION, None, None, ctypes.byref(dacl), None,
+        0x7, ctypes.byref(owner), ctypes.byref(group), ctypes.byref(dacl), None,
         ctypes.byref(descriptor))
     if error:
         raise ctypes.WinError(error)
     try:
-        if not dacl.value:
-            raise PermissionError("missing file DACL")
+        if not owner.value or not group.value or not dacl.value:
+            raise PermissionError("incomplete file security descriptor")
         control, revision = wintypes.WORD(), _D()
         _check(advapi.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision)))
         length = wintypes.WORD.from_address(dacl.value + 2).value
-        return bool(control.value & _SE_DACL_PROTECTED), ctypes.string_at(dacl.value, length)
+        return (_sid_string(advapi, kernel, owner), _sid_string(advapi, kernel, group),
+            bool(control.value & _SE_DACL_PROTECTED), ctypes.string_at(dacl.value, length))
     finally:
         kernel.LocalFree(descriptor)
 
 
-def copy_file_dacl(source: Path, destination: Path) -> None:
-    """Copy the exact DACL before publishing a new file, or fail closed."""
-    protected, raw = file_dacl(source)
-    advapi, _ = _api()
-    acl = ctypes.create_string_buffer(raw)
-    flags = _DACL_SECURITY_INFORMATION | (_PROTECTED_DACL_SECURITY_INFORMATION if protected else 0x20000000)
-    error = advapi.SetNamedSecurityInfoW(str(destination), _SE_FILE_OBJECT,
-        flags, None, None, ctypes.cast(acl, _P), None)
+def copy_file_security(source: Path, destination: Path) -> None:
+    """Preserve the owner, group and exact DACL before publishing, or fail closed."""
+    expected = file_security(source)
+    if file_security(destination) == expected:
+        return
+    advapi, kernel = _api()
+    descriptor, owner, group, dacl = _P(), _P(), _P(), _P()
+    error = advapi.GetNamedSecurityInfoW(str(source), _SE_FILE_OBJECT,
+        0x7, ctypes.byref(owner), ctypes.byref(group), ctypes.byref(dacl), None,
+        ctypes.byref(descriptor))
     if error:
         raise ctypes.WinError(error)
-    if file_dacl(destination) != (protected, raw):
-        raise PermissionError("candidate DACL differs from original")
+    try:
+        flags = 0x7 | (_PROTECTED_DACL_SECURITY_INFORMATION if expected[2] else 0x20000000)
+        error = advapi.SetNamedSecurityInfoW(str(destination), _SE_FILE_OBJECT,
+            flags, owner, group, dacl, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        kernel.LocalFree(descriptor)
+    if file_security(destination) != expected:
+        raise PermissionError("candidate security differs from original")
