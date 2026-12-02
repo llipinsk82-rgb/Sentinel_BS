@@ -736,12 +736,12 @@ function Invoke-WebRequest {
 """
     def run():
         # Only a fixture CMD is executed. Never install a service on the test runner.
-        script = prelude + "\ntry { " + command + "; exit 0 } catch { Write-Error $_; exit 1 }"
+        script = prelude + "\ntry { " + command + "; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.ToString()); [Console]::Error.WriteLine($_.ScriptStackTrace); exit 1 }"
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         return subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                               env=env, capture_output=True, timeout=90)
     valid = run()
-    assert valid.returncode == 0, (valid.stdout, valid.stderr)
+    assert valid.returncode == 0, valid.stderr.decode(errors="replace")
     assert marker.is_file()
     assert list(temp.iterdir()) == []
     marker.unlink()

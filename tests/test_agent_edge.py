@@ -164,6 +164,7 @@ def test_real_edge_mtls_and_route_isolation(tmp_path):
         }
         assert request("GET", "/agent/ws", headers=ws_headers)[0] == 101
         assert received[-1][3]["Authorization"] == "Bearer fixture"
+        assert received[-1][3]["Sec-WebSocket-Key"] == "fixture"
         download_path = "/api/agent-download/linux"
         assert request("GET", download_path, headers=edge_headers)[0] == 401
         assert request("GET", "/api/agent-download/other", headers=edge_headers)[0] == 404
@@ -174,7 +175,6 @@ def test_real_edge_mtls_and_route_isolation(tmp_path):
         assert received[-1][3]["Authorization"] == download_headers["Authorization"]
         assert "Cookie" not in received[-1][3]
         assert "Cf-Access-Jwt-Assertion" not in received[-1][3]
-        assert received[-1][3]["Sec-WebSocket-Key"] == "fixture"
     finally:
         if running:
             subprocess.run(command + ["-s", "quit"], check=True, capture_output=True)
