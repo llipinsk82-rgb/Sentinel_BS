@@ -37,6 +37,7 @@ from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .lifecycle import HostLifecycleService
+from .health_alerts import HealthMonitor
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
 from .models import HostStatus
@@ -332,6 +333,7 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+    health_monitor = HealthMonitor(storage, jobs.audit, registry)
     lifecycle_disconnect_tasks: set[asyncio.Task[object]] = set()
 
     async def _retry_lifecycle_disconnect_finalization(
@@ -461,6 +463,7 @@ def create_app(
         ),
         panel_auth_mode=resolved_panel_auth_settings.mode,
         download_tickets=download_tickets,
+        health_monitor=health_monitor,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -486,10 +489,13 @@ def create_app(
     async def lifespan(_app: FastAPI):
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
+        health_task = asyncio.create_task(health_monitor.run())
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            health_task.cancel()
+            await asyncio.gather(health_task, return_exceptions=True)
             for task in tuple(lifecycle_disconnect_tasks):
                 task.cancel()
             if lifecycle_disconnect_tasks:
@@ -501,6 +507,7 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.state.health_monitor = health_monitor
     if temp_dir is not None:
         app.state.temp_storage_dir = temp_dir
     app.state.storage = storage

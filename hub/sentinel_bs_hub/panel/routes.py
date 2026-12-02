@@ -68,6 +68,7 @@ def _template_context(request: Request) -> dict[str, object]:
         "policy_available": getattr(request.app.state, "policy_backend", None) is not None,
         "lifecycle_available": getattr(request.app.state, "lifecycle_service", None) is not None,
         "enrollment_available": getattr(request.app.state, "enrollment_service", None) is not None,
+        "health_alerts_available": getattr(request.app.state, "health_monitor", None) is not None,
     }
 
 
@@ -108,7 +109,7 @@ class ScopedPolicyConstraints:
         return tuple(sorted({action for _, _, actions in self.service_rules for action in actions}))
 
 
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -527,12 +528,14 @@ def build_panel_app(
     panel_auth_mode: str = "off",
     agent_download_root: Path = DEFAULT_ROOT,
     download_tickets: DownloadTickets | None = None,
+    health_monitor=None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
     app.state.jobs = jobs
     app.state.audit = audit
     app.state.storage = storage
+    app.state.health_monitor = health_monitor
     app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
@@ -904,6 +907,22 @@ def build_panel_app(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,
         )
+
+    @app.get("/alerts", response_class=HTMLResponse)
+    async def alerts_page(request: Request):
+        monitor = app.state.health_monitor
+        if monitor is None:
+            raise HTTPException(status_code=404, detail="alerts unavailable")
+        hosts = registry.public_hosts()
+        names = {h["host_id"]: h.get("label") or h.get("hostname") or h["host_id"] for h in hosts}
+        return _TEMPLATES.TemplateResponse(request, "alerts.html", {
+            "alerts": monitor.active(), "host_names": names,
+            "rows": build_audit_rows(audit.recent(operation="health_alert",limit=50),names),
+            "update_failures": build_audit_rows([
+                event for event in audit.recent(operation="lifecycle_update",limit=50)
+                if event.result in {"failed","timed_out","cancelled"}
+            ],names),
+        })
 
     @app.get("/activity", response_class=HTMLResponse)
     async def activity_page(request: Request):

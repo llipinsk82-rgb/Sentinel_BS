@@ -92,3 +92,16 @@ same recovery baseline. No reboot action, external command or new privilege
 is granted. Existing rotating Windows logs remain limited to four 1 MiB files.
 Network reconnects use the existing agent backoff. Service recovery does not
 replace signed policy rollback or verified OTA.
+
+
+## Health alerts
+
+The Hub checks enrolled hosts every 30 seconds after a 60-second startup
+grace period. It raises persistent, deduplicated alerts for offline/stale
+heartbeats (60 seconds), primary disk below 10% free (clears at 15%), and
+declared services reported inactive/failed. Missing or stale telemetry does
+not clear a disk/service alert. Disabled/revoked hosts clear active alerts.
+The Alerts panel lists active issues, recent transitions, and unsuccessful lifecycle-update history; ChatGPT/Codex
+can query the existing audit_recent tool with operation="health_alert".
+No new external service or outbound notification credential is needed.
+This is a persistent in-panel/MCP alert feed, not push delivery.
