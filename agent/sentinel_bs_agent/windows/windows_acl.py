@@ -159,3 +159,37 @@ def verify_identity_file(path: Path) -> None:
             raise PermissionError("identity DACL is incomplete")
     finally:
         kernel.LocalFree(descriptor)
+
+
+def file_dacl(path: Path) -> tuple[bool, bytes]:
+    """Read the complete DACL and inheritance-protection state."""
+    advapi, kernel = _api()
+    descriptor, dacl = _P(), _P()
+    error = advapi.GetNamedSecurityInfoW(str(path), _SE_FILE_OBJECT,
+        _DACL_SECURITY_INFORMATION, None, None, ctypes.byref(dacl), None,
+        ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        if not dacl.value:
+            raise PermissionError("missing file DACL")
+        control, revision = wintypes.WORD(), _D()
+        _check(advapi.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision)))
+        length = wintypes.WORD.from_address(dacl.value + 2).value
+        return bool(control.value & _SE_DACL_PROTECTED), ctypes.string_at(dacl.value, length)
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def copy_file_dacl(source: Path, destination: Path) -> None:
+    """Copy the exact DACL before publishing a new file, or fail closed."""
+    protected, raw = file_dacl(source)
+    advapi, _ = _api()
+    acl = ctypes.create_string_buffer(raw)
+    flags = _DACL_SECURITY_INFORMATION | (_PROTECTED_DACL_SECURITY_INFORMATION if protected else 0x20000000)
+    error = advapi.SetNamedSecurityInfoW(str(destination), _SE_FILE_OBJECT,
+        flags, None, None, ctypes.cast(acl, _P), None)
+    if error:
+        raise ctypes.WinError(error)
+    if file_dacl(destination) != (protected, raw):
+        raise PermissionError("candidate DACL differs from original")

@@ -5,7 +5,7 @@ ACL policy or service privileges to make a write succeed.
 """
 from __future__ import annotations
 
-import ctypes
+import shutil
 import hashlib
 import os
 import tempfile
@@ -17,7 +17,7 @@ import yaml
 from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
 from .config import ConfigError, ConfigManager
 from .policy import validate_local_windows_path
-from .windows_acl import is_local_system
+from .windows_acl import is_local_system, copy_file_dacl, file_dacl
 
 
 class ConfigConflict(Exception):
@@ -76,15 +76,23 @@ def read_config(manager: ConfigManager) -> WindowsRuntimeConfigV1:
 
 
 def _replace_file(path: Path, candidate: Path, backup: Path | None) -> None:
-    # ReplaceFileW preserves the existing destination DACL; no ignore-ACL flags.
-    from ctypes import wintypes
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
-    replace = api.ReplaceFileW
-    replace.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
-                        wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
-    replace.restype = wintypes.BOOL
-    if not replace(str(path), str(candidate), str(backup) if backup else None, 0, None, None):
-        raise ctypes.WinError(ctypes.get_last_error())
+    # ReplaceFileW merges ACEs instead of preserving the exact ACL. Stage
+    # verified ACLs before a same-volume rename. Keep a complete backup.
+    before = file_dacl(path)
+    copy_file_dacl(path, candidate)
+    if backup is not None:
+        with backup.open("xb") as out, path.open("rb") as inp:
+            shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        copy_file_dacl(path, backup)
+        if _read(backup) != _read(path):
+            raise ConfigConflict()
+    if file_dacl(path) != before:
+        raise ConfigConflict()
+    os.replace(candidate, path)
+    if file_dacl(path) != before:
+        raise PermissionError("published config DACL differs")
 
 
 def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeConfigV1):
@@ -112,7 +120,7 @@ def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeCo
                 raise ConfigError("post-write verification failed")
             return manager.load()
         except BaseException:
-            # ReplaceFileW can fail after moving the destination to its backup.
+            # A failed native replacement may leave a verified backup.
             # Restore only our verified previous file; never clobber a concurrent edit.
             if backup.exists() and _read(backup) == previous:
                 if not path.exists():

@@ -113,7 +113,7 @@ Windows agents advertise a separate runtime configuration feature on their
 existing authenticated session. The owner panel displays the native YAML
 without converting Windows drive paths or argument rules into Linux rules.
 An already installed LocalSystem agent can validate, compare the expected
-SHA-256, save with native ReplaceFileW (preserving the destination ACL),
+SHA-256, save using a same-volume atomic rename with verified DACL preservation,
 keep a uniquely named previous-config backup, and hot-reload capabilities.
 Monitoring/Standard virtual-account services may display but cannot save
 through this path; no service account or ACL escalation is performed.
