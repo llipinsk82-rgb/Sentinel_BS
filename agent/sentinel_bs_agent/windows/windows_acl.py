@@ -64,7 +64,7 @@ def _sid_string(advapi, kernel, sid) -> str:
         kernel.LocalFree(ctypes.cast(result, _P))
 
 
-def _trusted_sids(advapi, kernel) -> set[str]:
+def _process_sid(advapi, kernel) -> str:
     token = wintypes.HANDLE()
     _check(advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
     try:
@@ -76,9 +76,23 @@ def _trusted_sids(advapi, kernel) -> set[str]:
         _check(advapi.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)))
         # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field is PSID.
         sid = ctypes.cast(buffer, ctypes.POINTER(_P)).contents.value
-        return {"S-1-5-18", "S-1-5-32-544", _sid_string(advapi, kernel, sid)}
+        return _sid_string(advapi, kernel, sid)
     finally:
         kernel.CloseHandle(token)
+
+
+def _trusted_sids(advapi, kernel) -> set[str]:
+    return {"S-1-5-18", "S-1-5-32-544", _process_sid(advapi, kernel)}
+
+
+def is_local_system() -> bool:
+    import os
+    if os.name != "nt":
+        return False
+    try:
+        return _process_sid(*_api()) == "S-1-5-18"
+    except OSError:
+        return False
 
 
 def protect_identity_file(path: Path) -> None:

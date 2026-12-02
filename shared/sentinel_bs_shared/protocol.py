@@ -204,12 +204,26 @@ class RuntimeConfigReadPayloadV1(_StrictPayload):
         return _canonical_uuid(value)
 
 
+class WindowsRuntimeConfigV1(_StrictPayload):
+    """Native Windows YAML; never coerce Windows rules into the POSIX schema."""
+    platform: Literal["windows"] = "windows"
+    yaml_text: str = Field(min_length=1, max_length=131072)
+    writable: StrictBool = False
+
+    @field_validator("yaml_text")
+    @classmethod
+    def bound_yaml_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 131072 or "\x00" in value:
+            raise ValueError("invalid Windows config size or content")
+        return value
+
+
 class RuntimeConfigPayloadV1(_StrictPayload):
     """Reply to RuntimeConfigReadPayloadV1; it carries no credentials or trust material."""
 
     version: Literal["runtime-config-v1"] = "runtime-config-v1"
     request_id: str
-    config: AgentConfigV1
+    config: AgentConfigV1 | WindowsRuntimeConfigV1
 
     @field_validator("request_id", mode="before")
     @classmethod
@@ -223,7 +237,7 @@ class RuntimeConfigSavePayloadV1(_StrictPayload):
     version: Literal["runtime-config-save-v1"] = "runtime-config-save-v1"
     request_id: str
     expected_config_digest: str
-    config: AgentConfigV1
+    config: AgentConfigV1 | WindowsRuntimeConfigV1
 
     @field_validator("request_id", mode="before")
     @classmethod

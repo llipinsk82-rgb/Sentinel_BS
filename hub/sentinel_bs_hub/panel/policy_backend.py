@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, sha256_digest
 
@@ -59,6 +62,15 @@ class HubPolicyPanelBackend:
                         # The regular unavailable state below deliberately reveals neither
                         # config nor session details when the authenticated exchange fails.
                         runtime_config = None
+            if isinstance(runtime_config, WindowsRuntimeConfigV1):
+                can_save = runtime_config.writable and active_apply is None and sessions.supports(host_id, "runtime_config_save_v1")
+                return PolicyPanelSnapshot(
+                    host_id=host_id, display_name=display_name, policy=None,
+                    config_digest=hashlib.sha256(runtime_config.yaml_text.encode("utf-8")).hexdigest(),
+                    config_revision=config_revision, editable=can_save,
+                    read_only_reason=None if can_save else (active_reason or "Windows configuration is read only for this service account"),
+                    config=runtime_config, runtime_config_unattested=True,
+                )
             return PolicyPanelSnapshot(
                 host_id=host_id,
                 display_name=display_name,

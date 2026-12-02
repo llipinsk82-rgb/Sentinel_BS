@@ -1015,6 +1015,10 @@ def create_app(
                             else frozenset()
                         )
                     )
+                    if hello.control_features in (["windows_runtime_config_v1"], ["windows_runtime_config_v1", "windows_runtime_config_save_v1"]):
+                        negotiated_features = frozenset({"windows_runtime_config_v1", "runtime_config_read_v1"})
+                        if "windows_runtime_config_save_v1" in hello.control_features:
+                            negotiated_features |= {"runtime_config_save_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
                             connected_host_id,
@@ -1029,8 +1033,8 @@ def create_app(
                         HelloAckPayloadV1(
                             control_features=["policy_manager_v1"]
                         ).model_dump(mode="json")
-                        if negotiated_features
-                        else {}
+                        if "policy_manager_v1" in negotiated_features
+                        else ({"windows_runtime_config_v1": True} if "windows_runtime_config_v1" in negotiated_features else {})
                     )
                     await websocket.send_text(
                         Envelope.new(
@@ -1039,7 +1043,7 @@ def create_app(
                             payload=pong_payload,
                         ).model_dump_json()
                     )
-                    if negotiated_features and app.state.policy_service is not None:
+                    if "policy_manager_v1" in negotiated_features and app.state.policy_service is not None:
                         assert session_handle is not None
                         recovery = asyncio.create_task(
                             _reconcile_policy_unknown_with_retries(

@@ -10,7 +10,13 @@ from pathlib import Path
 import httpx
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
-from sentinel_bs_shared.protocol import Envelope, HeartbeatPayload, MessageType
+from sentinel_bs_shared.protocol import (
+    Envelope, HeartbeatPayload, MessageType, RuntimeConfigReadPayloadV1,
+    RuntimeConfigPayloadV1, RuntimeConfigSavePayloadV1, RuntimeConfigSaveResultPayloadV1,
+    WindowsRuntimeConfigV1,
+)
+from .config_edit import ConfigConflict, digest, read_config, save_config
+from .windows_acl import is_local_system
 
 from .. import __version__
 from .client import AgentClient, AgentIdentity
@@ -145,7 +151,7 @@ class AgentRuntime:
                 credential=self.identity.credential,
             ),
             self.hub_ws_url,
-            config=snapshot,
+            config=snapshot, windows_config_read=True, windows_config_write=is_local_system(),
         )
         headers = {"Authorization": f"Bearer {self.identity.credential}"}
 
@@ -164,12 +170,14 @@ class AgentRuntime:
             if reply.message_type is not MessageType.PONG or reply.host_id != self.identity.host_id:
                 raise RuntimeError("Hub rejected agent hello")
 
+            windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
             self._session_ready = True
             await send_envelope(client.build_capabilities_update(snapshot))
             runner = self._configure_job_runner(snapshot)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
+                nonlocal snapshot
                 while True:
                     raw = await websocket.recv()
                     if not isinstance(raw, str):
@@ -196,11 +204,48 @@ class AgentRuntime:
                             Envelope.new(MessageType.PONG, host_id=self.identity.host_id)
                         )
                         continue
+                    if message.message_type is MessageType.RUNTIME_CONFIG_READ:
+                        if not windows_config_negotiated:
+                            raise RuntimeError("unnegotiated Windows config read")
+                        request = RuntimeConfigReadPayloadV1.model_validate(message.payload)
+                        try:
+                            document = read_config(self.config_manager)
+                        except (OSError, ValueError):
+                            # A locally invalid/missing file must not disconnect the agent.
+                            # The owner read request expires; the last valid runtime policy stays active.
+                            continue
+                        response = RuntimeConfigPayloadV1(request_id=request.request_id, config=document)
+                        await send_envelope(Envelope.new(MessageType.RUNTIME_CONFIG, host_id=self.identity.host_id,
+                            payload=response.model_dump(mode="json")))
+                        continue
+                    if message.message_type is MessageType.RUNTIME_CONFIG_SAVE:
+                        if not windows_config_negotiated:
+                            raise RuntimeError("unnegotiated Windows config save")
+                        request = RuntimeConfigSavePayloadV1.model_validate(message.payload)
+                        result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="failed", safe_error_code="config_save_denied")
+                        if isinstance(request.config, WindowsRuntimeConfigV1):
+                            try:
+                                loaded = save_config(self.config_manager, request.expected_config_digest, request.config)
+                            except ConfigConflict:
+                                result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="conflict")
+                            except ConfigError:
+                                result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="failed", safe_error_code="invalid_config")
+                            except (OSError, ValueError):
+                                pass
+                            else:
+                                snapshot = loaded
+                                client.config = loaded
+                                runner.apply_policy(loaded.policy, max_parallel=loaded.policy.limits.max_parallel_jobs, cache_size=loaded.policy.limits.job_cache_size)
+                                await send_envelope(client.build_capabilities_update(loaded))
+                                result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="saved",
+                                    observed_config_digest=digest(request.config.yaml_text), runtime_config_revision=loaded.revision)
+                        await send_envelope(Envelope.new(MessageType.RUNTIME_CONFIG_SAVE_RESULT, host_id=self.identity.host_id,
+                            payload=result.model_dump(mode="json")))
+                        continue
                     raise RuntimeError(f"unexpected Hub message: {message.message_type}")
 
             async def maintenance_loop() -> None:
                 nonlocal snapshot
-                current_snapshot = snapshot
                 next_heartbeat = self.monotonic_fn() + self.heartbeat_interval
                 while not stop_event.is_set():
                     try:
@@ -215,10 +260,9 @@ class AgentRuntime:
                     try:
                         loaded = self.config_manager.load()
                     except ConfigError:
-                        loaded = current_snapshot
+                        loaded = snapshot
 
-                    if loaded.revision != current_snapshot.revision:
-                        current_snapshot = loaded
+                    if loaded.revision != snapshot.revision:
                         snapshot = loaded
                         client.config = loaded
                         runner.apply_policy(loaded.policy, max_parallel=loaded.policy.limits.max_parallel_jobs, cache_size=loaded.policy.limits.job_cache_size)
@@ -229,7 +273,7 @@ class AgentRuntime:
                         heartbeat = Envelope.new(
                             MessageType.HEARTBEAT,
                             host_id=self.identity.host_id,
-                            payload=HeartbeatPayload(status="ok", telemetry=collect_host_telemetry(current_snapshot)).model_dump(),
+                            payload=HeartbeatPayload(status="ok", telemetry=collect_host_telemetry(snapshot)).model_dump(),
                         )
                         await send_envelope(heartbeat)
                         next_heartbeat = now + self.heartbeat_interval

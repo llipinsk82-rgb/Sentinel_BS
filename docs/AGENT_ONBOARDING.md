@@ -105,3 +105,18 @@ The Alerts panel lists active issues, recent transitions, and unsuccessful lifec
 can query the existing audit_recent tool with operation="health_alert".
 No new external service or outbound notification credential is needed.
 This is a persistent in-panel/MCP alert feed, not push delivery.
+
+
+## Native Windows YAML editor
+
+Windows agents advertise a separate runtime configuration feature on their
+existing authenticated session. The owner panel displays the native YAML
+without converting Windows drive paths or argument rules into Linux rules.
+An already installed LocalSystem agent can validate, compare the expected
+SHA-256, save with native ReplaceFileW (preserving the destination ACL),
+keep a uniquely named previous-config backup, and hot-reload capabilities.
+Monitoring/Standard virtual-account services may display but cannot save
+through this path; no service account or ACL escalation is performed.
+This is the existing owner-authorized runtime configuration path, not
+signed/root-attested Policy Manager. Older Windows agents need an upgrade
+before these features appear. The ten public MCP tools stay unchanged.

@@ -50,6 +50,8 @@ from .operations import (
     parse_payload,
     verify_operations_csrf,
 )
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+
 from .policy_views import (
     POLICY_DOMAINS,
     PolicyApplyView,
@@ -1405,17 +1407,19 @@ def build_panel_app(
         ):
             csrf_token = issue_csrf_token(security, _request_subject(request))
 
-        annotated_config = (
+        windows_config = isinstance(snapshot.config, WindowsRuntimeConfigV1)
+        annotated_config = snapshot.config.yaml_text if windows_config else (
             render_annotated_config(snapshot.config)
             if snapshot.config is not None
             else ""
         )
         config_summary = (
             build_config_summary(snapshot.config)
-            if snapshot.config is not None
+            if snapshot.config is not None and not windows_config
             else None
         )
         return {
+            "windows_config": windows_config,
             "host": host,
             "snapshot": snapshot,
             "editing": editing,
@@ -1565,23 +1569,27 @@ def build_panel_app(
                 raise HTTPException(status_code=503, detail="policy backend unavailable")
             fields = await _urlencoded_fields(request)
             _mutation_actor(request, fields, app.state.policy_security)
+            sessions = getattr(backend.service, "sessions", None)
+            if sessions is None:
+                raise HTTPException(status_code=503, detail="config save unavailable")
             try:
-                desired = parse_config_yaml(_one_field(fields, "desired_config_yaml"))
+                raw = _one_field(fields, "desired_config_yaml")
+                windows = sessions.supports(host_id, "windows_runtime_config_v1") if hasattr(sessions, "supports") else False
+                desired = WindowsRuntimeConfigV1(yaml_text=raw) if windows else parse_config_yaml(raw)
                 expected = _one_field(fields, "expected_config_digest")
                 if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
                     raise ValueError("invalid digest")
             except (ConfigEditorError, ValidationError, ValueError) as exc:
                 message = exc.public_message if isinstance(exc, ConfigEditorError) else "Invalid config"
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": message, "error_path": getattr(exc, "path", None)}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
-            sessions = getattr(backend.service, "sessions", None)
-            if sessions is None:
-                raise HTTPException(status_code=503, detail="config save unavailable")
             try:
                 result = await sessions.save_runtime_config(host_id, expected_config_digest=expected, config=desired)
             except (SessionUnavailable, TimeoutError, asyncio.TimeoutError) as exc:
                 raise HTTPException(status_code=503, detail="config save unavailable") from exc
             if result.status == "conflict":
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Config changed on host; reload before saving.", "error_path": None}, status_code=409, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
+            if result.status == "failed" and getattr(result, "safe_error_code", None) == "invalid_config":
+                return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Host rejected the Windows YAML or could not verify its save.", "error_path": None}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
             if result.status != "saved":
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Host could not save config.", "error_path": None}, status_code=502, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
             panel_base = request.scope.get("root_path", "").rstrip("/")

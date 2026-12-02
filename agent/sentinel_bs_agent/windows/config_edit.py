@@ -1,0 +1,127 @@
+"""Owner runtime YAML editor for the fixed managed Windows config.
+
+Only an existing LocalSystem installation may save; never change the account,
+ACL policy or service privileges to make a write succeed.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+import yaml
+
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+from .config import ConfigError, ConfigManager
+from .policy import validate_local_windows_path
+from .windows_acl import is_local_system
+
+
+class ConfigConflict(Exception):
+    pass
+
+
+class _UniqueLoader(yaml.SafeLoader):
+    pass
+
+
+def _unique_mapping(loader, node):
+    loader.flatten_mapping(node)
+    result = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node)
+        if key in result:
+            raise ConfigError("duplicate YAML key")
+        result[key] = loader.construct_object(value_node)
+    return result
+
+
+_UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _validate(text: str) -> None:
+    try:
+        WindowsRuntimeConfigV1(yaml_text=text)
+        raw = yaml.load(text, Loader=_UniqueLoader)
+        if not isinstance(raw, dict):
+            raise ConfigError("config must be a mapping")
+        ConfigManager._validate(raw)
+    except Exception as exc:
+        raise ConfigError("invalid Windows YAML") from exc
+
+
+def _read(path: Path) -> str:
+    if os.name == "nt":
+        validate_local_windows_path(path)
+    if not path.is_file() or path.is_symlink():
+        raise ConfigError("managed config unavailable")
+    with path.open("rb") as stream:
+        data = stream.read(131073)
+    if len(data) > 131072:
+        raise ConfigError("managed config too large")
+    return data.decode("utf-8")
+
+
+def read_config(manager: ConfigManager) -> WindowsRuntimeConfigV1:
+    text = _read(manager.path)
+    _validate(text)
+    return WindowsRuntimeConfigV1(yaml_text=text, writable=is_local_system())
+
+
+def _replace_file(path: Path, candidate: Path, backup: Path | None) -> None:
+    # ReplaceFileW preserves the existing destination DACL; no ignore-ACL flags.
+    from ctypes import wintypes
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    replace = api.ReplaceFileW
+    replace.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                        wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    replace.restype = wintypes.BOOL
+    if not replace(str(path), str(candidate), str(backup) if backup else None, 0, None, None):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeConfigV1):
+    if not is_local_system():
+        raise PermissionError("existing Administrator profile required")
+    path = manager.path
+    previous = _read(path)
+    if digest(previous) != expected:
+        raise ConfigConflict()
+    _validate(desired.yaml_text)
+    # Validate before touching the active file, then recheck for external edits.
+    fd, name = tempfile.mkstemp(prefix=".config-candidate-", dir=path.parent)
+    candidate = Path(name)
+    backup = path.with_name(path.name + ".bak-" + uuid4().hex)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(desired.yaml_text.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        if digest(_read(path)) != expected:
+            raise ConfigConflict()
+        try:
+            _replace_file(path, candidate, backup)
+            if _read(path) != desired.yaml_text or _read(backup) != previous:
+                raise ConfigError("post-write verification failed")
+            return manager.load()
+        except BaseException:
+            # ReplaceFileW can fail after moving the destination to its backup.
+            # Restore only our verified previous file; never clobber a concurrent edit.
+            if backup.exists() and _read(backup) == previous:
+                if not path.exists():
+                    os.replace(backup, path)
+                elif _read(path) == desired.yaml_text:
+                    _replace_file(path, backup, None)
+                elif _read(path) != previous:
+                    raise ConfigError("config changed during recovery")
+                manager.load()
+            raise
+    finally:
+        candidate.unlink(missing_ok=True)

@@ -16,13 +16,14 @@
 </div>
 {% endif %}
 
-{% if snapshot.config is none or config_summary is none %}
+{% if snapshot.config is none or (config_summary is none and not windows_config) %}
 <section class="config-summary"><p class="policy-empty">No authoritative config is available for this host.</p></section>
 {% else %}
 <section class="config-summary">
   <h2>{% if snapshot.runtime_config_unattested %}Runtime YAML (not root-attested){% else %}YAML config{% endif %}</h2>
   <pre class="config-yaml config-yaml-readonly">{{ annotated_config }}</pre>
 </section>
+{% if not windows_config %}
 <div class="config-summary">
   <section class="config-summary-section">
     <h2>Commands</h2>
@@ -64,5 +65,6 @@
     {% else %}<p class="muted">No playbooks configured.</p>{% endif %}
   </section>
 </div>
+{% endif %}
 {% endif %}
 {% endblock %}
