@@ -1,0 +1,22 @@
+# Monitoring only; no file mutation, scripts or service changes.
+agent: {}
+allowed_commands:
+  - command: 'C:\Windows\System32\hostname.exe'
+    allowed_argv: [[]]
+  - command: 'C:\Windows\System32\whoami.exe'
+    allowed_argv: [[]]
+  - command: 'C:\Windows\System32\ipconfig.exe'
+    allowed_argv: [['/all']]
+file_ops:
+  paths: []
+services: {}
+features:
+  heartbeat: true
+  exec: true
+  files: false
+  services: false
+  git: false
+  script_run: false
+limits:
+  max_timeout_seconds: 30
+  max_parallel_jobs: 1

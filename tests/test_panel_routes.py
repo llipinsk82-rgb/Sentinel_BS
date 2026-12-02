@@ -580,6 +580,41 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     assert issuer.ttls == [600]
 
 
+@pytest.mark.parametrize("platform,profile,expected", [
+    ("linux","monitoring","install-linux.sh\" monitoring"),
+    ("linux","standard","install-linux.sh\" standard"),
+    ("windows","monitoring","Install-SentinelBS-Monitoring.cmd"),
+    ("windows","standard","Install-SentinelBS.cmd"),
+    ("windows","administrator","Install-SentinelBS-Administrator.cmd"),
+])
+def test_install_profile_selection(agent_catalog, platform, profile, expected):
+    root, _ = agent_catalog
+    client, issuer = _enroll_client(agent_download_root=root)
+    page = client.get("/enroll")
+    data = {"platform": platform, "profile": profile,
+            "enrollment_csrf_token": _enrollment_csrf(page.text)}
+    if profile == "administrator":
+        assert client.post("/enroll", data=data).status_code == 400
+        assert issuer.ttls == []
+        data["confirm_admin"] = "yes"
+    response = client.post("/enroll", data=data)
+    assert response.status_code == 200
+    assert expected in html.unescape(response.text)
+    assert issuer.ttls == [600]
+
+
+@pytest.mark.parametrize("platform,profile", [
+    ("linux","administrator"), ("windows","custom"), ("linux","; sudo bash")
+])
+def test_unsupported_install_profile_does_not_issue_token(agent_catalog, platform, profile):
+    root, _ = agent_catalog
+    client, issuer = _enroll_client(agent_download_root=root)
+    page = client.get("/enroll")
+    response = client.post("/enroll", data={"platform": platform, "profile": profile,
+        "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text)})
+    assert response.status_code == 400 and issuer.ttls == []
+
+
 def test_download_ticket_owner_to_machine_endpoint(agent_catalog, monkeypatch):
     from fastapi import FastAPI
     from sentinel_bs_hub.panel import agent_downloads as downloads

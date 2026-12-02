@@ -27,6 +27,16 @@ def test_default_profile_is_minimum_authority():
     assert "git" not in policy.capabilities and "script_run" not in policy.capabilities
 
 
+def test_monitoring_profile_has_no_mutating_authority():
+    path = Path(__file__).resolve().parents[2] / "config/examples/windows-monitoring.yaml"
+    policy = ConfigManager(path).load().policy
+    assert policy.capabilities == {"heartbeat", "exec"}
+    assert not policy.file_rules and not policy.service_rules
+    policy.authorize_exec(["hostname.exe"])
+    with pytest.raises(PolicyDenied):
+        policy.authorize_exec(["cmd.exe", "/c", "echo denied"])
+
+
 def test_admin_profile_explicitly_enables_owner_admin_surface():
     path = Path(__file__).resolve().parents[2] / "config/examples/windows-admin.yaml"
     policy = ConfigManager(path).load().policy

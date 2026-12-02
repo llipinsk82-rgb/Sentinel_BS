@@ -72,33 +72,42 @@ def package(repo: Path, windows: Path, linux: Path, output: Path, origin: str) -
     # The install scripts use a fixed trusted payload SHA, not a value supplied by the user.
     win_start = f"""#Requires -Version 5.1
 #Requires -RunAsAdministrator
+param([ValidateSet('Monitoring','Standard','Administrator')][string]$Profile='Standard')
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'install_windows.ps1') -Action Install -Admin -Bundle (Join-Path $PSScriptRoot 'agent.zip') -SHA256 '{digest(windows)}' -HubUrl '{origin}'
+$flags = @{{}}
+if ($Profile -eq 'Administrator') {{ $flags.Admin = $true }}
+if ($Profile -eq 'Monitoring') {{ $flags.Monitoring = $true }}
+& (Join-Path $PSScriptRoot 'install_windows.ps1') -Action Install @flags -Bundle (Join-Path $PSScriptRoot 'agent.zip') -SHA256 '{digest(windows)}' -HubUrl '{origin}'
 """
     with zipfile.ZipFile(output / win_name, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(windows, "agent.zip", compress_type=zipfile.ZIP_STORED)
         archive.write(repo / "tools/install_windows.ps1", "install_windows.ps1")
         archive.writestr("Install-SentinelBS.ps1", win_start)
-        archive.writestr("Install-SentinelBS.cmd", (
-            "@echo off\r\n"
-            "setlocal\r\n"
-            "set \"SENTINELBS_INSTALL=%~dp0Install-SentinelBS.ps1\"\r\n"
-            "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
-            "$q=[char]34+$env:SENTINELBS_INSTALL+[char]34; "
-            "$p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru "
-            "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q); "
-            "exit $p.ExitCode\"\r\n"
-            "set rc=%errorlevel%\r\n"
-            "if not \"%rc%\"==\"0\" pause\r\n"
-            "exit /b %rc%\r\n"
-        ))
+        for name, profile in (
+            ("Install-SentinelBS.cmd", "Standard"),
+            ("Install-SentinelBS-Monitoring.cmd", "Monitoring"),
+            ("Install-SentinelBS-Administrator.cmd", "Administrator"),
+        ):
+            archive.writestr(name, (
+                "@echo off\r\n"
+                "setlocal\r\n"
+                "set \"SENTINELBS_INSTALL=%~dp0Install-SentinelBS.ps1\"\r\n"
+                "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
+                "$q=[char]34+$env:SENTINELBS_INSTALL+[char]34; "
+                "$p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru "
+                f"-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q,'-Profile','{profile}'); "
+                "exit $p.ExitCode\"\r\n"
+                "set rc=%errorlevel%\r\n"
+                "if not \"%rc%\"==\"0\" pause\r\n"
+                "exit /b %rc%\r\n"
+            ))
         archive.writestr("README.txt", (
             "Verify the outer ZIP SHA-256 against the authenticated panel. "
-            "Extract the full ZIP and double-click Install-SentinelBS.cmd. "
-            "Approve the Windows UAC prompt; the wrapper uses ExecutionPolicy Bypass only for "
-            "the installer process and installs the owner Admin profile as LocalSystem. "
-            "Generate an enrollment token in the panel only when prompted, paste it locally, "
-            "then verify the host is online. No Cloudflare credential is embedded.\n"
+            "Extract the full ZIP and double-click the launcher matching your chosen profile. "
+            "Install-SentinelBS.cmd is Standard; the Monitoring and Administrator launchers are explicit. "
+            "Administrator installs the unrestricted owner Admin profile as LocalSystem. "
+            "Approve UAC only on a computer you control. ExecutionPolicy Bypass applies only to the installer process. "
+            "Paste the enrollment token only into the local installer prompt. No Cloudflare credential is embedded.\n"
         ))
     root = f"sentinel-bs-{short}-linux-x86_64"
     linux_start = rf"""#!/usr/bin/env bash
@@ -116,10 +125,15 @@ if [[ -e /etc/sentinel-bs/identity.json || -e /opt/sentinel-bs/current ]]; then
     echo 'Existing Sentinel_BS installation; use the documented upgrade path' >&2
     exit 1
 fi
+case "${{1:-standard}}" in
+    monitoring) config=config.yaml ;;
+    standard) config=config-standard.yaml ;;
+    *) echo 'Unsupported Linux profile' >&2; exit 1 ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp -- agent.tar.gz "$work/agent.tar.gz"
-cp -- config.yaml "$work/config.yaml"
+cp -- "$config" "$work/config.yaml"
 cd -- "$work"
 printf '%s  %s\n' '{digest(linux)}' agent.tar.gz | sha256sum -c -
 tar -xzf agent.tar.gz -C "$work"
@@ -133,10 +147,11 @@ unset enrollment
     with tarfile.open(output / linux_name, "x:gz") as archive:
         archive.add(linux, arcname="agent.tar.gz", recursive=False)
         archive.add(repo / "config/examples/linux-onboarding.yaml", arcname="config.yaml", recursive=False)
+        archive.add(repo / "config/examples/linux-standard.yaml", arcname="config-standard.yaml", recursive=False)
         _add_text(archive, "install-linux.sh", linux_start, 0o755)
         _add_text(archive, "README.txt", (
             "Verify the outer TAR.GZ SHA-256 against the authenticated panel. "
-            "Extract into a new directory. Run sudo bash install-linux.sh. "
+            "Extract into a new directory. Run sudo bash install-linux.sh standard or monitoring. "
             "Generate the enrollment token only when prompted, paste it locally, "
             "and verify the host is online. Linux x64 with systemd is required. "
             "No Cloudflare credential is embedded.\n"

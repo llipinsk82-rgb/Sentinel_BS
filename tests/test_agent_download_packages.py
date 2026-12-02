@@ -42,22 +42,29 @@ def test_packages_use_same_release_and_fixed_tls_origin(raw_bundles):
     with zipfile.ZipFile(packages["windows"].path) as archive:
         assert set(archive.namelist()) == {
             "agent.zip", "install_windows.ps1", "Install-SentinelBS.ps1",
-            "Install-SentinelBS.cmd", "README.txt",
+            "Install-SentinelBS.cmd", "Install-SentinelBS-Monitoring.cmd",
+            "Install-SentinelBS-Administrator.cmd", "README.txt",
         }
         launcher = archive.read("Install-SentinelBS.ps1").decode()
         assert origin in launcher and builder.digest(windows) in launcher
-        assert " -Admin " in launcher
+        assert "$flags.Admin = $true" in launcher
+        assert "$flags.Monitoring = $true" in launcher
+        assert "$Profile='Standard'" in launcher
         assert "-AllowLoopbackHttp" not in launcher and "-EnrollmentFromStdin" not in launcher
         cmd = archive.read("Install-SentinelBS.cmd").decode()
         assert "ExecutionPolicy Bypass" in cmd and "-Verb RunAs" in cmd
         assert "SENTINELBS_INSTALL=%~dp0Install-SentinelBS.ps1" in cmd
-        assert "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q)" in cmd
+        assert "-ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$q,'-Profile','Standard')" in cmd
+        assert "'-Profile','Monitoring'" in archive.read("Install-SentinelBS-Monitoring.cmd").decode()
+        assert "'-Profile','Administrator'" in archive.read("Install-SentinelBS-Administrator.cmd").decode()
         assert archive.read("agent.zip") == windows.read_bytes()
     with tarfile.open(packages["linux"].path, "r:gz") as archive:
-        assert set(archive.getnames()) == {"agent.tar.gz", "config.yaml", "install-linux.sh", "README.txt"}
+        assert set(archive.getnames()) == {"agent.tar.gz", "config.yaml", "config-standard.yaml", "install-linux.sh", "README.txt"}
         launcher = archive.extractfile("install-linux.sh").read().decode()
         assert "wss://agents.example/agent/ws" in launcher
         assert "--policy-trust-bootstrap" in launcher and "--enrollment-stdin" in launcher
+        assert "standard) config=config-standard.yaml" in launcher
+        assert "monitoring) config=config.yaml" in launcher
         assert builder.digest(linux) in launcher
         assert archive.extractfile("agent.tar.gz").read() == linux.read_bytes()
 
@@ -116,3 +123,16 @@ def test_linux_initial_profile_supports_signed_policy_and_no_unrestricted_tools(
     assert not any(rule.privileged for rule in snapshot.managed_config.allowed_commands)
     assert not snapshot.managed_config.file_ops.paths
     assert not snapshot.managed_config.services
+
+
+@pytest.mark.parametrize("name", ["linux-onboarding.yaml", "linux-standard.yaml"])
+def test_linux_presets_use_signed_policy_schema(name):
+    import yaml
+    from sentinel_bs_shared.policy_control import AgentConfigV1
+    from sentinel_bs_agent.config import ConfigManager
+    path = Path(__file__).resolve().parents[1] / "config/examples" / name
+    config = AgentConfigV1.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    snap = ConfigManager(path).load()
+    assert snap.policy_manager_compatible and snap.config_digest
+    assert not config.features.script_run
+    assert all(rule.access == "r" for rule in config.file_ops.paths)

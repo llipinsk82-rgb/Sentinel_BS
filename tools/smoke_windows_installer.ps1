@@ -104,7 +104,26 @@ try {
     Test-Agent $adminHostId -Admin
     & $installer -Action Uninstall
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Admin uninstall did not remove SCM registration' }
-    'Standard install, Admin upgrade, rollback, fresh Admin install and uninstall: PASS'
+    # Monitoring must never run as LocalSystem or advertise mutating capabilities.
+    Remove-Item -LiteralPath (Join-Path $env:ProgramFiles 'SentinelBS') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $env:ProgramData 'SentinelBS') -Recurse -Force
+    & python (Join-Path $PSScriptRoot 'smoke_windows_enrollment.py') $db $installer $Bundle $base monitoring
+    if ($LASTEXITCODE -ne 0) { throw 'Monitoring enrollment/install failed' }
+    $monitorState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    $monitorHostId = (Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json).host_id
+    $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if ($monitorState.admin -or $service.StartName -ne 'NT SERVICE\SentinelBS') {
+        throw 'Monitoring install used an incorrect service account'
+    }
+    Wait-Online $monitorHostId $monitorState.active.id
+    $monitorRecord = (Invoke-RestMethod "$base/api/hosts") | Where-Object { $_.host_id -eq $monitorHostId }
+    $summary = $monitorRecord.telemetry.config
+    if ($summary.allowed_command_count -ne 3 -or $summary.allowed_path_count -ne 0 -or $summary.allowed_service_count -ne 0) {
+        throw 'Monitoring advertised incorrect configuration scope'
+    }
+    & $installer -Action Uninstall
+    if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Monitoring uninstall failed' }
+    'Monitoring, Standard, Admin upgrade, rollback, fresh Admin install and uninstall: PASS'
 } finally {
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") {
         try { & $installer -Action Uninstall } catch { Write-Warning 'Smoke cleanup failed; disposable runner only' }

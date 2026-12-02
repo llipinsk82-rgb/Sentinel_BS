@@ -11,11 +11,13 @@ param(
     [string]$HubUrl,
     [string]$Config,
     [switch]$Admin,
+    [switch]$Monitoring,
     [switch]$EnrollmentFromStdin,
     [switch]$AllowLoopbackHttp
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($Monitoring -and ($Admin -or $Config -or $Action -ne 'Install')) { throw 'Monitoring is an install-only preset and cannot be combined with Admin or Config' }
 $Name = 'SentinelBS'
 $VirtualAccount = "NT SERVICE\$Name"
 $Account = $(if ($Admin) { 'LocalSystem' } else { $VirtualAccount })
@@ -290,7 +292,7 @@ if ($Action -eq 'Install') {
         if ($Config) {
             Copy-Item -LiteralPath $Config -Destination $ConfigPath
         } else {
-            $configName = $(if ($Admin) { 'config-admin.yaml' } else { 'config.yaml' })
+            $configName = $(if ($Admin) { 'config-admin.yaml' } elseif ($Monitoring) { 'config-monitoring.yaml' } else { 'config.yaml' })
             $default = Get-Content -LiteralPath (Join-Path $target $configName) -Raw
             $default.Replace('C:\ProgramData\SentinelBS\workspace', (Join-Path $Data 'workspace')).Replace('C:\Windows\System32', (Join-Path $env:SystemRoot 'System32')) |
                 Set-Content -LiteralPath $ConfigPath -Encoding UTF8

@@ -141,8 +141,16 @@ def build_download_router(tickets: DownloadTickets, root: Path = DEFAULT_ROOT) -
     return router
 
 
-def install_command(package: AgentPackage, ticket: str) -> str:
+PROFILES = {
+    "linux": ("monitoring", "standard"),
+    "windows": ("monitoring", "standard", "administrator"),
+}
+
+
+def install_command(package: AgentPackage, ticket: str, profile: str = "standard") -> str:
     """Render commands only from validated catalog values and scoped tickets."""
+    if profile not in PROFILES.get(package.platform, ()):
+        raise ValueError("unsupported installation profile")
     url = f"{package.origin}/api/agent-download/{package.platform}"
     if package.platform == "linux":
         return (
@@ -159,10 +167,15 @@ def install_command(package: AgentPackage, ticket: str) -> str:
             "else echo 'Install curl or wget first' >&2; exit 1; fi && "
             f"printf '%s  %s\\n' '{package.sha256}' \"$tmp/package.tar.gz\" | sha256sum -c - && "
             'tar -xzf "$tmp/package.tar.gz" -C "$tmp" && '
-            'if [ "$(id -u)" -eq 0 ]; then bash "$tmp/install-linux.sh"; '
-            'else sudo bash "$tmp/install-linux.sh"; fi)'
+            f'if [ "$(id -u)" -eq 0 ]; then bash "$tmp/install-linux.sh" {profile}; '
+            f'else sudo bash "$tmp/install-linux.sh" {profile}; fi)'
         )
     if package.platform == "windows":
+        launcher = {
+            "standard": "Install-SentinelBS.cmd",
+            "monitoring": "Install-SentinelBS-Monitoring.cmd",
+            "administrator": "Install-SentinelBS-Administrator.cmd",
+        }[profile]
         return (
             "& { $ErrorActionPreference='Stop'; "
             "$tmp=Join-Path ([IO.Path]::GetTempPath()) ('SentinelBS-'+[Guid]::NewGuid().ToString('N')); "
@@ -180,7 +193,7 @@ def install_command(package: AgentPackage, ticket: str) -> str:
             "{ throw 'SHA256 mismatch; installation aborted' }; "
             "$dest=Join-Path $tmp 'agent'; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
             "[IO.Compression.ZipFile]::ExtractToDirectory($zip,$dest); "
-            "& (Join-Path $dest 'Install-SentinelBS.cmd'); "
+            f"& (Join-Path $dest '{launcher}'); "
             "if ($LASTEXITCODE -ne 0) { throw 'SentinelBS installer failed' } "
             "} finally { [Net.ServicePointManager]::SecurityProtocol=$oldTls; "
             "Remove-Item -LiteralPath $tmp -Recurse -Force } }"

@@ -13,7 +13,7 @@ credential. The label defaults to the actual hostname.
 ## Release and deployment
 
 Build and verify the raw Linux and Windows packages from the same clean Git
-revision using the existing release builders. Do not use a synthetic smoke-test
+revision using the existing release builders. Use the successful push run for that exact SHA, not a pull-request synthetic merge build. Do not use a synthetic smoke-test
 release or a package of unknown provenance. On a development machine with the
 project installed, assemble both raw artifacts:
 
@@ -42,7 +42,7 @@ enrollment for already staged Linux hosts remains available without a catalog.
 ## Operator experience
 
 1. Open Add host in the authenticated panel, select Windows or Linux x64,
-   and choose Generate install command.
+   choose the permission preset, and choose Generate install command.
 2. Copy the generated command into Windows PowerShell or Bash on the target.
    It downloads the package over HTTPS, checks SHA-256, extracts it into a
    temporary directory and invokes the local installer. Windows requests UAC;
@@ -52,9 +52,14 @@ enrollment for already staged Linux hosts remains available without a catalog.
    prompt. If either ticket expires, generate a new command and token.
 4. Return to Hosts; verify ONLINE, actual hostname, telemetry and a permitted job.
 
-Manual package downloads remain a fallback. Linux starts with the signed
-onboarding policy and verified HTTPS bootstrap. The current owner Windows
-package installs the explicitly requested administrator profile as LocalSystem.
+Manual package downloads remain a fallback. Monitoring is diagnostic-only
+on both platforms. Standard is the default: Windows has bounded workspace
+access and declared service status; Linux has the signed, read-only
+diagnostic and declared-service preset. Windows Administrator requires an
+explicit owner confirmation in the panel and installs as LocalSystem.
+Linux Administrator and Custom remain separate managed-policy work; do not
+claim unrestricted Linux privilege or Windows signed remote policy support.
+Existing installations are not automatically changed by this selection.
 Windows does not yet support signed remote Policy Manager administration or
 Hub-driven lifecycle updates. Install only on machines you control.
 

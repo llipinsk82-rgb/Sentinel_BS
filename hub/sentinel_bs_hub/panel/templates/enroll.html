@@ -10,11 +10,11 @@
 </header>
 {% if packages %}
 <section class="enroll-card">
-  <h2>1. Choose the operating system</h2>
+  <h2>1. Choose the operating system and permissions</h2>
   <p>Generate an installation command and a one-time enrollment token. Both expire in 10 minutes.</p>
   {% if enrollment_token and platform in packages %}
   <h2>2. Install the agent</h2>
-  <p>Selected system: {{ "Windows x64" if platform == "windows" else "Linux x64" }}</p>
+  <p>Selected system: {{ "Windows x64" if platform == "windows" else "Linux x64" }} · Profile: {{ profile|title }}</p>
   <p>Paste the following command into {{ "PowerShell" if platform == "windows" else "Bash" }} on the computer you control. It downloads and verifies the package, then starts the installer.</p>
   <pre id="{{ platform }}-install-command" class="enroll-command"><code>{{ install_command }}</code></pre>
   <button type="button" class="button-link" data-copy-target="#{{ platform }}-install-command">Copy install command</button>
@@ -30,6 +30,14 @@
       <option value="windows"{% if platform == "windows" %} selected{% endif %}>Windows x64</option>
       <option value="linux"{% if platform == "linux" %} selected{% endif %}>Linux x64</option>
     </select>
+    <label for="profile">Permission profile</label>
+    <select id="profile" name="profile" required>
+      <option value="standard"{% if profile == "standard" %} selected{% endif %}>Standard — bounded operations (recommended)</option>
+      <option value="monitoring"{% if profile == "monitoring" %} selected{% endif %}>Monitoring — diagnostics only</option>
+      <option value="administrator"{% if profile == "administrator" %} selected{% endif %}>Administrator — Windows only</option>
+    </select>
+    <label><input type="checkbox" name="confirm_admin" value="yes"> I explicitly approve unrestricted LocalSystem administration if Administrator is selected.</label>
+    <p class="muted">Linux privileged and custom policies are configured separately. Standard and Monitoring never install Windows LocalSystem.</p>
     <button type="submit" class="button-primary">Generate install command</button>
   </form>
   <details>

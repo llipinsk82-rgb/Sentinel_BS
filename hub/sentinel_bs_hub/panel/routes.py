@@ -23,7 +23,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, DownloadTickets, install_command, load_packages, verified
+from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -672,6 +672,11 @@ def build_panel_app(
             raise HTTPException(status_code=400, detail="agent package unavailable")
         if platform == "legacy" and packages:
             raise HTTPException(status_code=400, detail="choose an agent platform")
+        profile = _one_field(fields, "profile") if "profile" in fields else "standard"
+        if platform in packages and profile not in PROFILES[platform]:
+            raise HTTPException(status_code=400, detail="unsupported installation profile")
+        if platform in packages and profile == "administrator" and fields.get("confirm_admin") != ["yes"]:
+            raise HTTPException(status_code=400, detail="explicit administrator confirmation required")
         if platform in packages and not await asyncio.to_thread(verified, packages[platform]):
             raise HTTPException(status_code=503, detail="agent package integrity failure")
         enrollment_token = service.create_token(ttl_seconds=600)
@@ -684,7 +689,8 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": next_csrf,
                 "enrollment_token": enrollment_token,
-                "install_command": install_command(packages[platform], tickets.issue(packages[platform])) if platform in packages else None,
+                "install_command": install_command(packages[platform], tickets.issue(packages[platform]), profile) if platform in packages else None,
+                "profile": profile,
                 "packages": packages,
                 "platform": platform,
                 "hub_http_url": app.state.policy_security.public_origin or "",
