@@ -65,6 +65,24 @@ try {
     $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
     if ($service.StartMode -ne 'Auto' -or $service.StartName -ne 'NT SERVICE\SentinelBS') { throw 'Wrong SCM startup or account' }
     Test-Agent $hostId
+    # Real SCM recovery test. This script is restricted to a disposable CI runner.
+    $before = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if ($before.State -ne 'Running' -or $before.ProcessId -le 0) { throw 'Missing running test service' }
+    $failedPid = $before.ProcessId
+    Stop-Process -Id $failedPid -Force
+    $recovered = $false
+    for ($i=0; $i -lt 75; $i++) {
+        $after = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+        if ($after.State -eq 'Running' -and $after.ProcessId -gt 0 -and $after.ProcessId -ne $failedPid) {
+            $recovered = $true
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $recovered) { throw 'SCM did not automatically recover from a process crash' }
+    Test-Agent $hostId
+    if ((Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) { throw 'Crash recovery changed identity' }
+    Write-Output 'SCM crash recovery, reconnected identity and live jobs: PASS'
     # A distinct test-only release ID exercises switching without building a second real release.
     $fixture = Join-Path $temp 'upgrade.zip'
     & python -c "import zipfile,json,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED); [(b.writestr(n,json.dumps(dict(json.loads(a.read(n)),release_id='f'*40))) if n=='release.json' else b.writestr(n,a.read(n))) for n in a.namelist()]; b.close(); a.close()" $Bundle $fixture

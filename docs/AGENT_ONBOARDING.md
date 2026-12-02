@@ -79,3 +79,16 @@ the catalog using the current panel hostname merely because its certificate
 works: the existing proxy does not expose agent routes. Reusing panel/MCP
 credentials in downloadable clients is not acceptable. The separately approved machine-facing ingress must expose only the existing enrollment and WebSocket routes plus GET /api/agent-download/linux and /api/agent-download/windows, preserving mTLS/AOP, Cloudflare ACLs, rate limiting, no query strings, and header isolation. Deploy the Hub and matching catalog before activating the new Nginx route. A real installation of both platform packages must pass through
 that endpoint before declaring production ready.
+
+
+## Service recovery
+
+Linux Hub and Agent retry unexpected exits with a 10-second delay and no
+permanent systemd start-rate lockout. An explicit service stop remains a stop.
+Windows SCM recovery restarts the managed SentinelBS service after failures,
+with 5/15/60 second delays, a 24-hour failure-count reset and recovery enabled
+for error exits reported to SCM. Install and upgrade/rollback enforce this
+same recovery baseline. No reboot action, external command or new privilege
+is granted. Existing rotating Windows logs remain limited to four 1 MiB files.
+Network reconnects use the existing agent backoff. Service recovery does not
+replace signed policy rollback or verified OTA.

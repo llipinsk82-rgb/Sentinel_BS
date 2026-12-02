@@ -153,6 +153,14 @@ function Start-Agent {
     Start-Service -Name $Name
     Wait-ServiceState 'Running'
 }
+function Set-AgentRecovery {
+    # Only the managed SentinelBS service. No reboot or external recovery command.
+    $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
+    & $sc failure $Name 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000'
+    if ($LASTEXITCODE -ne 0) { throw 'SCM recovery configuration failed' }
+    & $sc failureflag $Name 1
+    if ($LASTEXITCODE -ne 0) { throw 'SCM non-crash recovery configuration failed' }
+}
 
 function Verify-Release([string]$Root, [string]$ExpectedManifest = '') {
     Assert-NotReparse $Root
@@ -322,6 +330,7 @@ if ($Action -eq 'Install') {
             if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed' }
         }
         Set-PrivateAcl $Identity $sid 'FullControl'
+        Set-AgentRecovery
         Start-Agent
         Set-Service -Name $Name -StartupType Automatic
         Save-State ([pscustomobject]@{ active=$release; previous=$null; ws=$ws; sid=$sid; account=$Account; admin=[bool]$Admin })
@@ -416,6 +425,7 @@ try {
         Set-PrivateAcl $ConfigPath $sid 'Read'
         Set-PrivateAcl $Identity $sid 'FullControl'
     }
+    Set-AgentRecovery
     Start-Agent
     Save-State ([pscustomobject]@{ active=$next; previous=$state.active; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
     if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
