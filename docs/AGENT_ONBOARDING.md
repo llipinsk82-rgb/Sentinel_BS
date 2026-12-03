@@ -154,3 +154,10 @@ missing or a different release is reported. A later healthy target release
 clears the alert. Old or stale telemetry, offline agents, and successful
 installer exit alone never authorize a fleet rollout. This is detection,
 not yet automatic rollback.
+
+
+Windows account-preserving upgrades can supply `-ExpectedReleaseId` with the
+exact published release ID in addition to the trusted raw bundle SHA-256.
+A mismatched release is rejected before switching the service; a previously
+staged exact release may be re-used only after its full manifest verifies.
+This mode does not promote the service account or replace configuration.

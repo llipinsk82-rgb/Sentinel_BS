@@ -87,6 +87,21 @@ try {
     $fixture = Join-Path $temp 'upgrade.zip'
     & python -c "import zipfile,json,sys; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED); [(b.writestr(n,json.dumps(dict(json.loads(a.read(n)),release_id='f'*40))) if n=='release.json' else b.writestr(n,a.read(n))) for n in a.namelist()]; b.close(); a.close()" $Bundle $fixture
     if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture creation failed' }
+    # A forged target ID must be rejected before any service/state change.
+    $oldStateHash = (Get-FileHash -LiteralPath $statePath).Hash
+    $oldProcess = (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'").ProcessId
+    $rejected = $false
+    try {
+        & $installer -Action Upgrade -ExpectedReleaseId ('e'*40) -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
+    } catch {
+        if ($_.Exception.Message -notmatch 'Unexpected target release ID') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or (Get-FileHash -LiteralPath $statePath).Hash -ne $oldStateHash -or
+        (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'").ProcessId -ne $oldProcess -or
+        (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ('SentinelBS\releases\' + ('f'*40))))) {
+        throw 'Rejected release changed managed state'
+    }
     & $installer -Action Upgrade -Admin -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
     $upgraded = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
     $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
@@ -103,6 +118,19 @@ try {
         throw 'Rollback did not preserve release, identity or Admin mode'
     }
     Test-Agent $hostId -Admin
+    # A retry after rollback can re-use the exact verified installed bundle.
+    # Do not promote or otherwise alter the existing account/configuration.
+    $configPath = Join-Path $env:ProgramData 'SentinelBS\config.yaml'
+    $configHash = (Get-FileHash -LiteralPath $configPath).Hash
+    & $installer -Action Upgrade -ExpectedReleaseId ('f'*40) -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
+    $retried = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if ($retried.active.id -ne ('f'*40) -or $retried.account -ne 'LocalSystem' -or
+        (Get-FileHash -LiteralPath $configPath).Hash -ne $configHash -or
+        (Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) {
+        throw 'Exact release retry changed configuration or identity'
+    }
+    Test-Agent $hostId -Admin
+    Write-Output 'Windows target binding and exact release retry: PASS'
     & $installer -Action Uninstall
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Uninstall did not remove SCM registration' }
     if ((Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) { throw 'Uninstall changed identity' }

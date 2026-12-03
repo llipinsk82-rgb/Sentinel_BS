@@ -8,6 +8,8 @@ param(
     [string]$Bundle,
     [ValidatePattern('^[0-9a-fA-F]{64}$')]
     [string]$SHA256,
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string]$ExpectedReleaseId,
     [string]$HubUrl,
     [string]$Config,
     [switch]$Admin,
@@ -18,6 +20,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($Monitoring -and ($Admin -or $Config -or $Action -ne 'Install')) { throw 'Monitoring is an install-only preset and cannot be combined with Admin or Config' }
+if ($ExpectedReleaseId -and ($Action -ne 'Upgrade' -or $Admin -or $Config)) {
+    throw 'ExpectedReleaseId is for account-preserving upgrades only'
+}
 $Name = 'SentinelBS'
 $VirtualAccount = "NT SERVICE\$Name"
 $Account = $(if ($Admin) { 'LocalSystem' } else { $VirtualAccount })
@@ -220,9 +225,20 @@ function Stage-Release {
         $expanded = Join-Path $stage 'expanded'
         Expand-Archive -LiteralPath $zip -DestinationPath $expanded
         $record = Verify-Release $expanded
+        if ($ExpectedReleaseId -and $record.id -cne $ExpectedReleaseId) {
+            throw 'Unexpected target release ID'
+        }
         $target = Join-Path $Releases $record.id
-        if (Test-Path -LiteralPath $target) { throw 'Release already installed; use Rollback where applicable' }
-        Move-Item -LiteralPath $expanded -Destination $target
+        if (Test-Path -LiteralPath $target) {
+            if (-not $ExpectedReleaseId -or $Action -ne 'Upgrade' -or $record.id -eq $state.active.id) {
+                throw 'Release already installed; use Rollback where applicable'
+            }
+            # Retry a previously staged exact bundle, never overwrite another release.
+            $existing = Verify-Release $target $record.manifest
+            if ($existing.id -cne $record.id) { throw 'Existing target release mismatch' }
+        } else {
+            Move-Item -LiteralPath $expanded -Destination $target
+        }
         $record
     } finally {
         # Only the newly created private temporary staging directory.
