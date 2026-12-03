@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 from sentinel_bs_hub.panel.agent_downloads import PLATFORMS, valid_origin
+from sentinel_bs_shared.windows_package import read_windows_package
 from tools.build_release import current_git_sha, ensure_source_matches_release
 
 
@@ -161,6 +162,12 @@ unset enrollment
     catalog = {"release_id": release, "origin": origin, "sha256": {
         "windows": digest(output / win_name), "linux": digest(output / linux_name),
     }}
+    win_payload_hash, win_installer_hash = read_windows_package(
+        output / win_name, catalog["sha256"]["windows"]
+    )
+    if (win_payload_hash != digest(windows)
+            or win_installer_hash != digest(repo / "tools/install_windows.ps1")):
+        raise ValueError("published Windows payload differs from verified inputs")
     (output / "catalog.json").write_text(
         json.dumps(catalog, indent=2) + "\n", encoding="utf-8"
     )
