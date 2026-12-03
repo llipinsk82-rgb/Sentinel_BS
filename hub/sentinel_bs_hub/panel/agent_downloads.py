@@ -10,7 +10,6 @@ import json
 import re
 import os
 import stat
-import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from sentinel_bs_shared.release_runtime import running_release_id
+from sentinel_bs_shared.linux_package import read_linux_archive
 
 DEFAULT_ROOT = Path("/opt/sentinel-bs/agent-downloads")
 PLATFORMS = {"windows": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
@@ -98,50 +98,9 @@ def verified(package: AgentPackage) -> bool:
         return False
 
 def staged_linux_archive_sha256(package: AgentPackage) -> str:
-    """Identify the raw archive inside the exact published Linux installer.
-
-    The outer digest is verified first; neither caller-provided hashes nor
-    installer scripts are trusted as the source of the raw archive digest.
-    """
-    maximum = 256 * 1024 * 1024
-    if package.platform != "linux" or package.path.is_symlink():
+    if package.platform != "linux":
         raise ValueError("invalid Linux package")
-    try:
-        with package.path.open("rb") as stream:
-            size = os.fstat(stream.fileno()).st_size
-            if size <= 0 or size > maximum:
-                raise ValueError("invalid package size")
-            if hashlib.file_digest(stream, "sha256").hexdigest() != package.sha256:
-                raise ValueError("published package integrity failure")
-            stream.seek(0)
-            with tarfile.open(fileobj=stream, mode="r:gz") as archive:
-                seen = set()
-                total = 0
-                digest = None
-                for member in archive:
-                    if (len(seen) >= 16 or member.name in seen
-                            or not member.isfile()
-                            or member.name not in {"agent.tar.gz", "config.yaml",
-                                "config-standard.yaml", "config-admin.yaml",
-                                "install-linux.sh", "README.txt"}):
-                        raise ValueError("unexpected package layout")
-                    seen.add(member.name)
-                    total += member.size
-                    if member.size < 0 or total > maximum:
-                        raise ValueError("invalid package member size")
-                    if member.name == "agent.tar.gz":
-                        if not member.size:
-                            raise ValueError("empty agent archive")
-                        inner = archive.extractfile(member)
-                        if inner is None:
-                            raise ValueError("missing agent archive")
-                        with inner:
-                            digest = hashlib.file_digest(inner, "sha256").hexdigest()
-                if digest is None:
-                    raise ValueError("missing agent archive")
-                return digest
-    except (OSError, tarfile.TarError, EOFError) as exc:
-        raise ValueError("published package unavailable") from exc
+    return read_linux_archive(package.path, package.sha256)
 
 
 class DownloadTickets:

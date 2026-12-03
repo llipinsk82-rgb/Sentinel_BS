@@ -16,6 +16,7 @@ from sentinel_bs_shared.protocol import (
 from . import __version__
 from .config import AgentConfigSnapshot
 from .telemetry import collect_host_telemetry
+from .lifecycle_download import origin_from_ws
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,13 +49,21 @@ class AgentClient:
             capabilities = self.config.capabilities
             capabilities_hash = self.config.capabilities_hash
             config_revision = self.config.revision
+        control_features = ["policy_manager_v1"]
+        if "lifecycle_update" in capabilities:
+            try:
+                origin_from_ws(self.hub_ws_url)
+            except ValueError:
+                pass
+            else:
+                control_features.append("lifecycle_download_v1")
         payload = HelloPayload(
             hostname=self.identity.hostname,
             agent_version=self.identity.agent_version,
             capabilities=capabilities,
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
-            control_features=["policy_manager_v1"],
+            control_features=control_features,
             runtime_config_read=True,
             telemetry=collect_host_telemetry(self.config),
         )

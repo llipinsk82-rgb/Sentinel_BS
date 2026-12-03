@@ -112,7 +112,11 @@ class _Operations:
 class _Lifecycle:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
-        self.update_calls: list[dict[str, str]] = []
+        self.update_calls: list[dict[str, object]] = []
+        self.download_capable = False
+
+    def supports_download(self, host_id: str) -> bool:
+        return self.download_capable
 
     async def revoke_host(self, host_id: str, *, actor: str) -> bool:
         self.calls.append((host_id, actor))
@@ -125,6 +129,7 @@ class _Lifecycle:
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download=None,
     ):
         self.update_calls.append(
             {
@@ -134,6 +139,8 @@ class _Lifecycle:
                 "actor": actor,
             }
         )
+        if download is not None:
+            self.update_calls[-1]["download"] = download
         return object()
 
 
@@ -552,3 +559,26 @@ def test_update_blocks_missing_catalog_and_never_uses_client_checksum(monkeypatc
     assert f"/hosts/{HOST_ID}/update" not in client.get(f"/hosts/{HOST_ID}").text
     assert client.post(f"/hosts/{HOST_ID}/update", data=fields).status_code == 409
     assert not service.update_calls
+
+def test_auto_download_is_explicit_and_staged_fallback_retained(monkeypatch):
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b"*40)
+    client, service = _client()
+    service.download_capable = True
+    page = client.get(f"/hosts/{HOST_ID}")
+    assert "Download automatically (HTTPS)" in page.text
+    fields = {"lifecycle_csrf_token":_csrf(page.text),
+        "confirmation":f"UPDATE {HOST_ID}", "release_id":"b"*40,
+        "update_source":"download"}
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 303
+    grant = service.update_calls[-1]["download"]
+    assert grant.origin == "https://agents.example"
+    assert len(grant.package_sha256) == 64
+    assert "." in grant.ticket
+    assert service.update_calls[-1]["archive_sha256"] == RAW_SHA
+    fields["update_source"] = "staged"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 303
+    assert "download" not in service.update_calls[-1]
+    service.download_capable = False
+    fields["update_source"] = "download"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 409
+    assert len(service.update_calls) == 2

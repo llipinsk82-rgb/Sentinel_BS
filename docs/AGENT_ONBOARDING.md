@@ -128,6 +128,17 @@ The existing owner-only Update Agent form binds its submission to the
 displayed current Hub release. The Hub derives the inner raw archive SHA-256
 from the administrator-published Linux package after verifying its outer
 catalog digest. An outdated form, offline host, absent catalog or corrupt
-package must not dispatch an update. The agent still requires the raw
-archive staged at its documented root-owned mode-0600 path, and an explicitly
-enabled lifecycle_update capability. This is not yet automatic OTA download.
+package must not dispatch an update. The agent requires an explicitly enabled lifecycle_update capability.
+A capable Linux agent that connects over its configured WSS endpoint can
+receive a short-lived package-only download ticket through its authenticated
+session. Its root helper accepts only the HTTPS origin derived from its
+root-owned agent.env, verifies the outer and raw archive SHA-256, stages both
+in a private temporary directory, and invokes the existing verified
+lifecycle installer. The ticket is not saved in the job audit or included
+in the update identity. Downloads have a bounded size and wall-clock timeout;
+redirects and environment proxies are disabled. Older agents, hosts whose
+configured origin does not serve the published package, and network failures
+retain the explicit pre-staged mode. Upgrade Hub first; do not enable
+lifecycle_update on an existing host without an authorized policy change.
+This path does not yet implement Windows OTA, fleet rollout, or automatic
+rollback after a failed reconnect.

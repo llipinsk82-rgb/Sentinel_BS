@@ -1091,3 +1091,30 @@ async def test_linux_admin_profile_direct_helper_and_restricted_profiles(tmp_pat
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_download_ota_requires_existing_local_capability(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    config.write_text("features: {heartbeat: true}")
+    socket_path = tmp_path / "ota.sock"
+    calls = []
+    def fake_update(release_id, archive_sha256, download, *, env_path):
+        assert env_path == config.with_name("agent.env")
+        calls.append((release_id, archive_sha256,download.package_sha256))
+        return release_id
+    monkeypatch.setattr(privileged_module,"apply_downloaded_agent_update",fake_update)
+    server=await serve_privileged_socket(socket_path=socket_path,config_path=config)
+    client=UnixPrivilegedClient(socket_path)
+    request=OperationRequest("lifecycle_update",{"release_id":"a"*40,"archive_sha256":"b"*64,
+        "download":{"origin":"https://agents.example","package_sha256":"c"*64,"ticket":"123."+ "d"*64}})
+    try:
+        denied=await client.execute(request)
+        assert denied.error_code == "policy_denied" and not calls
+        config.write_text("features: {lifecycle_update: true}")
+        result=await client.execute(request)
+        assert result.status is ExecutionStatus.SUCCESS
+        assert calls == [("a"*40,"b"*64,"c"*64)]
+    finally:
+        server.close()
+        await server.wait_closed()

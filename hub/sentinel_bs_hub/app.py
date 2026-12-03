@@ -1007,14 +1007,16 @@ def create_app(
                     connected_host_id = message.host_id
                     negotiated_features = (
                         frozenset({"policy_manager_v1", "runtime_config_read_v1", "runtime_config_save_v1"})
-                        if hello.control_features == ["policy_manager_v1"]
+                        if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
                         and hello.runtime_config_read
                         else (
                             frozenset({"policy_manager_v1"})
-                            if hello.control_features == ["policy_manager_v1"]
+                            if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
                             else frozenset()
                         )
                     )
+                    if hello.control_features == ["policy_manager_v1", "lifecycle_download_v1"] and "lifecycle_update" in hello.capabilities:
+                        negotiated_features |= {"lifecycle_download_v1"}
                     if hello.control_features in (["windows_runtime_config_v1"], ["windows_runtime_config_v1", "windows_runtime_config_save_v1"]):
                         negotiated_features = frozenset({"windows_runtime_config_v1", "runtime_config_read_v1"})
                         if "windows_runtime_config_save_v1" in hello.control_features:

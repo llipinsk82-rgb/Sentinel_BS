@@ -14,7 +14,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
 from sentinel_bs_shared.policy_crypto import (
     PolicyApplyAuthorizationV1,
     PolicyApplyAuthorizationV2,
@@ -31,6 +31,7 @@ from sentinel_bs_shared.release_runtime import current_release_id
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
 from .lifecycle_update import LifecycleUpdateError, apply_staged_agent_update
+from .lifecycle_download import apply_downloaded_agent_update
 from .policy import PolicyDenied
 from .policy_trust import (
     DEFAULT_TRUST_DIR,
@@ -474,14 +475,22 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
             return _failure("policy_denied", stderr=str(exc), started=started)
         release_id = request.args.get("release_id")
         archive_sha256 = request.args.get("archive_sha256")
-        if set(request.args) != {"release_id", "archive_sha256"}:
+        if set(request.args) not in ({"release_id", "archive_sha256"}, {"release_id", "archive_sha256", "download"}):
             return _failure("invalid_request", started=started)
         try:
-            updated_release = await asyncio.to_thread(
-                apply_staged_agent_update,
-                release_id,
-                archive_sha256,
-            )
+            if "download" in request.args:
+                try:
+                    download = LifecycleDownloadV1.model_validate(request.args["download"])
+                except ValueError:
+                    return _failure("invalid_request", started=started)
+                updated_release = await asyncio.to_thread(
+                    apply_downloaded_agent_update, release_id, archive_sha256, download,
+                    env_path=config_path.with_name("agent.env"),
+                )
+            else:
+                updated_release = await asyncio.to_thread(
+                    apply_staged_agent_update, release_id, archive_sha256,
+                )
         except LifecycleUpdateError as exc:
             error_code = str(exc) or "lifecycle_update_failed"
             return _failure(error_code, started=started)

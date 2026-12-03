@@ -17,6 +17,7 @@ from starlette.templating import Jinja2Templates
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path
 from sentinel_bs_shared.release_runtime import running_release_id
+from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
@@ -157,6 +158,8 @@ class EnrollmentIssuer(Protocol):
 class HostLifecycle(Protocol):
     async def revoke_host(self, host_id: str, *, actor: str) -> bool: ...
 
+    def supports_download(self, host_id: str) -> bool: ...
+
     async def update_host(
         self,
         host_id: str,
@@ -164,6 +167,7 @@ class HostLifecycle(Protocol):
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download: LifecycleDownloadV1 | None = None,
     ): ...
 
 
@@ -734,6 +738,7 @@ def build_panel_app(
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
         lifecycle_can_update = False
+        lifecycle_can_download = False
         restart_csrf_token = ""
         restart_can_run = False
         lifecycle_update_release_id = running_release_id()
@@ -773,6 +778,9 @@ def build_panel_app(
                 and package.release_id == lifecycle_update_release_id
                 and agent_release_id != lifecycle_update_release_id
             )
+            lifecycle_can_download = lifecycle_can_update and bool(
+                getattr(app.state.lifecycle_service, "supports_download", lambda _host: False)(host_id)
+            )
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
@@ -789,6 +797,7 @@ def build_panel_app(
                 ),
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
+                "lifecycle_can_download": lifecycle_can_download,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
                 "restart_can_run": restart_can_run,
@@ -909,11 +918,23 @@ def build_panel_app(
         if running_release_id() != release_id or load_packages(agent_download_root).get("linux") != package:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
         try:
+            kwargs = {}
+            can_download = bool(getattr(service, "supports_download", lambda _host: False)(host_id))
+            source = _one_field(fields, "update_source") if "update_source" in fields else ("download" if can_download else "staged")
+            if source not in {"download", "staged"}:
+                raise HTTPException(status_code=400, detail="invalid update source")
+            if source == "download" and not can_download:
+                raise HTTPException(status_code=409, detail="agent no longer supports automatic download")
+            if source == "download":
+                kwargs["download"] = LifecycleDownloadV1(
+                    origin=package.origin, package_sha256=package.sha256, ticket=tickets.issue(package),
+                )
             await service.update_host(
                 host_id,
                 release_id=release_id,
                 archive_sha256=archive_sha256,
                 actor=actor,
+                **kwargs,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc

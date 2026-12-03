@@ -48,11 +48,22 @@
 <section id="lifecycle" class="stack lifecycle-stack">
   <div class="notice warning">
     <strong>Update Agent release</strong>
-    <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. The deterministic archive must already be staged on the host.</p>
+    <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. {% if lifecycle_can_download %}The agent can download the published package from its pinned HTTPS endpoint.{% else %}The deterministic archive must already be staged on the host.{% endif %}</p>
     <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update" novalidate>
       <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
       <input type="hidden" name="release_id" value="{{ lifecycle_update_release_id }}">
-      <p>The archive checksum is derived from the published, verified Linux package. This update still requires a pre-staged raw archive.</p>
+      <p>The archive checksum is derived from the published, verified Linux package.</p>
+      {% if lifecycle_can_download %}
+      <label>Package source
+        <select name="update_source">
+          <option value="download">Download automatically (HTTPS)</option>
+          <option value="staged">Use pre-staged raw archive</option>
+        </select>
+      </label>
+      {% else %}
+      <input type="hidden" name="update_source" value="staged">
+      <p>This update requires a pre-staged raw archive.</p>
+      {% endif %}
       <label>Type <code>UPDATE {{ view.host.host_id }}</code> to confirm
         <input name="confirmation" placeholder="UPDATE {{ view.host.host_id }}" autocomplete="off" required>
       </label>

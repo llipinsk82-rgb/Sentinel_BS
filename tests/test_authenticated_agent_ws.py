@@ -678,3 +678,19 @@ def test_pre_authentication_hello_size_limit(tmp_path, monkeypatch):
             headers={"Authorization": f"Bearer {host.credential}"},
             message=_hello(host.host_id, hostname="a" * 2048)) == 1008
     assert storage.get_host(host.host_id).status is HostStatus.OFFLINE
+
+
+def test_linux_ota_negotiation_preserves_policy_handshake(tmp_path):
+    app, _, identity, _ = _app_and_two_hosts(tmp_path)
+    hello = Envelope.new(MessageType.HELLO,host_id=identity.host_id,payload=HelloPayload(
+        hostname="linux-fixture",agent_version="0.1.0",capabilities=["heartbeat","lifecycle_update"],
+        capabilities_hash="fixture",config_revision=1,
+        control_features=["policy_manager_v1","lifecycle_download_v1"],runtime_config_read=True
+    ).model_dump())
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws",headers={"Authorization":"Bearer "+identity.credential}) as ws:
+            ws.send_text(hello.model_dump_json())
+            pong = Envelope.model_validate_json(ws.receive_text())
+            assert pong.payload["control_features"] == ["policy_manager_v1"]
+            assert app.state.sessions.supports(identity.host_id,"lifecycle_download_v1")
+            assert app.state.sessions.supports(identity.host_id,"runtime_config_save_v1")

@@ -9,7 +9,7 @@ from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
 
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
@@ -82,6 +82,9 @@ class HostLifecycleService:
             )
         return changed
 
+    def supports_download(self, host_id: str) -> bool:
+        return self.sessions.supports(host_id, "lifecycle_download_v1")
+
     async def update_host(
         self,
         host_id: str,
@@ -89,6 +92,7 @@ class HostLifecycleService:
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download: LifecycleDownloadV1 | None = None,
     ):
         if self.jobs is None:
             raise RuntimeError("lifecycle update unavailable")
@@ -98,14 +102,19 @@ class HostLifecycleService:
             raise ValueError("invalid archive sha256")
         if self.storage.get_host(host_id) is None:
             raise KeyError(host_id)
+        args = {"release_id": release_id, "archive_sha256": archive_sha256}
+        key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
+        if download is not None:
+            if not self.supports_download(host_id):
+                raise ValueError("host download unavailable")
+            args["download"] = download.model_dump()
+            key += "-download-" + download.package_sha256[:12]
         return await self.jobs.submit(
             host_id,
             "lifecycle_update",
-            {"release_id": release_id, "archive_sha256": archive_sha256},
+            args,
             actor=actor,
             timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
-            idempotency_key=(
-                f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
-            ),
+            idempotency_key=key,
             retry_terminal_failures=True,
         )
