@@ -51,9 +51,8 @@
     <p>Target Hub release: <code>{{ lifecycle_update_release_id }}</code>. The deterministic archive must already be staged on the host.</p>
     <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update" novalidate>
       <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
-      <label>Pre-staged archive SHA-256
-        <input name="archive_sha256" autocomplete="off" spellcheck="false" required>
-      </label>
+      <input type="hidden" name="release_id" value="{{ lifecycle_update_release_id }}">
+      <p>The archive checksum is derived from the published, verified Linux package. This update still requires a pre-staged raw archive.</p>
       <label>Type <code>UPDATE {{ view.host.host_id }}</code> to confirm
         <input name="confirmation" placeholder="UPDATE {{ view.host.host_id }}" autocomplete="off" required>
       </label>

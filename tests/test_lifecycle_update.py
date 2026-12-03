@@ -11,6 +11,18 @@ from sentinel_bs_agent.lifecycle_update import LifecycleUpdateError, apply_stage
 from tools.sentinel_bs_release import create_archive, verify_manifest, write_manifest
 
 
+@pytest.fixture(autouse=True)
+def isolated_systemd_units(tmp_path, monkeypatch):
+    # Installer rollback tests must never inspect or rewrite live host units,
+    # including when invoked as root in CI or on an administrative sandbox.
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+    unit_dir = tmp_path / "isolated-systemd"
+    unit_dir.mkdir()
+    for name in lifecycle_module._AGENT_UNIT_NAMES:
+        (unit_dir / name).write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    monkeypatch.setattr(lifecycle_module, "_SYSTEMD_UNIT_DIR", unit_dir)
+
+
 def _staged_archive(tmp_path: Path, release_id: str) -> tuple[Path, str]:
     root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
     root.mkdir()

@@ -19,11 +19,12 @@ from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, n
 from sentinel_bs_shared.release_runtime import running_release_id
 
 from ..audit import AuditEvent
+from ..broker import JobDispatchError
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, verified
+from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -762,10 +763,14 @@ def build_panel_app(
             agent_release_id = (
                 telemetry.get("release_id") if isinstance(telemetry, dict) else None
             )
+            package = load_packages(agent_download_root).get("linux")
             lifecycle_can_update = (
-                isinstance(capabilities, list)
+                host.get("status") == "online"
+                and isinstance(capabilities, list)
                 and "lifecycle_update" in capabilities
                 and lifecycle_update_release_id is not None
+                and package is not None
+                and package.release_id == lifecycle_update_release_id
                 and agent_release_id != lifecycle_update_release_id
             )
         return _TEMPLATES.TemplateResponse(
@@ -878,22 +883,31 @@ def build_panel_app(
         confirmation = _one_field(fields, "confirmation")
         if confirmation != f"UPDATE {host_id}":
             raise HTTPException(status_code=400, detail="confirmation required")
-        archive_sha256 = _one_field(fields, "archive_sha256")
-        if len(archive_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in archive_sha256):
-            raise HTTPException(status_code=400, detail="invalid archive sha256")
+        requested_release = _one_field(fields, "release_id")
         release_id = running_release_id()
-        if release_id is None:
-            raise HTTPException(status_code=409, detail="hub release unavailable")
+        if release_id is None or requested_release != release_id:
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
         capabilities = host.get("capabilities")
+        telemetry = host.get("telemetry")
         if (
-            str(host.get("status") or "") in {"disabled", "revoked"}
+            host.get("status") != "online"
             or not isinstance(capabilities, list)
             or "lifecycle_update" not in capabilities
+            or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
         ):
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
+        package = load_packages(agent_download_root).get("linux")
+        if package is None or package.release_id != release_id:
+            raise HTTPException(status_code=409, detail="published Linux release unavailable")
+        try:
+            archive_sha256 = await asyncio.to_thread(staged_linux_archive_sha256, package)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="published release integrity failure") from exc
+        if running_release_id() != release_id or load_packages(agent_download_root).get("linux") != package:
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
         try:
             await service.update_host(
                 host_id,
@@ -903,6 +917,8 @@ def build_panel_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc
+        except JobDispatchError as exc:
+            raise HTTPException(status_code=409, detail="host unavailable for update") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid lifecycle update") from exc
         return RedirectResponse(

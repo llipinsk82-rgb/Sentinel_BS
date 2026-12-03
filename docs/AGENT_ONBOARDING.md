@@ -120,3 +120,14 @@ through this path; no service account or ACL escalation is performed.
 This is the existing owner-authorized runtime configuration path, not
 signed/root-attested Policy Manager. Older Windows agents need an upgrade
 before these features appear. The ten public MCP tools stay unchanged.
+
+
+## Staged Linux lifecycle update
+
+The existing owner-only Update Agent form binds its submission to the
+displayed current Hub release. The Hub derives the inner raw archive SHA-256
+from the administrator-published Linux package after verifying its outer
+catalog digest. An outdated form, offline host, absent catalog or corrupt
+package must not dispatch an update. The agent still requires the raw
+archive staged at its documented root-owned mode-0600 path, and an explicitly
+enabled lifecycle_update capability. This is not yet automatic OTA download.
