@@ -21,6 +21,8 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
+from ..update_verification import verify_update
+from datetime import UTC, datetime
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
@@ -786,6 +788,7 @@ def build_panel_app(
             "host_detail.html",
             {
                 "view": view,
+                "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),
                 "owner_actions": owner_actions,
                 "nav_policy_features": (
                     _nav_policy_features(await _trusted_policy_snapshot(host_id))
@@ -1741,7 +1744,9 @@ def build_panel_app(
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
         )
-        return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {"view": view})
+        return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {
+            "view": view, "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),
+        })
 
     @app.get("/fragments/activity", response_class=HTMLResponse)
     async def activity_fragment(request: Request):

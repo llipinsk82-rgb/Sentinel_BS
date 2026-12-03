@@ -142,3 +142,15 @@ retain the explicit pre-staged mode. Upgrade Hub first; do not enable
 lifecycle_update on an existing host without an authorized policy change.
 This path does not yet implement Windows OTA, fleet rollout, or automatic
 rollback after a failed reconnect.
+
+
+### Update verification
+
+The last lifecycle operation is displayed separately from its verification.
+A successful installer result is provisional until post-install telemetry
+reports the exact target release and the host is online with fresh telemetry.
+After 120 seconds, the health monitor raises an alert if confirmation is
+missing or a different release is reported. A later healthy target release
+clears the alert. Old or stale telemetry, offline agents, and successful
+installer exit alone never authorize a fleet rollout. This is detection,
+not yet automatic rollback.

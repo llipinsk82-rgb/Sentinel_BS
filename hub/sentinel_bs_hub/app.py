@@ -333,7 +333,7 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
-    health_monitor = HealthMonitor(storage, jobs.audit, registry)
+    health_monitor = HealthMonitor(storage, jobs.audit, registry, jobs=jobs.store)
     lifecycle_disconnect_tasks: set[asyncio.Task[object]] = set()
 
     async def _retry_lifecycle_disconnect_finalization(

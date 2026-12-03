@@ -7,16 +7,18 @@ import logging
 from uuid import uuid4
 
 from .audit import AuditEvent
+from .update_verification import verify_update
 
 _LOG = logging.getLogger(__name__)
 _STALE = timedelta(seconds=60)
 
 
 class HealthMonitor:
-    def __init__(self, storage, audit, registry, *, now_fn=None):
+    def __init__(self, storage, audit, registry, *, jobs=None, now_fn=None):
         self.storage = storage
         self.audit = audit
         self.registry = registry
+        self.jobs = jobs
         self._now = now_fn or (lambda: datetime.now(UTC))
         with storage.connect() as connection:
             connection.execute("""
@@ -40,6 +42,10 @@ class HealthMonitor:
     def check(self):
         now = self._now()
         hosts = self.registry.public_hosts()
+        updates = {} if self.jobs is None else {
+            host["host_id"]: self.jobs.latest_lifecycle_update(host["host_id"])
+            for host in hosts
+        }
         with self.storage.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             active = {(r["host_id"], r["alert_key"]): dict(r)
@@ -75,6 +81,13 @@ class HealthMonitor:
                         if hid == host_id:
                             observe(hid,key,row["kind"],None)
                     continue
+                if self.jobs is not None:
+                    verification = verify_update(host, updates.get(host_id), now=now)
+                    if verification.state in {"unconfirmed", "mismatch"}:
+                        observe(host_id, "update-verification", "update", verification.detail)
+                    elif verification.state == "verified":
+                        observe(host_id, "update-verification", "update", None)
+                    # A pending/retried update and missing data cannot resolve a prior alert.
                 last_seen = host.get("last_seen_at")
                 if status != "reconnecting" and isinstance(last_seen, datetime):
                     stale = now-last_seen >= _STALE

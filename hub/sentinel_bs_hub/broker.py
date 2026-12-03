@@ -778,6 +778,9 @@ class JobBroker:
     def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]:
         return self.store.list_recent(host_id=host_id, limit=limit)
 
+    def latest_lifecycle_update(self, host_id: str) -> JobRecord | None:
+        return self.store.latest_lifecycle_update(host_id)
+
     def _job_for_message(self, message: Envelope, expected: MessageType) -> JobRecord:
         if message.message_type is not expected or not message.job_id:
             raise JobProtocolError(f"expected {expected.value} with job_id")
