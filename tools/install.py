@@ -335,8 +335,8 @@ def _agent_policy_transaction_lock(root: Path):
             os.close(dir_fd)
 
 
-def _run(command: Sequence[str], *, env: dict[str, str] | None = None) -> None:
-    subprocess.run(list(command), check=True, env=env)
+def _run(command: Sequence[str], *, env: dict[str, str] | None = None, umask: int = -1) -> None:
+    subprocess.run(list(command), check=True, env=env, umask=umask)
 
 
 def _ensure_system_user(name: str) -> None:
@@ -557,7 +557,10 @@ def _default_venv_builder(release_dir: Path) -> None:
     venv = release_dir / "venv"
     clean_env = os.environ.copy()
     clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    _run([str(runtime_python), "-m", "venv", str(venv)], env=clean_env)
+    # systemd/breakglass callers may use umask 077 for private state.
+    # The installed code must remain readable by the unprivileged service.
+    # Limit this change to the two runtime-building subprocesses.
+    _run([str(runtime_python), "-m", "venv", str(venv)], env=clean_env, umask=0o022)
     pip = venv / "bin/pip"
     _run(
         [
@@ -569,6 +572,7 @@ def _default_venv_builder(release_dir: Path) -> None:
             "sentinel-bs",
         ],
         env=clean_env,
+        umask=0o022,
     )
 
 
@@ -1024,7 +1028,12 @@ def install_release(
     release_id = validate_release_id(manifest["release_id"])
 
     releases = _under(root, "/opt/sentinel-bs/releases")
-    releases.mkdir(parents=True, exist_ok=True)
+    # New release-store directories contain code, not private state. Preserve
+    # existing directory modes, but do not inherit a private caller umask.
+    for directory in (releases.parent.parent, releases.parent, releases):
+        if not directory.exists():
+            directory.mkdir(parents=True, mode=0o755)
+            directory.chmod(0o755)
     release_dir = releases / release_id
     if release_dir.exists():
         raise InstallError("release already installed")

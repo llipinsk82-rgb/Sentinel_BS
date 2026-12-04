@@ -11,6 +11,18 @@ from sentinel_bs_agent.lifecycle_update import LifecycleUpdateError, apply_stage
 from tools.sentinel_bs_release import create_archive, verify_manifest, write_manifest
 
 
+@pytest.fixture(autouse=True)
+def isolated_systemd_units(tmp_path, monkeypatch):
+    # Installer rollback tests must never inspect or rewrite live host units,
+    # including when invoked as root in CI or on an administrative sandbox.
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+    unit_dir = tmp_path / "isolated-systemd"
+    unit_dir.mkdir()
+    for name in lifecycle_module._AGENT_UNIT_NAMES:
+        (unit_dir / name).write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    monkeypatch.setattr(lifecycle_module, "_SYSTEMD_UNIT_DIR", unit_dir)
+
+
 def _staged_archive(tmp_path: Path, release_id: str) -> tuple[Path, str]:
     root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
     root.mkdir()
@@ -454,3 +466,22 @@ def test_installer_nonzero_restores_units_and_removes_unselected_partial_release
 
     assert unit.read_text(encoding="utf-8") == "old-unit\n"
     assert not partial_root.exists()
+
+
+def test_default_update_arms_guard_before_installer_and_aborts_unselected(tmp_path,monkeypatch):
+    import sentinel_bs_agent.lifecycle_update as lifecycle_module
+    from sentinel_bs_agent import rollback_guard
+    release="b"*40
+    _,sha=_staged_archive(tmp_path,release)
+    monkeypatch.setattr(lifecycle_module,"current_release_id",lambda:"a"*40)
+    calls=[]
+    monkeypatch.setattr(rollback_guard,"arm",lambda target:(calls.append(("arm",target)) or "c"*32))
+    monkeypatch.setattr(rollback_guard,"abort_unselected",lambda nonce:calls.append(("abort",nonce)))
+    def fail(source):
+        calls.append(("install",source.name))
+        raise LifecycleUpdateError("installer_failed")
+    monkeypatch.setattr(lifecycle_module,"_default_installer_runner",fail)
+    with pytest.raises(LifecycleUpdateError,match="installer_failed"):
+        apply_staged_agent_update(release,sha,staging_dir=tmp_path,expected_uid=os.geteuid(),expected_gid=os.getegid())
+    assert [c[0] for c in calls]==["arm","install","abort"]
+    assert calls[0][1]==release and calls[-1][1]=="c"*32

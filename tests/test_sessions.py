@@ -136,3 +136,21 @@ async def test_session_removal_callback_runs_for_close_and_send_failure() -> Non
         ("close-host", close_handle.generation),
         ("fail-host", fail_handle.generation),
     ]
+
+
+@pytest.mark.asyncio
+async def test_windows_config_session_cannot_send_posix_documents():
+    from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+    from sentinel_bs_shared.policy_control import AgentConfigV1
+    sessions = AgentSessionRegistry()
+    windows = _RecordingWebSocket()
+    linux = _RecordingWebSocket()
+    read_only = _RecordingWebSocket()
+    sessions.connect("win",windows,control_features=frozenset({"windows_runtime_config_v1","runtime_config_read_v1","runtime_config_save_v1"}))
+    sessions.connect("linux",linux,control_features=frozenset({"runtime_config_read_v1","runtime_config_save_v1"}))
+    sessions.connect("readonly",read_only,control_features=frozenset({"windows_runtime_config_v1","runtime_config_read_v1"}))
+    native = WindowsRuntimeConfigV1(yaml_text="agent: {}")
+    for host,config in [("win",AgentConfigV1()),("linux",native),("readonly",native)]:
+        with pytest.raises(SessionUnavailable):
+            await sessions.save_runtime_config(host,expected_config_digest="a"*64,config=config)
+    assert not windows.sent and not linux.sent and not read_only.sent

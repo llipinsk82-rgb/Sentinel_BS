@@ -3,6 +3,9 @@ Description=Sentinel_BS Host Agent
 After=network-online.target sentinel-bs-privileged.socket
 Wants=network-online.target sentinel-bs-privileged.socket
 
+# Keep retrying after transient outages; a 10s delay bounds the restart rate.
+StartLimitIntervalSec=0
+
 [Service]
 Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
@@ -10,8 +13,8 @@ User=sentinel-bs-agent
 Group=sentinel-bs-agent
 EnvironmentFile=-/etc/sentinel-bs/agent.env
 ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-agent run --identity-path /etc/sentinel-bs/identity.json --config-path /etc/sentinel-bs/config.yaml
-Restart=on-failure
-RestartSec=2
+Restart=always
+RestartSec=10
 NoNewPrivileges=yes
 # Shared host /tmp is required: host_edit and host_read must see the same files.
 PrivateTmp=no

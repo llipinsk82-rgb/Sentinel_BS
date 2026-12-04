@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
 
 PolicyDomain = Literal[
     "commands",
@@ -38,7 +39,7 @@ class PolicyPanelSnapshot:
     read_only_reason: str | None
     state: str = "ready"
     active_apply_id: str | None = None
-    config: AgentConfigV1 | None = None
+    config: AgentConfigV1 | WindowsRuntimeConfigV1 | None = None
     runtime_config_unattested: bool = False
     rollback_source_review_id: str | None = None
 

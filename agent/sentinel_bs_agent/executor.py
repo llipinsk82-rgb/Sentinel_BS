@@ -18,7 +18,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
 
 from .policy import LocalPolicy, PolicyDenied
 
@@ -159,8 +159,14 @@ class OperationExecutor:
         self, request: OperationRequest, started: float
     ) -> ExecutionResult:
         self.policy.require_capability("lifecycle_update")
-        if set(request.args) != {"release_id", "archive_sha256"}:
-            raise ValueError("lifecycle_update requires release_id and archive_sha256")
+        if set(request.args) not in ({"release_id", "archive_sha256"}, {"release_id", "archive_sha256", "download"}):
+            raise ValueError("invalid lifecycle update arguments")
+        forwarded = dict(request.args)
+        if "download" in forwarded:
+            try:
+                forwarded["download"] = LifecycleDownloadV1.model_validate(forwarded["download"]).model_dump()
+            except ValueError:
+                raise ValueError("invalid lifecycle download") from None
         release_id = request.args.get("release_id")
         archive_sha256 = request.args.get("archive_sha256")
         if (
@@ -182,7 +188,7 @@ class OperationExecutor:
         return await self.privileged_client.execute(
             OperationRequest(
                 operation="lifecycle_update",
-                args={"release_id": release_id, "archive_sha256": archive_sha256},
+                args=forwarded,
                 timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             )
         )

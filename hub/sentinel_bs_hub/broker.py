@@ -47,7 +47,16 @@ _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
         "release_manifest_invalid",
         "release_id_mismatch",
         "archive_hash_mismatch",
+        "download_origin_denied",
+        "download_failed",
+        "download_size_invalid",
+        "download_timeout",
+        "download_hash_mismatch",
+        "download_layout_invalid",
         "running_release_unknown",
+        "rollback_guard_unavailable",
+        "rollback_guard_pending",
+        "windows_handoff_unavailable",
         "installer_unavailable",
         "dispatch_not_sent",
     }
@@ -610,8 +619,13 @@ class JobBroker:
         idempotency_key: str | None = None,
         retry_terminal_failures: bool = False,
     ) -> JobRecord:
+        digest_args = args
+        if operation == "lifecycle_update" and isinstance(args.get("download"), dict):
+            # Short-lived authorization is not part of the stable update identity.
+            # The pinned origin and both archive hashes remain bound.
+            digest_args = {**args, "download": {k: v for k, v in args["download"].items() if k != "ticket"}}
         request_digest = hashlib.sha256(
-            json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            json.dumps(digest_args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         ).hexdigest()
         if idempotency_key is not None:
             try:
@@ -766,6 +780,9 @@ class JobBroker:
 
     def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]:
         return self.store.list_recent(host_id=host_id, limit=limit)
+
+    def latest_lifecycle_update(self, host_id: str) -> JobRecord | None:
+        return self.store.latest_lifecycle_update(host_id)
 
     def _job_for_message(self, message: Envelope, expected: MessageType) -> JobRecord:
         if message.message_type is not expected or not message.job_id:

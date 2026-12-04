@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Alerts · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">Health</p><h1>Alerts</h1></div></header>
+<p class="muted">Checks run every 30 seconds after a 60-second startup grace period. Missing telemetry does not imply recovery. Refresh this page to see new checks.</p>
+<h2>Active alerts</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Host</th><th>Category</th><th>Issue</th><th>First observed (UTC)</th></tr></thead>
+<tbody>{% for alert in alerts %}<tr>
+<td><a href="{{ panel_base }}/hosts/{{ alert.host_id }}">{{ host_names.get(alert.host_id, alert.host_id) }}</a></td>
+<td>{{ alert.kind }}</td><td>{{ alert.detail }}</td><td>{{ alert.first_seen }}</td>
+</tr>{% else %}<tr><td colspan="4">No active alerts recorded.</td></tr>{% endfor %}</tbody>
+</table></div>
+<h2>Recent health events</h2>
+{% include "partials/audit_table.html" %}
+<h2>Recent unsuccessful agent updates</h2>
+{% with rows=update_failures %}{% include "partials/audit_table.html" %}{% endwith %}
+{% endblock %}

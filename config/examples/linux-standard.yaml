@@ -1,0 +1,29 @@
+# Standard signed Linux profile: diagnostic commands, bounded read access,
+# and explicitly declared service status. No unrestricted root or shell.
+allowed_commands:
+  - hostname
+  - uptime
+  - free
+  - df
+  - command: journalctl
+    allowed_subcommands: ['-u sentinel-bs-agent.service -n']
+file_ops:
+  paths:
+    - path: /var/log
+      access: r
+    - path: /etc/sentinel-bs/config.yaml
+      access: r
+services:
+  sentinel-agent:
+    unit: sentinel-bs-agent.service
+    actions: [status, is-active, is-enabled]
+features:
+  heartbeat: true
+  exec: true
+  files: true
+  services: true
+  git: false
+  script_run: false
+limits:
+  max_timeout_seconds: 120
+  max_parallel_jobs: 2

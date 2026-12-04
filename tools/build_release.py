@@ -69,7 +69,8 @@ def export_source_snapshot(repo_root: Path, release_id: str, destination: Path) 
     if destination.exists():
         raise RuntimeError("source snapshot destination already exists")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(prefix="sentinel-bs-source-", suffix=".tar") as archive:
+    with tempfile.TemporaryDirectory(prefix="sentinel-bs-source-") as temporary:
+        archive = Path(temporary) / "source.tar"
         subprocess.run(
             [
                 "git",
@@ -78,13 +79,13 @@ def export_source_snapshot(repo_root: Path, release_id: str, destination: Path) 
                 "archive",
                 "--format=tar",
                 "--output",
-                archive.name,
+                str(archive),
                 release_id,
             ],
             check=True,
         )
         destination.mkdir()
-        with tarfile.open(archive.name, "r:") as tar:
+        with tarfile.open(str(archive), "r:") as tar:
             tar.extractall(destination, filter="data")
     return destination
 

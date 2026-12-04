@@ -9,10 +9,12 @@ from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS
+from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
 
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
+from .jobs import FINAL_JOB_STATUSES
+from .update_verification import verify_update
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
 
@@ -82,6 +84,16 @@ class HostLifecycleService:
             )
         return changed
 
+    def download_platform(self, host_id: str) -> str | None:
+        if self.sessions.supports(host_id,"windows_lifecycle_download_v1"):
+            return "windows"
+        if self.sessions.supports(host_id,"lifecycle_download_v1"):
+            return "linux"
+        return None
+
+    def supports_download(self, host_id: str) -> bool:
+        return self.download_platform(host_id) is not None
+
     async def update_host(
         self,
         host_id: str,
@@ -89,6 +101,8 @@ class HostLifecycleService:
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download: LifecycleDownloadV1 | None = None,
+        attempt_key: str | None = None,
     ):
         if self.jobs is None:
             raise RuntimeError("lifecycle update unavailable")
@@ -96,16 +110,43 @@ class HostLifecycleService:
             raise ValueError("invalid release id")
         if re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
             raise ValueError("invalid archive sha256")
-        if self.storage.get_host(host_id) is None:
+        host = self.storage.get_host(host_id)
+        if host is None:
             raise KeyError(host_id)
+        args = {"release_id": release_id, "archive_sha256": archive_sha256}
+        key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
+        if download is not None:
+            if not self.supports_download(host_id):
+                raise ValueError("host download unavailable")
+            args["download"] = download.model_dump()
+            key += "-download-" + download.package_sha256[:12]
+        if attempt_key is not None:
+            # A rollout attempt has its own persistent idempotency identity.
+            key = attempt_key
+        else:
+            latest = getattr(self.jobs,"latest_lifecycle_update",lambda _id:None)(host_id)
+            if latest is not None:
+                same_target = (latest.args_summary.get("release_id") == release_id
+                               and latest.args_summary.get("archive_sha256") == archive_sha256)
+                if latest.status not in FINAL_JOB_STATUSES:
+                    if same_target:
+                        return latest
+                    raise ValueError("another lifecycle update is active")
+                verification = verify_update(
+                    {"host_id":host_id,"status":host.status.value,"telemetry":host.telemetry,
+                     "telemetry_updated_at":host.telemetry_updated_at}, latest,now=self._now())
+                if same_target and verification.state in {"mismatch", "failed"}:
+                    # An explicit retry after a failed attempt/rollback needs
+                    # a new identity even when an earlier attempt succeeded.
+                    key += "-after-" + latest.job_id
+                elif same_target and verification.state in {"awaiting", "unconfirmed", "not_current", "verified"}:
+                    return latest
         return await self.jobs.submit(
             host_id,
             "lifecycle_update",
-            {"release_id": release_id, "archive_sha256": archive_sha256},
+            args,
             actor=actor,
             timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
-            idempotency_key=(
-                f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
-            ),
-            retry_terminal_failures=True,
+            idempotency_key=key,
+            retry_terminal_failures=attempt_key is None,
         )

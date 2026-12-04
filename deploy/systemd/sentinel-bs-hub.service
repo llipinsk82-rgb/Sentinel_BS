@@ -3,6 +3,9 @@ Description=Sentinel_BS Hub
 After=network-online.target
 Wants=network-online.target
 
+# Keep retrying after transient outages; a 10s delay bounds the restart rate.
+StartLimitIntervalSec=0
+
 [Service]
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=-/etc/sentinel-bs/hub.env
@@ -10,8 +13,8 @@ Type=simple
 User=sentinel-bs-hub
 Group=sentinel-bs-hub
 ExecStart=/opt/sentinel-bs/current/venv/bin/sentinel-bs-hub serve --db /var/lib/sentinel-bs/hub.db
-Restart=on-failure
-RestartSec=2
+Restart=always
+RestartSec=10
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes

@@ -10,19 +10,26 @@ from typing import Protocol, Sequence
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path
 from sentinel_bs_shared.release_runtime import running_release_id
+from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
+from sentinel_bs_shared.windows_package import read_windows_package
 
 from ..audit import AuditEvent
+from ..broker import JobDispatchError
+from ..update_verification import verify_update
+from ..fleet_rollout import RolloutError
+from datetime import UTC, datetime
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
+from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -49,6 +56,8 @@ from .operations import (
     parse_payload,
     verify_operations_csrf,
 )
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+
 from .policy_views import (
     POLICY_DOMAINS,
     PolicyApplyView,
@@ -67,6 +76,8 @@ def _template_context(request: Request) -> dict[str, object]:
         "policy_available": getattr(request.app.state, "policy_backend", None) is not None,
         "lifecycle_available": getattr(request.app.state, "lifecycle_service", None) is not None,
         "enrollment_available": getattr(request.app.state, "enrollment_service", None) is not None,
+        "health_alerts_available": getattr(request.app.state, "health_monitor", None) is not None,
+        "rollout_available": getattr(request.app.state, "rollout_service", None) is not None and _owner_actions_allowed(request),
     }
 
 
@@ -107,7 +118,7 @@ class ScopedPolicyConstraints:
         return tuple(sorted({action for _, _, actions in self.service_rules for action in actions}))
 
 
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -149,8 +160,20 @@ class EnrollmentIssuer(Protocol):
     def create_token(self, ttl_seconds: int = 600) -> str: ...
 
 
+def _update_platform(host, service) -> str | None:
+    telemetry = host.get("telemetry")
+    is_windows = isinstance(telemetry,dict) and telemetry.get("os_name") == "Windows"
+    negotiated = getattr(service,"download_platform",lambda _id:None)(host["host_id"])
+    if is_windows or negotiated == "windows":
+        # A Windows host must explicitly negotiate the native OTA path.
+        return "windows" if is_windows and negotiated=="windows" else None
+    return "linux"
+
+
 class HostLifecycle(Protocol):
     async def revoke_host(self, host_id: str, *, actor: str) -> bool: ...
+
+    def supports_download(self, host_id: str) -> bool: ...
 
     async def update_host(
         self,
@@ -159,6 +182,7 @@ class HostLifecycle(Protocol):
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download: LifecycleDownloadV1 | None = None,
     ): ...
 
 
@@ -524,17 +548,24 @@ def build_panel_app(
     lifecycle_service: HostLifecycle | None = None,
     enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
+    agent_download_root: Path = DEFAULT_ROOT,
+    download_tickets: DownloadTickets | None = None,
+    health_monitor=None,
+    rollout_service=None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
     app.state.jobs = jobs
     app.state.audit = audit
     app.state.storage = storage
+    app.state.health_monitor = health_monitor
+    app.state.rollout_service = rollout_service
     app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
     app.state.enrollment_service = enrollment_service
+    tickets = download_tickets if download_tickets is not None else DownloadTickets()
     app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
     app.state.lifecycle_csrf_secret = secrets.token_bytes(32) if lifecycle_service is not None else b""
@@ -638,6 +669,8 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": csrf_token,
                 "enrollment_token": None,
+                "packages": load_packages(agent_download_root),
+                "platform": None,
                 "hub_http_url": app.state.policy_security.public_origin or "",
             },
         )
@@ -660,6 +693,19 @@ def build_panel_app(
         except PanelOperationsError as exc:
             raise HTTPException(status_code=403, detail="forbidden") from exc
 
+        packages = load_packages(agent_download_root)
+        platform = _one_field(fields, "platform") if "platform" in fields else "legacy"
+        if platform != "legacy" and platform not in packages:
+            raise HTTPException(status_code=400, detail="agent package unavailable")
+        if platform == "legacy" and packages:
+            raise HTTPException(status_code=400, detail="choose an agent platform")
+        profile = _one_field(fields, "profile") if "profile" in fields else "standard"
+        if platform in packages and profile not in PROFILES[platform]:
+            raise HTTPException(status_code=400, detail="unsupported installation profile")
+        if platform in packages and profile == "administrator" and fields.get("confirm_admin") != ["yes"]:
+            raise HTTPException(status_code=400, detail="explicit administrator confirmation required")
+        if platform in packages and not await asyncio.to_thread(verified, packages[platform]):
+            raise HTTPException(status_code=503, detail="agent package integrity failure")
         enrollment_token = service.create_token(ttl_seconds=600)
         next_csrf = issue_operations_csrf(
             app.state.enrollment_csrf_secret, subject
@@ -670,8 +716,29 @@ def build_panel_app(
             {
                 "enrollment_csrf_token": next_csrf,
                 "enrollment_token": enrollment_token,
+                "install_command": install_command(packages[platform], tickets.issue(packages[platform]), profile) if platform in packages else None,
+                "profile": profile,
+                "packages": packages,
+                "platform": platform,
                 "hub_http_url": app.state.policy_security.public_origin or "",
             },
+        )
+
+    @app.get("/enroll/download/{platform}")
+    async def enrollment_download(request: Request, platform: str):
+        if app.state.enrollment_service is None:
+            raise HTTPException(status_code=404, detail="enrollment unavailable")
+        if not _owner_actions_allowed(request):
+            raise HTTPException(status_code=403, detail="forbidden")
+        package = load_packages(agent_download_root).get(platform)
+        if package is None:
+            raise HTTPException(status_code=404, detail="agent package unavailable")
+        if not await asyncio.to_thread(verified, package):
+            raise HTTPException(status_code=503, detail="agent package integrity failure")
+        return FileResponse(
+            package.path, filename=package.path.name,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/hosts/{host_id}", response_class=HTMLResponse)
@@ -688,6 +755,8 @@ def build_panel_app(
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
         lifecycle_can_update = False
+        lifecycle_can_download = False
+        lifecycle_platform = None
         restart_csrf_token = ""
         restart_can_run = False
         lifecycle_update_release_id = running_release_id()
@@ -717,17 +786,27 @@ def build_panel_app(
             agent_release_id = (
                 telemetry.get("release_id") if isinstance(telemetry, dict) else None
             )
+            lifecycle_platform = _update_platform(host,app.state.lifecycle_service)
+            package = load_packages(agent_download_root).get(lifecycle_platform)
             lifecycle_can_update = (
-                isinstance(capabilities, list)
+                host.get("status") == "online"
+                and isinstance(capabilities, list)
                 and "lifecycle_update" in capabilities
                 and lifecycle_update_release_id is not None
+                and package is not None
+                and package.release_id == lifecycle_update_release_id
                 and agent_release_id != lifecycle_update_release_id
+                and (rollout_service is None or rollout_service.active() is None)
+            )
+            lifecycle_can_download = lifecycle_can_update and bool(
+                getattr(app.state.lifecycle_service, "supports_download", lambda _host: False)(host_id)
             )
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
             {
                 "view": view,
+                "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),
                 "owner_actions": owner_actions,
                 "nav_policy_features": (
                     _nav_policy_features(await _trusted_policy_snapshot(host_id))
@@ -739,6 +818,8 @@ def build_panel_app(
                 ),
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
+                "lifecycle_can_download": lifecycle_can_download,
+                "lifecycle_platform": lifecycle_platform,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
                 "restart_can_run": restart_can_run,
@@ -815,6 +896,53 @@ def build_panel_app(
             status_code=303,
         )
 
+    @app.get("/updates", response_class=HTMLResponse)
+    async def updates_page(request: Request):
+        if rollout_service is None:
+            raise HTTPException(status_code=404,detail="rollout unavailable")
+        if not _owner_actions_allowed(request):
+            raise HTTPException(status_code=403,detail="forbidden")
+        return _TEMPLATES.TemplateResponse(request,"updates.html",{
+            "target":rollout_service.release(), "eligible":rollout_service.eligible(),
+            "plan":rollout_service.latest(), "host_names":_host_names(registry.public_hosts()),
+            "csrf_token":issue_operations_csrf(app.state.lifecycle_csrf_secret,_request_subject(request)),
+        })
+
+    async def _rollout_form(request):
+        if rollout_service is None:
+            raise HTTPException(status_code=404,detail="rollout unavailable")
+        actor=_owner_mutation_actor(request,app.state.policy_security)
+        fields=await _urlencoded_fields(request)
+        try:
+            verify_operations_csrf(app.state.lifecycle_csrf_secret,_request_subject(request),_one_field(fields,"csrf_token"))
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403,detail="forbidden") from exc
+        return actor,fields
+
+    @app.post("/updates/start")
+    async def updates_start(request: Request):
+        actor,fields=await _rollout_form(request)
+        target=_one_field(fields,"release_id")
+        scope=_one_field(fields,"scope")
+        if scope not in {"selected","all"} or _one_field(fields,"confirmation")!="UPDATE "+target[:12]:
+            raise HTTPException(status_code=400,detail="confirmation required")
+        try:
+            rollout_service.start(target=target,selected=fields.get("host_id",[]),
+                canary=_one_field(fields,"canary"),actor=actor,all_eligible=scope=="all")
+        except RolloutError as exc:
+            raise HTTPException(status_code=409,detail="rollout unavailable") from exc
+        return RedirectResponse(url=request.scope.get("root_path","").rstrip("/")+"/updates",status_code=303)
+
+    @app.post("/updates/stop")
+    async def updates_stop(request: Request):
+        _,fields=await _rollout_form(request)
+        plan_id=_one_field(fields,"plan_id")
+        if _one_field(fields,"confirmation")!="STOP "+plan_id[:12]:
+            raise HTTPException(status_code=400,detail="confirmation required")
+        if not rollout_service.stop(plan_id):
+            raise HTTPException(status_code=409,detail="rollout no longer active")
+        return RedirectResponse(url=request.scope.get("root_path","").rstrip("/")+"/updates",status_code=303)
+
     @app.post("/hosts/{host_id}/update")
     async def host_update(request: Request, host_id: str):
         service = app.state.lifecycle_service
@@ -830,40 +958,89 @@ def build_panel_app(
             verify_operations_csrf(app.state.lifecycle_csrf_secret, subject, token)
         except PanelOperationsError as exc:
             raise HTTPException(status_code=403, detail="forbidden") from exc
+        if rollout_service is not None and rollout_service.active() is not None:
+            raise HTTPException(status_code=409,detail="fleet rollout active")
         confirmation = _one_field(fields, "confirmation")
         if confirmation != f"UPDATE {host_id}":
             raise HTTPException(status_code=400, detail="confirmation required")
-        archive_sha256 = _one_field(fields, "archive_sha256")
-        if len(archive_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in archive_sha256):
-            raise HTTPException(status_code=400, detail="invalid archive sha256")
+        requested_release = _one_field(fields, "release_id")
         release_id = running_release_id()
-        if release_id is None:
-            raise HTTPException(status_code=409, detail="hub release unavailable")
+        if release_id is None or requested_release != release_id:
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
         capabilities = host.get("capabilities")
+        telemetry = host.get("telemetry")
         if (
-            str(host.get("status") or "") in {"disabled", "revoked"}
+            host.get("status") != "online"
             or not isinstance(capabilities, list)
             or "lifecycle_update" not in capabilities
+            or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
         ):
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
+        platform = _update_platform(host,service)
+        if platform is None:
+            raise HTTPException(status_code=409, detail="native Windows update unavailable")
+        package = load_packages(agent_download_root).get(platform)
+        if package is None or package.release_id != release_id:
+            raise HTTPException(status_code=409, detail="published release unavailable")
         try:
+            if platform == "windows":
+                archive_sha256, _ = await asyncio.to_thread(read_windows_package,package.path,package.sha256)
+            else:
+                archive_sha256 = await asyncio.to_thread(staged_linux_archive_sha256, package)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="published release integrity failure") from exc
+        if running_release_id() != release_id or load_packages(agent_download_root).get(platform) != package:
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
+        if rollout_service is not None and rollout_service.active() is not None:
+            raise HTTPException(status_code=409,detail="fleet rollout active")
+        try:
+            kwargs = {}
+            can_download = bool(getattr(service, "supports_download", lambda _host: False)(host_id))
+            source = _one_field(fields, "update_source") if "update_source" in fields else ("download" if can_download else "staged")
+            if source not in {"download", "staged"} or (platform == "windows" and source != "download"):
+                raise HTTPException(status_code=400, detail="invalid update source")
+            if source == "download" and not can_download:
+                raise HTTPException(status_code=409, detail="agent no longer supports automatic download")
+            if source == "download":
+                kwargs["download"] = LifecycleDownloadV1(
+                    origin=package.origin, package_sha256=package.sha256, ticket=tickets.issue(package),
+                )
             await service.update_host(
                 host_id,
                 release_id=release_id,
                 archive_sha256=archive_sha256,
                 actor=actor,
+                **kwargs,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc
+        except JobDispatchError as exc:
+            raise HTTPException(status_code=409, detail="host unavailable for update") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid lifecycle update") from exc
         return RedirectResponse(
             url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}",
             status_code=303,
         )
+
+    @app.get("/alerts", response_class=HTMLResponse)
+    async def alerts_page(request: Request):
+        monitor = app.state.health_monitor
+        if monitor is None:
+            raise HTTPException(status_code=404, detail="alerts unavailable")
+        hosts = registry.public_hosts()
+        names = {h["host_id"]: h.get("label") or h.get("hostname") or h["host_id"] for h in hosts}
+        return _TEMPLATES.TemplateResponse(request, "alerts.html", {
+            "alerts": monitor.active(), "host_names": names,
+            "rows": build_audit_rows(audit.recent(operation="health_alert",limit=50),names),
+            "update_failures": build_audit_rows([
+                event for event in audit.recent(operation="lifecycle_update",limit=50)
+                if event.result in {"failed","timed_out","cancelled"}
+            ],names),
+        })
 
     @app.get("/activity", response_class=HTMLResponse)
     async def activity_page(request: Request):
@@ -1346,17 +1523,19 @@ def build_panel_app(
         ):
             csrf_token = issue_csrf_token(security, _request_subject(request))
 
-        annotated_config = (
+        windows_config = isinstance(snapshot.config, WindowsRuntimeConfigV1)
+        annotated_config = snapshot.config.yaml_text if windows_config else (
             render_annotated_config(snapshot.config)
             if snapshot.config is not None
             else ""
         )
         config_summary = (
             build_config_summary(snapshot.config)
-            if snapshot.config is not None
+            if snapshot.config is not None and not windows_config
             else None
         )
         return {
+            "windows_config": windows_config,
             "host": host,
             "snapshot": snapshot,
             "editing": editing,
@@ -1506,23 +1685,27 @@ def build_panel_app(
                 raise HTTPException(status_code=503, detail="policy backend unavailable")
             fields = await _urlencoded_fields(request)
             _mutation_actor(request, fields, app.state.policy_security)
+            sessions = getattr(backend.service, "sessions", None)
+            if sessions is None:
+                raise HTTPException(status_code=503, detail="config save unavailable")
             try:
-                desired = parse_config_yaml(_one_field(fields, "desired_config_yaml"))
+                raw = _one_field(fields, "desired_config_yaml")
+                windows = sessions.supports(host_id, "windows_runtime_config_v1") if hasattr(sessions, "supports") else False
+                desired = WindowsRuntimeConfigV1(yaml_text=raw) if windows else parse_config_yaml(raw)
                 expected = _one_field(fields, "expected_config_digest")
                 if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
                     raise ValueError("invalid digest")
             except (ConfigEditorError, ValidationError, ValueError) as exc:
                 message = exc.public_message if isinstance(exc, ConfigEditorError) else "Invalid config"
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": message, "error_path": getattr(exc, "path", None)}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
-            sessions = getattr(backend.service, "sessions", None)
-            if sessions is None:
-                raise HTTPException(status_code=503, detail="config save unavailable")
             try:
                 result = await sessions.save_runtime_config(host_id, expected_config_digest=expected, config=desired)
             except (SessionUnavailable, TimeoutError, asyncio.TimeoutError) as exc:
                 raise HTTPException(status_code=503, detail="config save unavailable") from exc
             if result.status == "conflict":
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Config changed on host; reload before saving.", "error_path": None}, status_code=409, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
+            if result.status == "failed" and getattr(result, "safe_error_code", None) == "invalid_config":
+                return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Host rejected the Windows YAML or could not verify its save.", "error_path": None}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
             if result.status != "saved":
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": "Host could not save config.", "error_path": None}, status_code=502, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
             panel_base = request.scope.get("root_path", "").rstrip("/")
@@ -1637,7 +1820,9 @@ def build_panel_app(
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
         )
-        return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {"view": view})
+        return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {
+            "view": view, "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),
+        })
 
     @app.get("/fragments/activity", response_class=HTMLResponse)
     async def activity_fragment(request: Request):

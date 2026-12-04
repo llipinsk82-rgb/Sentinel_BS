@@ -2238,3 +2238,16 @@ async def test_git_root_uses_repository_owner_identity(tmp_path, monkeypatch) ->
     ))
     assert result.status is ExecutionStatus.SUCCESS
     assert calls[0][:5] == ["runuser", "-u", "franek", "--", "git"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_lifecycle_ticket_never_appears_in_result(tmp_path):
+    config = tmp_path / "lifecycle.yaml"
+    config.write_text("features: {lifecycle_update: true}")
+    policy = ConfigManager(config).load().policy
+    secret = "bad-private-ticket"
+    result = await OperationExecutor(policy).execute(OperationRequest(
+        "lifecycle_update", {"release_id":"a"*40, "archive_sha256":"b"*64,
+          "download":{"origin":"https://agents.example", "package_sha256":"c"*64, "ticket":secret}}))
+    assert result.error_code == "invalid_request"
+    assert secret not in result.stderr and secret not in result.stdout

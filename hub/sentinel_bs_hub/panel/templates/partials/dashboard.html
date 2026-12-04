@@ -70,12 +70,13 @@
       {% with view=selected_detail, embedded=True %}
       {% include "partials/host_jobs.html" %}
       {% endwith %}
+
+      {% else %}<p class="v6-details-unavailable">Fresh measurements are unavailable. Detailed readings will appear when this host reports current telemetry.</p>{% endif %}
       <nav class="v6-capability-actions" aria-label="Allowed host tools">
         {% if operations_enabled and 'services' in nav_policy_features and 'services' in host.capabilities %}<a class="v6-toolbar-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/services">Services ↗</a>{% endif %}
         {% if operations_enabled and 'files' in nav_policy_features and 'files' in host.capabilities %}<a class="v6-toolbar-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/files">Files ↗</a>{% endif %}
         {% if operations_enabled and 'git' in nav_policy_features and 'git' in host.capabilities %}<a class="v6-toolbar-link" href="{{ panel_base }}/hosts/{{ host.host_id }}/git">Git ↗</a>{% endif %}
       </nav>
-      {% else %}<p class="v6-details-unavailable">Fresh measurements are unavailable. Detailed readings will appear when this host reports current telemetry.</p>{% endif %}
     </section>
     {% set lifecycle_active = host.status not in ['disabled', 'revoked'] %}
     {% if owner_actions and lifecycle_active and ((operations_enabled and 'services' in host.capabilities) or lifecycle_available) %}

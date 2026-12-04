@@ -37,10 +37,13 @@ from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .lifecycle import HostLifecycleService
+from .health_alerts import HealthMonitor
+from .fleet_rollout import FleetRollout
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
 from .models import HostStatus
 from .panel.auth import PanelAuthMiddleware, PanelAuthSettings
+from .panel.agent_downloads import DownloadTickets, build_download_router
 from .panel.policy_backend import HubPolicyPanelBackend
 from .panel.policy_security import PolicyManagerSecuritySettings
 from .panel.routes import build_panel_app
@@ -52,6 +55,8 @@ from .storage import SQLiteStorage
 
 
 _POLICY_RECOVERY_RETRY_DELAYS = (0.5, 2.0, 5.0)
+_AGENT_HELLO_TIMEOUT_SECONDS = 10.0
+_AGENT_HELLO_MAX_BYTES = 65536
 
 
 async def _reconcile_policy_unknown_with_retries(
@@ -329,6 +334,7 @@ def create_app(
     registry = HostRegistry(storage)
     sessions = AgentSessionRegistry()
     jobs = JobBroker(storage, sessions, registry=registry)
+    health_monitor = HealthMonitor(storage, jobs.audit, registry, jobs=jobs.store)
     lifecycle_disconnect_tasks: set[asyncio.Task[object]] = set()
 
     async def _retry_lifecycle_disconnect_finalization(
@@ -439,6 +445,9 @@ def create_app(
         else None
     )
     mcp_tools = MCPToolService(storage, registry, jobs)
+    download_tickets = DownloadTickets()
+    rollout_service = (FleetRollout(storage,registry,jobs,lifecycle,download_tickets)
+                       if resolved_panel_auth_settings.mode == "cloudflare-access" else None)
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,
@@ -456,6 +465,9 @@ def create_app(
             enrollment if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
         panel_auth_mode=resolved_panel_auth_settings.mode,
+        download_tickets=download_tickets,
+        health_monitor=health_monitor,
+        rollout_service=rollout_service,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -481,10 +493,16 @@ def create_app(
     async def lifespan(_app: FastAPI):
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
+        health_task = asyncio.create_task(health_monitor.run())
+        rollout_task = asyncio.create_task(rollout_service.run()) if rollout_service is not None else None
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            health_task.cancel()
+            if rollout_task is not None:
+                rollout_task.cancel()
+            await asyncio.gather(health_task, *([rollout_task] if rollout_task is not None else []), return_exceptions=True)
             for task in tuple(lifecycle_disconnect_tasks):
                 task.cancel()
             if lifecycle_disconnect_tasks:
@@ -496,6 +514,8 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.state.health_monitor = health_monitor
+    app.state.rollout_service = rollout_service
     if temp_dir is not None:
         app.state.temp_storage_dir = temp_dir
     app.state.storage = storage
@@ -514,6 +534,9 @@ def create_app(
     app.state.policy_backend = policy_backend
     app.state.authority_key_store = authority_key_store
     app.state.authority_rotation = authority_rotation
+
+    if resolved_panel_auth_settings.mode == "cloudflare-access":
+        app.include_router(build_download_router(download_tickets))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -542,7 +565,7 @@ def create_app(
         return app.state.registry.public_hosts()
 
     @app.post("/api/enroll", response_model=EnrollmentResponse, status_code=201)
-    async def enroll(request: EnrollmentRequest) -> EnrollmentResponse:
+    async def enroll(request: EnrollmentRequest, response: Response) -> EnrollmentResponse:
         try:
             attestation_public_key = (
                 _b64u_decode_32(request.attestation_public_key_b64u)
@@ -557,7 +580,9 @@ def create_app(
                 attestation_key_id=request.attestation_key_id,
             )
         except EnrollmentError as exc:
-            raise HTTPException(status_code=401, detail="invalid enrollment token") from exc
+            raise HTTPException(status_code=401, detail="invalid enrollment token",
+                                headers={"Cache-Control": "no-store"}) from exc
+        response.headers["Cache-Control"] = "no-store"
         return EnrollmentResponse(
             host_id=result.host_id,
             credential=result.credential,
@@ -951,8 +976,17 @@ def create_app(
         try:
             while True:
                 try:
-                    message = Envelope.model_validate_json(await websocket.receive_text())
-                except ValidationError:
+                    if connected_host_id is None:
+                        raw = await asyncio.wait_for(
+                            websocket.receive_text(), timeout=_AGENT_HELLO_TIMEOUT_SECONDS
+                        )
+                        if len(raw.encode("utf-8")) > _AGENT_HELLO_MAX_BYTES:
+                            await websocket.close(code=1008)
+                            return
+                    else:
+                        raw = await websocket.receive_text()
+                    message = Envelope.model_validate_json(raw)
+                except (TimeoutError, ValidationError):
                     await websocket.close(code=1008)
                     return
 
@@ -981,14 +1015,27 @@ def create_app(
                     connected_host_id = message.host_id
                     negotiated_features = (
                         frozenset({"policy_manager_v1", "runtime_config_read_v1", "runtime_config_save_v1"})
-                        if hello.control_features == ["policy_manager_v1"]
+                        if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
                         and hello.runtime_config_read
                         else (
                             frozenset({"policy_manager_v1"})
-                            if hello.control_features == ["policy_manager_v1"]
+                            if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
                             else frozenset()
                         )
                     )
+                    if hello.control_features == ["policy_manager_v1", "lifecycle_download_v1"] and "lifecycle_update" in hello.capabilities:
+                        negotiated_features |= {"lifecycle_download_v1"}
+                    if hello.control_features in (
+                        ["windows_runtime_config_v1"],
+                        ["windows_runtime_config_v1", "windows_runtime_config_save_v1"],
+                        ["windows_runtime_config_v1", "windows_runtime_config_save_v1", "windows_lifecycle_download_v1"],
+                    ):
+                        negotiated_features = frozenset({"windows_runtime_config_v1", "runtime_config_read_v1"})
+                        if "windows_runtime_config_save_v1" in hello.control_features:
+                            negotiated_features |= {"runtime_config_save_v1"}
+                        if ("windows_lifecycle_download_v1" in hello.control_features
+                                and "lifecycle_update" in hello.capabilities):
+                            negotiated_features |= {"windows_lifecycle_download_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
                             connected_host_id,
@@ -1003,8 +1050,8 @@ def create_app(
                         HelloAckPayloadV1(
                             control_features=["policy_manager_v1"]
                         ).model_dump(mode="json")
-                        if negotiated_features
-                        else {}
+                        if "policy_manager_v1" in negotiated_features
+                        else ({"windows_runtime_config_v1": True} if "windows_runtime_config_v1" in negotiated_features else {})
                     )
                     await websocket.send_text(
                         Envelope.new(
@@ -1013,7 +1060,7 @@ def create_app(
                             payload=pong_payload,
                         ).model_dump_json()
                     )
-                    if negotiated_features and app.state.policy_service is not None:
+                    if "policy_manager_v1" in negotiated_features and app.state.policy_service is not None:
                         assert session_handle is not None
                         recovery = asyncio.create_task(
                             _reconcile_policy_unknown_with_retries(

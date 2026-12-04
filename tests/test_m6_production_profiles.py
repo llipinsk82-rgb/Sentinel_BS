@@ -14,7 +14,11 @@ def test_core_v1_profiles_enable_development_without_unrestricted_sudo() -> None
         # Script and Python run with the Unix account of the Agent, not root.
         assert any(rule.command == "python3" and not rule.privileged for rule in policy.command_rules)
         assert not any(rule.command == "sudo" and rule.allowed_subcommands is None for rule in policy.command_rules)
-        assert not any(str(rule.path) == "/" and rule.access == "rw" for rule in policy.file_rules)
+        root_write = any(str(rule.path) == "/" and rule.access == "rw" for rule in policy.file_rules)
+        # 35a0f37 explicitly created a dedicated trusted-operator exception.
+        # It is not a least-privilege/sandboxed profile. Its exact source is
+        # pinned in test_production_profiles and must be reviewed if changed.
+        assert root_write == (name == "franek")
 
         services = {rule.name: rule for rule in policy.service_rules}
         agent = services["sentinel-agent"]

@@ -98,6 +98,20 @@ limits:
   job_cache_size: 128
 
 playbooks:
+  inspect_host_health:
+    description: "Read-only health check for this host."
+    when: "Inspect host health without changing services or configuration."
+    steps:
+      - "Use allowed diagnostic commands and service status."
+      - "Do not access protected mailbox contents or change mail services."
+    requires: [host_exec, host_service]
+  agent_status:
+    description: "Check Sentinel_BS agent and its Hub connection."
+    when: "Diagnose an unavailable agent."
+    steps:
+      - "Check sentinel-agent is-active and status via host_service."
+      - "Check reconnect and heartbeat; restart only when specifically needed and authorized."
+    requires: [host_service, hosts_list]
   mx1_mail_health:
     description: "Check the Stalwart mail stack without modifying mailboxes."
     when: "ChatGPT needs to diagnose MX1 email delivery or SMTP/IMAP reachability."

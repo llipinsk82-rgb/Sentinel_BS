@@ -1761,3 +1761,26 @@ async def test_stale_lifecycle_restore_retry_does_not_clear_newer_reservation(tm
     await asyncio.sleep(0.12)
     assert storage.get_host(identity.host_id).status is HostStatus.RECONNECTING
     await broker.cancel_terminal_retries()
+
+
+@pytest.mark.asyncio
+async def test_download_ticket_refresh_keeps_update_identity_and_redacts_audit(tmp_path):
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+    args = {"release_id":"a"*40, "archive_sha256":"b"*64,
+        "download":{"origin":"https://agents.example","package_sha256":"c"*64,"ticket":"123."+ "d"*64}}
+    kwargs = {"actor":"owner","timeout_seconds":420,"idempotency_key":"ota-fixture","retry_terminal_failures":True}
+    first = await broker.submit(identity.host_id,"lifecycle_update",args,**kwargs)
+    args["download"]["ticket"] = "124."+ "e"*64
+    again = await broker.submit(identity.host_id,"lifecycle_update",args,**kwargs)
+    assert again.job_id == first.job_id and len(sessions.sent)==1
+    assert "download" not in first.args_summary
+    broker.store.transition(first.job_id,JobStatus.FAILED,error_code="download_failed")
+    storage.set_host_status(identity.host_id,HostStatus.ONLINE)
+    retry = await broker.submit(identity.host_id,"lifecycle_update",args,**kwargs)
+    assert retry.job_id != first.job_id and len(sessions.sent)==2
+    assert "download" not in retry.args_summary
+    args["download"]["package_sha256"] = "f"*64
+    with pytest.raises(JobDispatchError,match="idempotency_conflict"):
+        await broker.submit(identity.host_id,"lifecycle_update",args,**kwargs)

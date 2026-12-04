@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import html
 import re
+import hashlib
+import io
+import tarfile
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +16,34 @@ from sentinel_bs_hub.panel.routes import build_panel_app
 
 
 HOST_ID = "host-alpha"
+RAW_ARCHIVE = b"disposable raw release fixture"
+RAW_SHA = hashlib.sha256(RAW_ARCHIVE).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def published_release(tmp_path, monkeypatch):
+    from sentinel_bs_hub.panel.agent_downloads import AgentPackage
+    path = tmp_path / "published-linux.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        member = tarfile.TarInfo("agent.tar.gz")
+        member.size = len(RAW_ARCHIVE)
+        tar.addfile(member, io.BytesIO(RAW_ARCHIVE))
+    outer = hashlib.sha256(path.read_bytes()).hexdigest()
+    win_path=tmp_path/"published-windows.zip"
+    with zipfile.ZipFile(win_path,"w") as archive:
+        archive.writestr("agent.zip",RAW_ARCHIVE)
+        archive.writestr("install_windows.ps1","# fixture")
+    win_outer=hashlib.sha256(win_path.read_bytes()).hexdigest()
+
+    def packages(_root):
+        release = routes_module.running_release_id()
+        if release is None:
+            return {}
+        return {"linux": AgentPackage("linux", path, outer, "https://agents.example", release),
+                "windows":AgentPackage("windows",win_path,win_outer,"https://agents.example",release)}
+
+    monkeypatch.setattr(routes_module, "load_packages", packages)
+    return path
 
 
 class _Registry:
@@ -25,6 +57,7 @@ class _Registry:
         self.status = status
         self.capabilities = ["heartbeat", "lifecycle_update"] if capabilities is None else capabilities
         self.release_id = release_id
+        self.os_name = "Linux"
 
     def public_hosts(self):
         return [
@@ -38,7 +71,7 @@ class _Registry:
                 "capabilities": list(self.capabilities),
                 "capabilities_hash": "caps",
                 "config_revision": 1,
-                "telemetry": ({"release_id": self.release_id} if self.release_id else {}),
+                "telemetry": ({"release_id": self.release_id,"os_name":self.os_name} if self.release_id else {"os_name":self.os_name}),
                 "telemetry_updated_at": None,
             }
         ]
@@ -87,7 +120,15 @@ class _Operations:
 class _Lifecycle:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
-        self.update_calls: list[dict[str, str]] = []
+        self.update_calls: list[dict[str, object]] = []
+        self.download_capable = False
+        self.platform = None
+
+    def download_platform(self,host_id):
+        return self.platform
+
+    def supports_download(self, host_id: str) -> bool:
+        return self.download_capable
 
     async def revoke_host(self, host_id: str, *, actor: str) -> bool:
         self.calls.append((host_id, actor))
@@ -100,6 +141,7 @@ class _Lifecycle:
         release_id: str,
         archive_sha256: str,
         actor: str,
+        download=None,
     ):
         self.update_calls.append(
             {
@@ -109,6 +151,8 @@ class _Lifecycle:
                 "actor": actor,
             }
         )
+        if download is not None:
+            self.update_calls[-1]["download"] = download
         return object()
 
 
@@ -131,8 +175,12 @@ def _client(
     capabilities: list[str] | None = None,
     default_origin: bool = True,
     operations: _Operations | None = None,
+    os_name: str = "Linux",
+    rollout_service=None,
 ):
     lifecycle = _Lifecycle()
+    registry = _Registry(status,capabilities=capabilities)
+    registry.os_name=os_name
     security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -141,13 +189,14 @@ def _client(
         signing_key_file=None,
     )
     app = build_panel_app(
-        registry=_Registry(status, capabilities=capabilities),
+        registry=registry,
         jobs=_Jobs(),
         audit=_Audit(),
         storage=None,
         policy_security=security,
         operations_service=operations,
         lifecycle_service=lifecycle,
+        rollout_service=rollout_service,
     )
     return (
         TestClient(
@@ -240,7 +289,7 @@ def test_revoke_requires_owner_csrf_and_exact_confirmation() -> None:
 
 def test_lifecycle_mutations_require_exact_single_configured_origin(monkeypatch) -> None:
     release_id = "b" * 40
-    archive_sha256 = "c" * 64
+    archive_sha256 = RAW_SHA
     monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
 
     for path, confirmation, extra in (
@@ -248,7 +297,7 @@ def test_lifecycle_mutations_require_exact_single_configured_origin(monkeypatch)
         (
             f"/hosts/{HOST_ID}/update",
             f"UPDATE {HOST_ID}",
-            {"archive_sha256": archive_sha256},
+            {"release_id": release_id},
         ),
     ):
         for headers in (
@@ -304,7 +353,8 @@ def test_owner_lifecycle_host_gets_update_form_for_running_hub_release(monkeypat
     assert f'action="/hosts/{HOST_ID}/update"' in page.text
     assert 'id="lifecycle"' in page.text
     assert ("b" * 40) in page.text
-    assert 'name="archive_sha256"' in page.text
+    assert 'name="release_id"' in page.text
+    assert 'name="archive_sha256"' not in page.text
     assert f'name="confirmation" placeholder="UPDATE {HOST_ID}"' in page.text
 
 
@@ -318,9 +368,9 @@ def test_update_form_is_hidden_without_capability_or_running_hub_release(monkeyp
     assert f"/hosts/{HOST_ID}/update" not in without_release.get(f"/hosts/{HOST_ID}").text
 
 
-def test_update_requires_owner_csrf_exact_confirmation_and_archive_sha(monkeypatch) -> None:
+def test_update_requires_owner_csrf_exact_confirmation_and_published_release(monkeypatch) -> None:
     release_id = "b" * 40
-    archive_sha256 = "c" * 64
+    archive_sha256 = RAW_SHA
     monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
     client, lifecycle = _client()
     token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
@@ -330,29 +380,29 @@ def test_update_requires_owner_csrf_exact_confirmation_and_archive_sha(monkeypat
         data={
             "lifecycle_csrf_token": token,
             "confirmation": "UPDATE",
-            "archive_sha256": archive_sha256,
+            "release_id": release_id,
         },
         follow_redirects=False,
     )
     assert wrong_confirmation.status_code == 400
 
-    invalid_hash = client.post(
+    stale_release = client.post(
         f"/hosts/{HOST_ID}/update",
         data={
             "lifecycle_csrf_token": token,
             "confirmation": f"UPDATE {HOST_ID}",
-            "archive_sha256": "bad",
+            "release_id": "a" * 40,
         },
         follow_redirects=False,
     )
-    assert invalid_hash.status_code == 400
+    assert stale_release.status_code == 409
 
     accepted = client.post(
         f"/hosts/{HOST_ID}/update",
         data={
             "lifecycle_csrf_token": token,
             "confirmation": f"UPDATE {HOST_ID}",
-            "archive_sha256": archive_sha256,
+            "release_id": release_id,
         },
         follow_redirects=False,
     )
@@ -496,3 +546,101 @@ def test_restart_agent_dispatches_only_sentinel_agent_restart() -> None:
     assert call["action"] == "restart"
     assert call["actor"] == "cf-access:owner-sub"
     assert call["operation_key"].startswith("panel-restart-")
+
+def test_update_blocks_offline_host_and_corrupt_published_archive(monkeypatch, published_release):
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    client, lifecycle = _client(status="offline")
+    page = client.get(f"/hosts/{HOST_ID}")
+    assert f"/hosts/{HOST_ID}/update" not in page.text
+    fields = {"lifecycle_csrf_token": _csrf(page.text),
+              "confirmation": f"UPDATE {HOST_ID}", "release_id": "b" * 40}
+    assert client.post(f"/hosts/{HOST_ID}/update", data=fields).status_code == 409
+    assert not lifecycle.update_calls
+    online, service = _client()
+    fields["lifecycle_csrf_token"] = _csrf(online.get(f"/hosts/{HOST_ID}").text)
+    published_release.write_bytes(b"corrupted")
+    assert online.post(f"/hosts/{HOST_ID}/update", data=fields).status_code == 503
+    assert not service.update_calls
+
+
+def test_update_blocks_missing_catalog_and_never_uses_client_checksum(monkeypatch):
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    client, service = _client()
+    token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
+    fields = {"lifecycle_csrf_token": token, "confirmation": f"UPDATE {HOST_ID}",
+              "release_id": "b" * 40, "archive_sha256": "0" * 64}
+    assert client.post(f"/hosts/{HOST_ID}/update", data=fields,follow_redirects=False).status_code == 303
+    assert service.update_calls[-1]["archive_sha256"] == RAW_SHA
+    service.update_calls.clear()
+    monkeypatch.setattr(routes_module, "load_packages", lambda root: {})
+    assert f"/hosts/{HOST_ID}/update" not in client.get(f"/hosts/{HOST_ID}").text
+    assert client.post(f"/hosts/{HOST_ID}/update", data=fields).status_code == 409
+    assert not service.update_calls
+
+def test_auto_download_is_explicit_and_staged_fallback_retained(monkeypatch):
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b"*40)
+    client, service = _client()
+    service.download_capable = True
+    page = client.get(f"/hosts/{HOST_ID}")
+    assert "Download automatically (HTTPS)" in page.text
+    fields = {"lifecycle_csrf_token":_csrf(page.text),
+        "confirmation":f"UPDATE {HOST_ID}", "release_id":"b"*40,
+        "update_source":"download"}
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 303
+    grant = service.update_calls[-1]["download"]
+    assert grant.origin == "https://agents.example"
+    assert len(grant.package_sha256) == 64
+    assert "." in grant.ticket
+    assert service.update_calls[-1]["archive_sha256"] == RAW_SHA
+    fields["update_source"] = "staged"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 303
+    assert "download" not in service.update_calls[-1]
+    service.download_capable = False
+    fields["update_source"] = "download"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 409
+    assert len(service.update_calls) == 2
+
+def test_windows_update_requires_native_negotiation_and_correct_package(monkeypatch):
+    monkeypatch.setattr(routes_module,"running_release_id",lambda:"b"*40)
+    client,service=_client(os_name="Windows")
+    page=client.get(f"/hosts/{HOST_ID}")
+    assert f"/hosts/{HOST_ID}/update" not in page.text
+    fields={"lifecycle_csrf_token":_csrf(page.text),"confirmation":f"UPDATE {HOST_ID}",
+            "release_id":"b"*40,"update_source":"download"}
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields).status_code==409
+    service.platform="windows"
+    service.download_capable=True
+    page=client.get(f"/hosts/{HOST_ID}")
+    assert "verified windows package" in page.text
+    fields["lifecycle_csrf_token"]=_csrf(page.text)
+    fields["update_source"]="staged"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields).status_code==400
+    fields["update_source"]="download"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code==303
+    grant=service.update_calls[-1]["download"]
+    package=routes_module.load_packages(None)["windows"]
+    assert grant.package_sha256==package.sha256
+    assert service.update_calls[-1]["archive_sha256"]==RAW_SHA
+
+def test_group_update_owner_csrf_and_confirmation(monkeypatch):
+    calls=[]
+    class Rollout:
+        def release(self): return "b"*40
+        def eligible(self): return [{"host_id":HOST_ID,"name":"Alpha","platform":"linux","release":"a"*40}]
+        def latest(self): return None
+        def active(self): return None
+        def start(self,**kwargs): calls.append(kwargs)
+    service=Rollout()
+    viewer,_=_client(subject="viewer",rollout_service=service)
+    assert viewer.get("/updates").status_code==403
+    client,_=_client(rollout_service=service)
+    page=client.get("/updates")
+    assert page.status_code==200 and "Start sequential rollout" in page.text
+    match=re.search(r'name="csrf_token" value="([^"]+)"',page.text)
+    assert match
+    fields={"csrf_token":html.unescape(match.group(1)),"release_id":"b"*40,"scope":"all",
+            "confirmation":"UPDATE "+"b"*12,"canary":HOST_ID}
+    assert client.post("/updates/start",data=fields,headers={"Origin":"https://evil.example"}).status_code==403
+    assert not calls
+    assert client.post("/updates/start",data=fields,follow_redirects=False).status_code==303
+    assert len(calls)==1 and calls[0]["all_eligible"] and calls[0]["canary"]==HOST_ID
