@@ -107,3 +107,18 @@ async def test_windows_update_requires_explicit_capability_and_managed_executor(
     result=await executor.with_policy(policy).execute(OperationRequest("lifecycle_update",{"fixture":True}))
     assert result.status is ExecutionStatus.SUCCESS and calls==[{"fixture":True}]
     assert json.loads(result.stdout)["handoff_scheduled"]
+
+
+def test_standard_account_cannot_schedule_windows_ota(tmp_path,monkeypatch):
+    from sentinel_bs_agent.windows import reconnect_guard
+    monkeypatch.setattr(reconnect_guard,"is_local_system",lambda:False)
+    calls=[]
+    monkeypatch.setattr(ota,"_queue_task",lambda *args:calls.append(args))
+    config=tmp_path/"config.yaml"
+    config.write_text("features: {lifecycle_update: true}")
+    args={"release_id":TARGET,"archive_sha256":"a"*64,
+          "download":{"origin":ORIGIN,"package_sha256":"c"*64,"ticket":"123."+"d"*64}}
+    assert not ota.available(config,"wss://agents.example/agent/ws")
+    with pytest.raises(ota.WindowsOTAError,match="windows_handoff_unavailable"):
+        ota.stage_update(args,config_path=config,ws="wss://agents.example/agent/ws")
+    assert not calls and list(tmp_path.iterdir())==[config]

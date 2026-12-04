@@ -109,7 +109,7 @@ def test_open_directory_cannot_be_renamed_during_operation(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "features:\n  lifecycle_update: true\n",
+    "features:\n  lifecycle_update: 'true'\n",
     "file_ops:\n  allowed_paths: []\n",
     "agent:\n  unknown: true\n",
     "typo: true\n",
