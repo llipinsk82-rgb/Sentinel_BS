@@ -13,6 +13,7 @@ from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, Lifec
 
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
+from .jobs import FINAL_JOB_STATUSES
 from .update_verification import verify_update
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
@@ -125,13 +126,21 @@ class HostLifecycleService:
         else:
             latest = getattr(self.jobs,"latest_lifecycle_update",lambda _id:None)(host_id)
             if latest is not None:
+                same_target = (latest.args_summary.get("release_id") == release_id
+                               and latest.args_summary.get("archive_sha256") == archive_sha256)
+                if latest.status not in FINAL_JOB_STATUSES:
+                    if same_target:
+                        return latest
+                    raise ValueError("another lifecycle update is active")
                 verification = verify_update(
                     {"host_id":host_id,"status":host.status.value,"telemetry":host.telemetry,
                      "telemetry_updated_at":host.telemetry_updated_at}, latest,now=self._now())
-                if verification.target == release_id and verification.state == "mismatch":
-                    # Explicit owner retry after a previously successful job
-                    # failed release verification (for example, rollback).
+                if same_target and verification.state in {"mismatch", "failed"}:
+                    # An explicit retry after a failed attempt/rollback needs
+                    # a new identity even when an earlier attempt succeeded.
                     key += "-after-" + latest.job_id
+                elif same_target and verification.state in {"awaiting", "unconfirmed", "not_current", "verified"}:
+                    return latest
         return await self.jobs.submit(
             host_id,
             "lifecycle_update",

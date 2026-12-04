@@ -178,3 +178,47 @@ async def test_revoke_host_rolls_back_terminal_transition_when_audit_persistence
     assert after.credential_hash == before.credential_hash
     assert sessions.is_connected(identity.host_id) is True
     assert websocket.closed == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_retry_after_rollback_and_repeated_failure(tmp_path):
+    from datetime import timedelta
+    from sentinel_bs_hub.jobs import JobStore, JobStatus
+    from sentinel_bs_hub.models import HostStatus
+    storage=SQLiteStorage(tmp_path/"retry.db")
+    storage.initialize()
+    audit=AuditLog(storage)
+    audit.initialize()
+    enrollment=EnrollmentService(storage)
+    identity=enrollment.enroll(enrollment.create_token(),"fixture","0.1.0")
+    storage.set_host_status(identity.host_id,HostStatus.ONLINE)
+    store=JobStore(storage)
+    store.initialize()
+    target="a"*40
+    raw="b"*64
+    old="c"*40
+    calls=[]
+    class Jobs:
+        def latest_lifecycle_update(self,hid):
+            return store.latest_lifecycle_update(hid)
+        async def submit(self,hid,operation,args,**kwargs):
+            calls.append(kwargs["idempotency_key"])
+            job,_=store.create_idempotent(host_id=hid,operation=operation,args_summary=args,
+               actor=kwargs["actor"],timeout_seconds=kwargs["timeout_seconds"],
+               idempotency_key=kwargs["idempotency_key"],request_digest="fixture")
+            return store.transition(job.job_id,JobStatus.DISPATCHED)
+    now=[datetime.now(UTC)]
+    service=HostLifecycleService(storage,AgentSessionRegistry(),audit,jobs=Jobs(),now_fn=lambda:now[0])
+    async def update():
+        return await service.update_host(identity.host_id,release_id=target,archive_sha256=raw,actor="owner")
+    first=await update()
+    done=store.transition(first.job_id,JobStatus.SUCCESS)
+    now[0]=done.updated_at+timedelta(seconds=121)
+    storage.update_host_telemetry(identity.host_id,telemetry={"release_id":old},updated_at=now[0])
+    second=await update()
+    assert second.job_id!=first.job_id and calls[-1].endswith(first.job_id)
+    assert (await update()).job_id==second.job_id and len(calls)==2
+    store.transition(second.job_id,JobStatus.FAILED)
+    third=await update()
+    assert third.job_id not in {first.job_id,second.job_id} and calls[-1].endswith(second.job_id)
+    assert (await update()).job_id==third.job_id and len(calls)==3

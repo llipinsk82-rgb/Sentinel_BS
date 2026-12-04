@@ -135,3 +135,33 @@ def test_rollout_rejects_offline_duplicate_or_unselected_canary(context):
         with pytest.raises(RolloutError):
             service.start(target=TARGET,selected=selected,canary=canary,actor="owner")
     assert service.latest() is None
+
+
+@pytest.mark.asyncio
+async def test_same_release_catalog_replacement_is_refused(context):
+    from dataclasses import replace
+    create,store,hosts,now,calls,packages,release=context
+    service=create()
+    start(service)
+    packages["linux"]=replace(packages["linux"],sha256="0"*64)
+    await service.step()
+    assert service.latest()["status"]=="stopped" and not calls
+
+
+@pytest.mark.asyncio
+async def test_previously_verified_canary_offline_blocks_next_host(context):
+    create,store,hosts,now,calls,packages,release=context
+    service=create()
+    start(service)
+    await service.step()
+    done=store.transition(store.latest_lifecycle_update("two").job_id,JobStatus.SUCCESS)
+    now[0]=done.updated_at+timedelta(seconds=1)
+    hosts[1]["telemetry"]["release_id"]=TARGET
+    for host in hosts: host["telemetry_updated_at"]=now[0]
+    await service.step()
+    now[0]+=timedelta(seconds=31)
+    for host in hosts: host["telemetry_updated_at"]=now[0]
+    await service.step()
+    hosts[1]["status"]="offline"
+    await service.step()
+    assert service.latest()["status"]=="stopped" and calls==["two"]
