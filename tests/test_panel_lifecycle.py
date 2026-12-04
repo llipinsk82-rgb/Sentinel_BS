@@ -176,6 +176,7 @@ def _client(
     default_origin: bool = True,
     operations: _Operations | None = None,
     os_name: str = "Linux",
+    rollout_service=None,
 ):
     lifecycle = _Lifecycle()
     registry = _Registry(status,capabilities=capabilities)
@@ -195,6 +196,7 @@ def _client(
         policy_security=security,
         operations_service=operations,
         lifecycle_service=lifecycle,
+        rollout_service=rollout_service,
     )
     return (
         TestClient(
@@ -619,3 +621,26 @@ def test_windows_update_requires_native_negotiation_and_correct_package(monkeypa
     package=routes_module.load_packages(None)["windows"]
     assert grant.package_sha256==package.sha256
     assert service.update_calls[-1]["archive_sha256"]==RAW_SHA
+
+def test_group_update_owner_csrf_and_confirmation(monkeypatch):
+    calls=[]
+    class Rollout:
+        def release(self): return "b"*40
+        def eligible(self): return [{"host_id":HOST_ID,"name":"Alpha","platform":"linux","release":"a"*40}]
+        def latest(self): return None
+        def active(self): return None
+        def start(self,**kwargs): calls.append(kwargs)
+    service=Rollout()
+    viewer,_=_client(subject="viewer",rollout_service=service)
+    assert viewer.get("/updates").status_code==403
+    client,_=_client(rollout_service=service)
+    page=client.get("/updates")
+    assert page.status_code==200 and "Start sequential rollout" in page.text
+    match=re.search(r'name="csrf_token" value="([^"]+)"',page.text)
+    assert match
+    fields={"csrf_token":html.unescape(match.group(1)),"release_id":"b"*40,"scope":"all",
+            "confirmation":"UPDATE "+"b"*12,"canary":HOST_ID}
+    assert client.post("/updates/start",data=fields,headers={"Origin":"https://evil.example"}).status_code==403
+    assert not calls
+    assert client.post("/updates/start",data=fields,follow_redirects=False).status_code==303
+    assert len(calls)==1 and calls[0]["all_eligible"] and calls[0]["canary"]==HOST_ID

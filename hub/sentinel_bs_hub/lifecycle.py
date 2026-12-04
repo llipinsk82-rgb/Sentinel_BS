@@ -13,6 +13,7 @@ from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, Lifec
 
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
+from .update_verification import verify_update
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
 
@@ -100,6 +101,7 @@ class HostLifecycleService:
         archive_sha256: str,
         actor: str,
         download: LifecycleDownloadV1 | None = None,
+        attempt_key: str | None = None,
     ):
         if self.jobs is None:
             raise RuntimeError("lifecycle update unavailable")
@@ -107,7 +109,8 @@ class HostLifecycleService:
             raise ValueError("invalid release id")
         if re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
             raise ValueError("invalid archive sha256")
-        if self.storage.get_host(host_id) is None:
+        host = self.storage.get_host(host_id)
+        if host is None:
             raise KeyError(host_id)
         args = {"release_id": release_id, "archive_sha256": archive_sha256}
         key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
@@ -116,6 +119,19 @@ class HostLifecycleService:
                 raise ValueError("host download unavailable")
             args["download"] = download.model_dump()
             key += "-download-" + download.package_sha256[:12]
+        if attempt_key is not None:
+            # A rollout attempt has its own persistent idempotency identity.
+            key = attempt_key
+        else:
+            latest = getattr(self.jobs,"latest_lifecycle_update",lambda _id:None)(host_id)
+            if latest is not None:
+                verification = verify_update(
+                    {"host_id":host_id,"status":host.status.value,"telemetry":host.telemetry,
+                     "telemetry_updated_at":host.telemetry_updated_at}, latest,now=self._now())
+                if verification.target == release_id and verification.state == "mismatch":
+                    # Explicit owner retry after a previously successful job
+                    # failed release verification (for example, rollback).
+                    key += "-after-" + latest.job_id
         return await self.jobs.submit(
             host_id,
             "lifecycle_update",
@@ -123,5 +139,5 @@ class HostLifecycleService:
             actor=actor,
             timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             idempotency_key=key,
-            retry_terminal_failures=True,
+            retry_terminal_failures=attempt_key is None,
         )

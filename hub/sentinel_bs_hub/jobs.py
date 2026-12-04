@@ -302,6 +302,14 @@ class JobStore:
                 ).fetchall()
         return [self._row_to_record(row) for row in rows]
 
+    def lifecycle_attempt(self, host_id: str, actor: str, key: str) -> JobRecord | None:
+        with self.storage.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM jobs WHERE host_id=? AND actor=? AND operation='lifecycle_update' AND idempotency_key=?",
+                (host_id,actor,key),
+            ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
     def latest_lifecycle_update(self, host_id: str) -> JobRecord | None:
         with self.storage.connect() as connection:
             row = connection.execute(

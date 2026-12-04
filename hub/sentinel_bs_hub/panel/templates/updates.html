@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Updates · Sentinel_BS{% endblock %}
+{% block content %}
+<header class="page-header"><div><p class="eyebrow">Lifecycle</p><h1>Agent updates</h1></div>
+<a class="button-link button-link-muted" href="{{ panel_base }}/updates">Refresh</a></header>
+<p>One host at a time. The selected canary must report the exact new release and remain healthy for 30 seconds before the next host starts.</p>
+{% if plan %}
+<section class="stack">
+<h2>Last rollout · {{ plan.status }}</h2>
+<p>Target <code>{{ plan.release_id[:12] }}</code> · Plan <code>{{ plan.plan_id[:12] }}</code></p>
+{% if plan.reason %}<p class="notice warning">{{ plan.reason }}</p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>Host</th><th>Platform</th><th>State</th><th>Job</th></tr></thead>
+<tbody>{% for item in plan.hosts %}<tr><td>{{ host_names.get(item.host_id,item.host_id) }}{% if loop.first %} (canary){% endif %}</td><td>{{ item.platform }}</td><td>{{ item.phase }}</td><td>{{ item.job_id or '—' }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if plan.status == "running" %}
+<form method="post" action="{{ panel_base }}/updates/stop">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="plan_id" value="{{ plan.plan_id }}">
+<label>Type STOP {{ plan.plan_id[:12] }}<input name="confirmation" required autocomplete="off"></label>
+<button type="submit">Stop after current operation</button>
+</form>
+{% endif %}
+</section>
+{% endif %}
+{% if (not plan or plan.status != "running") and target and eligible %}
+<form class="stack" method="post" action="{{ panel_base }}/updates/start">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="release_id" value="{{ target }}">
+<h2>Start rollout</h2>
+<p>Verified catalog target <code>{{ target[:12] }}</code>. Offline, stale, unsupported and already aligned agents are excluded.</p>
+<label>Scope<select name="scope"><option value="selected">Selected hosts</option><option value="all">All eligible hosts</option></select></label>
+{% for host in eligible %}
+<label><input type="checkbox" name="host_id" value="{{ host.host_id }}"> {{ host.name }} · {{ host.platform }} · {{ host.release[:12] }}</label>
+{% endfor %}
+<label>Canary<select name="canary" required><option value="">Choose first host</option>{% for host in eligible %}<option value="{{ host.host_id }}">{{ host.name }}</option>{% endfor %}</select></label>
+<label>Type UPDATE {{ target[:12] }}<input name="confirmation" required autocomplete="off"></label>
+<button type="submit">Start sequential rollout</button>
+</form>
+{% elif not plan or plan.status != "running" %}
+<p class="notice">No eligible hosts with a negotiated automatic update capability.</p>
+{% endif %}
+{% endblock %}

@@ -205,3 +205,18 @@ Unknown task-start or failed restoration retains evidence and blocks a
 second update. No promotion of a Standard/Monitoring service is performed.
 Older agents require one normal upgrade before enabling OTA. A power
 loss during the native installer transaction may require manual recovery.
+
+
+### Owner fleet updates
+
+Updates allows the owner to select a subset or all eligible online agents
+and explicitly choose the first canary. The persistent rollout uses the
+existing Hub database and jobs; it pins the published release, package
+hash and origin for every selected host. It dispatches one update at a time.
+Fresh target telemetry plus a second newer heartbeat after a 30-second
+healthy dwell is required before proceeding. Offline/stale/incompatible
+agents are excluded, and a failed update, changed catalog or unhealthy
+previously verified host stops the plan. The owner can stop dispatch of
+remaining hosts; an already dispatched update is not forcibly interrupted.
+The ten public MCP tools are unchanged. No plan runs until the owner
+explicitly starts it through the authenticated panel.

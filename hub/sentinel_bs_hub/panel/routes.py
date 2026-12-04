@@ -23,6 +23,7 @@ from sentinel_bs_shared.windows_package import read_windows_package
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
 from ..update_verification import verify_update
+from ..fleet_rollout import RolloutError
 from datetime import UTC, datetime
 from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
@@ -76,6 +77,7 @@ def _template_context(request: Request) -> dict[str, object]:
         "lifecycle_available": getattr(request.app.state, "lifecycle_service", None) is not None,
         "enrollment_available": getattr(request.app.state, "enrollment_service", None) is not None,
         "health_alerts_available": getattr(request.app.state, "health_monitor", None) is not None,
+        "rollout_available": getattr(request.app.state, "rollout_service", None) is not None and _owner_actions_allowed(request),
     }
 
 
@@ -549,6 +551,7 @@ def build_panel_app(
     agent_download_root: Path = DEFAULT_ROOT,
     download_tickets: DownloadTickets | None = None,
     health_monitor=None,
+    rollout_service=None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.registry = registry
@@ -556,6 +559,7 @@ def build_panel_app(
     app.state.audit = audit
     app.state.storage = storage
     app.state.health_monitor = health_monitor
+    app.state.rollout_service = rollout_service
     app.state.policy_security = policy_security or PolicyManagerSecuritySettings.from_values(mode="off")
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
@@ -792,6 +796,7 @@ def build_panel_app(
                 and package is not None
                 and package.release_id == lifecycle_update_release_id
                 and agent_release_id != lifecycle_update_release_id
+                and (rollout_service is None or rollout_service.active() is None)
             )
             lifecycle_can_download = lifecycle_can_update and bool(
                 getattr(app.state.lifecycle_service, "supports_download", lambda _host: False)(host_id)
@@ -891,6 +896,53 @@ def build_panel_app(
             status_code=303,
         )
 
+    @app.get("/updates", response_class=HTMLResponse)
+    async def updates_page(request: Request):
+        if rollout_service is None:
+            raise HTTPException(status_code=404,detail="rollout unavailable")
+        if not _owner_actions_allowed(request):
+            raise HTTPException(status_code=403,detail="forbidden")
+        return _TEMPLATES.TemplateResponse(request,"updates.html",{
+            "target":rollout_service.release(), "eligible":rollout_service.eligible(),
+            "plan":rollout_service.latest(), "host_names":_host_names(registry.public_hosts()),
+            "csrf_token":issue_operations_csrf(app.state.lifecycle_csrf_secret,_request_subject(request)),
+        })
+
+    async def _rollout_form(request):
+        if rollout_service is None:
+            raise HTTPException(status_code=404,detail="rollout unavailable")
+        actor=_owner_mutation_actor(request,app.state.policy_security)
+        fields=await _urlencoded_fields(request)
+        try:
+            verify_operations_csrf(app.state.lifecycle_csrf_secret,_request_subject(request),_one_field(fields,"csrf_token"))
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403,detail="forbidden") from exc
+        return actor,fields
+
+    @app.post("/updates/start")
+    async def updates_start(request: Request):
+        actor,fields=await _rollout_form(request)
+        target=_one_field(fields,"release_id")
+        scope=_one_field(fields,"scope")
+        if scope not in {"selected","all"} or _one_field(fields,"confirmation")!="UPDATE "+target[:12]:
+            raise HTTPException(status_code=400,detail="confirmation required")
+        try:
+            rollout_service.start(target=target,selected=fields.get("host_id",[]),
+                canary=_one_field(fields,"canary"),actor=actor,all_eligible=scope=="all")
+        except RolloutError as exc:
+            raise HTTPException(status_code=409,detail="rollout unavailable") from exc
+        return RedirectResponse(url=request.scope.get("root_path","").rstrip("/")+"/updates",status_code=303)
+
+    @app.post("/updates/stop")
+    async def updates_stop(request: Request):
+        _,fields=await _rollout_form(request)
+        plan_id=_one_field(fields,"plan_id")
+        if _one_field(fields,"confirmation")!="STOP "+plan_id[:12]:
+            raise HTTPException(status_code=400,detail="confirmation required")
+        if not rollout_service.stop(plan_id):
+            raise HTTPException(status_code=409,detail="rollout no longer active")
+        return RedirectResponse(url=request.scope.get("root_path","").rstrip("/")+"/updates",status_code=303)
+
     @app.post("/hosts/{host_id}/update")
     async def host_update(request: Request, host_id: str):
         service = app.state.lifecycle_service
@@ -906,6 +958,8 @@ def build_panel_app(
             verify_operations_csrf(app.state.lifecycle_csrf_secret, subject, token)
         except PanelOperationsError as exc:
             raise HTTPException(status_code=403, detail="forbidden") from exc
+        if rollout_service is not None and rollout_service.active() is not None:
+            raise HTTPException(status_code=409,detail="fleet rollout active")
         confirmation = _one_field(fields, "confirmation")
         if confirmation != f"UPDATE {host_id}":
             raise HTTPException(status_code=400, detail="confirmation required")
@@ -940,6 +994,8 @@ def build_panel_app(
             raise HTTPException(status_code=503, detail="published release integrity failure") from exc
         if running_release_id() != release_id or load_packages(agent_download_root).get(platform) != package:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
+        if rollout_service is not None and rollout_service.active() is not None:
+            raise HTTPException(status_code=409,detail="fleet rollout active")
         try:
             kwargs = {}
             can_download = bool(getattr(service, "supports_download", lambda _host: False)(host_id))

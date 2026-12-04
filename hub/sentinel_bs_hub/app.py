@@ -38,6 +38,7 @@ from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .lifecycle import HostLifecycleService
 from .health_alerts import HealthMonitor
+from .fleet_rollout import FleetRollout
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
 from .models import HostStatus
@@ -445,6 +446,8 @@ def create_app(
     )
     mcp_tools = MCPToolService(storage, registry, jobs)
     download_tickets = DownloadTickets()
+    rollout_service = (FleetRollout(storage,registry,jobs,lifecycle,download_tickets)
+                       if resolved_panel_auth_settings.mode == "cloudflare-access" else None)
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,
@@ -464,6 +467,7 @@ def create_app(
         panel_auth_mode=resolved_panel_auth_settings.mode,
         download_tickets=download_tickets,
         health_monitor=health_monitor,
+        rollout_service=rollout_service,
     )
     if resolved_panel_auth_settings.mode == "cloudflare-access":
         panel_app = PanelAuthMiddleware(
@@ -490,12 +494,15 @@ def create_app(
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
         health_task = asyncio.create_task(health_monitor.run())
+        rollout_task = asyncio.create_task(rollout_service.run()) if rollout_service is not None else None
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
             health_task.cancel()
-            await asyncio.gather(health_task, return_exceptions=True)
+            if rollout_task is not None:
+                rollout_task.cancel()
+            await asyncio.gather(health_task, *([rollout_task] if rollout_task is not None else []), return_exceptions=True)
             for task in tuple(lifecycle_disconnect_tasks):
                 task.cancel()
             if lifecycle_disconnect_tasks:
@@ -508,6 +515,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.health_monitor = health_monitor
+    app.state.rollout_service = rollout_service
     if temp_dir is not None:
         app.state.temp_storage_dir = temp_dir
     app.state.storage = storage
