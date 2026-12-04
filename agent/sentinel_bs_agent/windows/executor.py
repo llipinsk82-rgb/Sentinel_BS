@@ -17,7 +17,8 @@ import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Callable
+from .lifecycle import WindowsOTAError
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
 from .windows_files import locked_parents, locked_directory, read_verified, rename_verified
@@ -76,18 +77,21 @@ class OperationExecutor:
         *,
         privileged_client: PrivilegedClient | None = None,
         execution_context: str = "agent",
+        lifecycle_update: Callable[[dict],str] | None = None,
     ) -> None:
         if execution_context not in {"agent", "privileged"}:
             raise ValueError("invalid execution_context")
         self.policy = policy
         self.privileged_client = privileged_client
         self.execution_context = execution_context
+        self.lifecycle_update = lifecycle_update
 
     def with_policy(self, policy: LocalPolicy) -> "OperationExecutor":
         return OperationExecutor(
             policy,
             privileged_client=self.privileged_client,
             execution_context=self.execution_context,
+            lifecycle_update=self.lifecycle_update,
         )
 
     async def _route_privileged(
@@ -117,6 +121,7 @@ class OperationExecutor:
                 "edit": self._edit,
                 "service": self._service,
                 "git": self._git,
+                "lifecycle_update": self._lifecycle_update,
             }.get(request.operation)
             if handler is None:
                 return self._failure_result("unsupported_operation", started)
@@ -127,6 +132,18 @@ class OperationExecutor:
             return self._failure_result("invalid_request", started, stderr=str(exc))
         except OSError as exc:
             return self._failure_result("os_error", started, stderr=str(exc))
+
+    async def _lifecycle_update(self,request,started):
+        self.policy.require_capability("lifecycle_update")
+        if self.lifecycle_update is None:
+            return self._failure_result("windows_handoff_unavailable",started)
+        try:
+            release=await asyncio.to_thread(self.lifecycle_update,request.args)
+        except WindowsOTAError as exc:
+            return self._failure_result(str(exc),started)
+        return ExecutionResult(ExecutionStatus.SUCCESS,0,
+            json.dumps({"release_id":release,"handoff_scheduled":True}),
+            "",False,self._duration_ms(started))
 
     def _effective_timeout(self, requested: float | None) -> float:
         maximum = float(self.policy.limits.max_timeout_seconds)

@@ -82,8 +82,15 @@ class HostLifecycleService:
             )
         return changed
 
+    def download_platform(self, host_id: str) -> str | None:
+        if self.sessions.supports(host_id,"windows_lifecycle_download_v1"):
+            return "windows"
+        if self.sessions.supports(host_id,"lifecycle_download_v1"):
+            return "linux"
+        return None
+
     def supports_download(self, host_id: str) -> bool:
-        return self.sessions.supports(host_id, "lifecycle_download_v1")
+        return self.download_platform(host_id) is not None
 
     async def update_host(
         self,

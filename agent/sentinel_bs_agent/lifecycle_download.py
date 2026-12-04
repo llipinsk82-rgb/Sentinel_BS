@@ -53,15 +53,17 @@ def origin_from_ws(url: str) -> str:
     return https_origin("https://" + parsed.netloc)
 
 
-async def _fetch_package(download: LifecycleDownloadV1, destination: Path) -> None:
+async def _fetch_package(download: LifecycleDownloadV1, destination: Path, *, platform: str = "linux") -> None:
     """No redirects, proxies, unverified TLS, unbounded response or logs."""
+    if platform not in {"linux", "windows"}:
+        raise LifecycleUpdateError("download_layout_invalid")
     digest = hashlib.sha256()
     size = 0
     try:
         async with asyncio.timeout(_DOWNLOAD_SECONDS):
             async with httpx.AsyncClient(verify=True, trust_env=False, follow_redirects=False,
                                   timeout=httpx.Timeout(10.0, read=10.0)) as client:
-                async with client.stream("GET", download.origin + "/api/agent-download/linux",
+                async with client.stream("GET", download.origin + "/api/agent-download/" + platform,
                         headers={"Authorization": "Bearer " + download.ticket,
                                  "Accept-Encoding": "identity"}) as response:
                     if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
@@ -70,7 +72,8 @@ async def _fetch_package(download: LifecycleDownloadV1, destination: Path) -> No
                     if length is not None and (not length.isdecimal() or not 0 < int(length) <= _MAX_BYTES):
                         raise LifecycleUpdateError("download_size_invalid")
                     with destination.open("xb") as stream:
-                        os.fchmod(stream.fileno(), 0o600)
+                        if os.name == "posix":
+                            os.fchmod(stream.fileno(), 0o600)
                         async for chunk in response.aiter_raw():
                             size += len(chunk)
                             if size > _MAX_BYTES:
@@ -92,8 +95,8 @@ async def _fetch_package(download: LifecycleDownloadV1, destination: Path) -> No
         raise LifecycleUpdateError("download_failed") from None
 
 
-def fetch_package(download: LifecycleDownloadV1, destination: Path) -> None:
-    asyncio.run(_fetch_package(download, destination))
+def fetch_package(download: LifecycleDownloadV1, destination: Path, *, platform: str = "linux") -> None:
+    asyncio.run(_fetch_package(download, destination, platform=platform))
 
 
 def apply_downloaded_agent_update(release_id: str, archive_sha256: str,

@@ -56,6 +56,7 @@ _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
         "running_release_unknown",
         "rollback_guard_unavailable",
         "rollback_guard_pending",
+        "windows_handoff_unavailable",
         "installer_unavailable",
         "dispatch_not_sent",
     }

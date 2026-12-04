@@ -5,6 +5,7 @@ import re
 import hashlib
 import io
 import tarfile
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,12 +29,18 @@ def published_release(tmp_path, monkeypatch):
         member.size = len(RAW_ARCHIVE)
         tar.addfile(member, io.BytesIO(RAW_ARCHIVE))
     outer = hashlib.sha256(path.read_bytes()).hexdigest()
+    win_path=tmp_path/"published-windows.zip"
+    with zipfile.ZipFile(win_path,"w") as archive:
+        archive.writestr("agent.zip",RAW_ARCHIVE)
+        archive.writestr("install_windows.ps1","# fixture")
+    win_outer=hashlib.sha256(win_path.read_bytes()).hexdigest()
 
     def packages(_root):
         release = routes_module.running_release_id()
         if release is None:
             return {}
-        return {"linux": AgentPackage("linux", path, outer, "https://agents.example", release)}
+        return {"linux": AgentPackage("linux", path, outer, "https://agents.example", release),
+                "windows":AgentPackage("windows",win_path,win_outer,"https://agents.example",release)}
 
     monkeypatch.setattr(routes_module, "load_packages", packages)
     return path
@@ -50,6 +57,7 @@ class _Registry:
         self.status = status
         self.capabilities = ["heartbeat", "lifecycle_update"] if capabilities is None else capabilities
         self.release_id = release_id
+        self.os_name = "Linux"
 
     def public_hosts(self):
         return [
@@ -63,7 +71,7 @@ class _Registry:
                 "capabilities": list(self.capabilities),
                 "capabilities_hash": "caps",
                 "config_revision": 1,
-                "telemetry": ({"release_id": self.release_id} if self.release_id else {}),
+                "telemetry": ({"release_id": self.release_id,"os_name":self.os_name} if self.release_id else {"os_name":self.os_name}),
                 "telemetry_updated_at": None,
             }
         ]
@@ -114,6 +122,10 @@ class _Lifecycle:
         self.calls: list[tuple[str, str]] = []
         self.update_calls: list[dict[str, object]] = []
         self.download_capable = False
+        self.platform = None
+
+    def download_platform(self,host_id):
+        return self.platform
 
     def supports_download(self, host_id: str) -> bool:
         return self.download_capable
@@ -163,8 +175,11 @@ def _client(
     capabilities: list[str] | None = None,
     default_origin: bool = True,
     operations: _Operations | None = None,
+    os_name: str = "Linux",
 ):
     lifecycle = _Lifecycle()
+    registry = _Registry(status,capabilities=capabilities)
+    registry.os_name=os_name
     security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -173,7 +188,7 @@ def _client(
         signing_key_file=None,
     )
     app = build_panel_app(
-        registry=_Registry(status, capabilities=capabilities),
+        registry=registry,
         jobs=_Jobs(),
         audit=_Audit(),
         storage=None,
@@ -582,3 +597,25 @@ def test_auto_download_is_explicit_and_staged_fallback_retained(monkeypatch):
     fields["update_source"] = "download"
     assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 409
     assert len(service.update_calls) == 2
+
+def test_windows_update_requires_native_negotiation_and_correct_package(monkeypatch):
+    monkeypatch.setattr(routes_module,"running_release_id",lambda:"b"*40)
+    client,service=_client(os_name="Windows")
+    page=client.get(f"/hosts/{HOST_ID}")
+    assert f"/hosts/{HOST_ID}/update" not in page.text
+    fields={"lifecycle_csrf_token":_csrf(page.text),"confirmation":f"UPDATE {HOST_ID}",
+            "release_id":"b"*40,"update_source":"download"}
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields).status_code==409
+    service.platform="windows"
+    service.download_capable=True
+    page=client.get(f"/hosts/{HOST_ID}")
+    assert "verified windows package" in page.text
+    fields["lifecycle_csrf_token"]=_csrf(page.text)
+    fields["update_source"]="staged"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields).status_code==400
+    fields["update_source"]="download"
+    assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code==303
+    grant=service.update_calls[-1]["download"]
+    package=routes_module.load_packages(None)["windows"]
+    assert grant.package_sha256==package.sha256
+    assert service.update_calls[-1]["archive_sha256"]==RAW_SHA

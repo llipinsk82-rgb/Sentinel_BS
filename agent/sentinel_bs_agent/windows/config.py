@@ -112,7 +112,7 @@ class ConfigManager:
             if not isinstance(enabled, bool):
                 raise ConfigError("feature values must be booleans")
             if enabled:
-                if name not in {"ping", "heartbeat", "exec", "files", "services", "git", "script_run"}:
+                if name not in {"ping", "heartbeat", "exec", "files", "services", "git", "script_run", "lifecycle_update"}:
                     raise ConfigError("unsupported Windows capability")
                 capabilities.append(name)
         capabilities.sort()

@@ -694,3 +694,20 @@ def test_linux_ota_negotiation_preserves_policy_handshake(tmp_path):
             assert pong.payload["control_features"] == ["policy_manager_v1"]
             assert app.state.sessions.supports(identity.host_id,"lifecycle_download_v1")
             assert app.state.sessions.supports(identity.host_id,"runtime_config_save_v1")
+
+
+def test_windows_ota_negotiation_never_claims_signed_posix_policy(tmp_path):
+    app, _, identity, _ = _app_and_two_hosts(tmp_path)
+    hello=Envelope.new(MessageType.HELLO,host_id=identity.host_id,payload=HelloPayload(
+        hostname="windows-fixture",agent_version="0.1.0",capabilities=["heartbeat","lifecycle_update"],
+        capabilities_hash="fixture",config_revision=1,
+        control_features=["windows_runtime_config_v1","windows_runtime_config_save_v1","windows_lifecycle_download_v1"]
+    ).model_dump())
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws",headers={"Authorization":"Bearer "+identity.credential}) as ws:
+            ws.send_text(hello.model_dump_json())
+            pong=Envelope.model_validate_json(ws.receive_text())
+            assert pong.payload["windows_runtime_config_v1"] is True
+            assert app.state.lifecycle.download_platform(identity.host_id)=="windows"
+            assert app.state.sessions.supports(identity.host_id,"runtime_config_save_v1")
+            assert not app.state.sessions.supports(identity.host_id,"policy_manager_v1")

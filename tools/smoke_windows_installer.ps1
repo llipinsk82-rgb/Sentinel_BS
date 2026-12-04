@@ -154,6 +154,16 @@ try {
     }
     Test-Agent $hostId -Admin
     Write-Output 'Windows target binding and exact release retry: PASS'
+    # A real LocalSystem task performs the account-preserving upgrade while
+    # the managed service is stopped/restarted by the official installer.
+    & $installer -Action Rollback
+    Test-Agent $hostId -Admin
+    & python (Join-Path $PSScriptRoot 'smoke_windows_ota_worker.py') (Join-Path $env:ProgramData 'SentinelBS') $fixture $installer ('f'*40)
+    if ($LASTEXITCODE -ne 0) { throw 'Independent Windows OTA worker smoke failed' }
+    Test-Agent $hostId -Admin
+    if ((Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash -or (Get-FileHash -LiteralPath $configPath).Hash -ne $configHash) {
+        throw 'OTA worker changed identity or configuration'
+    }
     & $installer -Action Uninstall
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Uninstall did not remove SCM registration' }
     if ((Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash) { throw 'Uninstall changed identity' }

@@ -1017,10 +1017,17 @@ def create_app(
                     )
                     if hello.control_features == ["policy_manager_v1", "lifecycle_download_v1"] and "lifecycle_update" in hello.capabilities:
                         negotiated_features |= {"lifecycle_download_v1"}
-                    if hello.control_features in (["windows_runtime_config_v1"], ["windows_runtime_config_v1", "windows_runtime_config_save_v1"]):
+                    if hello.control_features in (
+                        ["windows_runtime_config_v1"],
+                        ["windows_runtime_config_v1", "windows_runtime_config_save_v1"],
+                        ["windows_runtime_config_v1", "windows_runtime_config_save_v1", "windows_lifecycle_download_v1"],
+                    ):
                         negotiated_features = frozenset({"windows_runtime_config_v1", "runtime_config_read_v1"})
                         if "windows_runtime_config_save_v1" in hello.control_features:
                             negotiated_features |= {"runtime_config_save_v1"}
+                        if ("windows_lifecycle_download_v1" in hello.control_features
+                                and "lifecycle_update" in hello.capabilities):
+                            negotiated_features |= {"windows_lifecycle_download_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
                             connected_host_id,

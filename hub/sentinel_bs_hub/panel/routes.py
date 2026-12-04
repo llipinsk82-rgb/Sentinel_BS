@@ -18,6 +18,7 @@ from starlette.templating import Jinja2Templates
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path
 from sentinel_bs_shared.release_runtime import running_release_id
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
+from sentinel_bs_shared.windows_package import read_windows_package
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
@@ -155,6 +156,16 @@ class AuditReader(Protocol):
 
 class EnrollmentIssuer(Protocol):
     def create_token(self, ttl_seconds: int = 600) -> str: ...
+
+
+def _update_platform(host, service) -> str | None:
+    telemetry = host.get("telemetry")
+    is_windows = isinstance(telemetry,dict) and telemetry.get("os_name") == "Windows"
+    negotiated = getattr(service,"download_platform",lambda _id:None)(host["host_id"])
+    if is_windows or negotiated == "windows":
+        # A Windows host must explicitly negotiate the native OTA path.
+        return "windows" if is_windows and negotiated=="windows" else None
+    return "linux"
 
 
 class HostLifecycle(Protocol):
@@ -741,6 +752,7 @@ def build_panel_app(
         lifecycle_can_revoke = False
         lifecycle_can_update = False
         lifecycle_can_download = False
+        lifecycle_platform = None
         restart_csrf_token = ""
         restart_can_run = False
         lifecycle_update_release_id = running_release_id()
@@ -770,7 +782,8 @@ def build_panel_app(
             agent_release_id = (
                 telemetry.get("release_id") if isinstance(telemetry, dict) else None
             )
-            package = load_packages(agent_download_root).get("linux")
+            lifecycle_platform = _update_platform(host,app.state.lifecycle_service)
+            package = load_packages(agent_download_root).get(lifecycle_platform)
             lifecycle_can_update = (
                 host.get("status") == "online"
                 and isinstance(capabilities, list)
@@ -801,6 +814,7 @@ def build_panel_app(
                 "lifecycle_can_revoke": lifecycle_can_revoke,
                 "lifecycle_can_update": lifecycle_can_update,
                 "lifecycle_can_download": lifecycle_can_download,
+                "lifecycle_platform": lifecycle_platform,
                 "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
                 "restart_can_run": restart_can_run,
@@ -911,20 +925,26 @@ def build_panel_app(
             or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
         ):
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
-        package = load_packages(agent_download_root).get("linux")
+        platform = _update_platform(host,service)
+        if platform is None:
+            raise HTTPException(status_code=409, detail="native Windows update unavailable")
+        package = load_packages(agent_download_root).get(platform)
         if package is None or package.release_id != release_id:
-            raise HTTPException(status_code=409, detail="published Linux release unavailable")
+            raise HTTPException(status_code=409, detail="published release unavailable")
         try:
-            archive_sha256 = await asyncio.to_thread(staged_linux_archive_sha256, package)
+            if platform == "windows":
+                archive_sha256, _ = await asyncio.to_thread(read_windows_package,package.path,package.sha256)
+            else:
+                archive_sha256 = await asyncio.to_thread(staged_linux_archive_sha256, package)
         except ValueError as exc:
             raise HTTPException(status_code=503, detail="published release integrity failure") from exc
-        if running_release_id() != release_id or load_packages(agent_download_root).get("linux") != package:
+        if running_release_id() != release_id or load_packages(agent_download_root).get(platform) != package:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
         try:
             kwargs = {}
             can_download = bool(getattr(service, "supports_download", lambda _host: False)(host_id))
             source = _one_field(fields, "update_source") if "update_source" in fields else ("download" if can_download else "staged")
-            if source not in {"download", "staged"}:
+            if source not in {"download", "staged"} or (platform == "windows" and source != "download"):
                 raise HTTPException(status_code=400, detail="invalid update source")
             if source == "download" and not can_download:
                 raise HTTPException(status_code=409, detail="agent no longer supports automatic download")

@@ -206,12 +206,12 @@ def copy_file_security(source: Path, destination: Path) -> None:
         raise PermissionError("candidate security differs from original")
 
 
-def verify_admin_storage(path: Path, *, directory: bool = False) -> None:
+def verify_admin_storage(path: Path, *, directory: bool = False, inherited: bool = False) -> None:
     """Require the installer's protected SYSTEM/Administrators-only ACL."""
     import struct
     owner, _, protected, acl = file_security(path)
     expected = {"S-1-5-18", "S-1-5-32-544"}
-    if owner not in expected or not protected or len(acl) < 8:
+    if owner not in expected or (not inherited and not protected) or len(acl) < 8:
         raise PermissionError("unexpected administrator storage security")
     _, _, size, count, _ = struct.unpack_from("<BBHHH",acl)
     if size != len(acl) or count != 2:
@@ -223,7 +223,7 @@ def verify_admin_storage(path: Path, *, directory: bool = False) -> None:
             raise PermissionError("invalid administrator storage ACE")
         kind, flags, length, mask = struct.unpack_from("<BBHI",acl,offset)
         sid = acl[offset+8:offset+length]
-        if (kind != 0 or flags != (3 if directory else 0) or mask != _FILE_ALL_ACCESS
+        if (kind != 0 or flags not in ({0,16} if inherited else {3 if directory else 0}) or mask != _FILE_ALL_ACCESS
                 or length < 16 or offset+length > len(acl)
                 or len(sid)<8 or sid[0]!=1 or len(sid)!=8+4*sid[1]):
             raise PermissionError("unexpected administrator storage ACE")

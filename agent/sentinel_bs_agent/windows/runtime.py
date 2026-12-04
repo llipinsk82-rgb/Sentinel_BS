@@ -18,6 +18,7 @@ from sentinel_bs_shared.protocol import (
 from .config_edit import ConfigConflict, digest, read_config, save_config
 from .windows_acl import is_local_system
 from .reconnect_guard import confirm_reconnect
+from . import lifecycle as windows_lifecycle
 
 from .. import __version__
 from .client import AgentClient, AgentIdentity
@@ -134,7 +135,9 @@ class AgentRuntime:
         if self._job_runner is None:
             self._job_runner = AgentJobRunner(
                 OperationExecutor(
-                    snapshot.policy, privileged_client=self.privileged_client
+                    snapshot.policy, privileged_client=self.privileged_client,
+                    lifecycle_update=lambda args: windows_lifecycle.stage_update(
+                        args,config_path=self.config_manager.path,ws=self.hub_ws_url),
                 ),
                 max_parallel=snapshot.policy.limits.max_parallel_jobs,
                 cache_size=snapshot.policy.limits.job_cache_size,
@@ -153,6 +156,7 @@ class AgentRuntime:
             ),
             self.hub_ws_url,
             config=snapshot, windows_config_read=True, windows_config_write=is_local_system(),
+            windows_lifecycle=("lifecycle_update" in snapshot.capabilities and windows_lifecycle.available(self.config_manager.path,self.hub_ws_url)),
         )
         headers = {"Authorization": f"Bearer {self.identity.credential}"}
 

@@ -185,3 +185,23 @@ reconnect within the bounded timeout, the existing SCM rollback restores
 the previous service command without changing account, identity or YAML.
 The disposable native CI smoke deliberately stops its fixture Hub to
 exercise this path. This local installer path is not yet remote Windows OTA.
+
+
+### Windows remote OTA
+
+An existing managed LocalSystem installation may explicitly enable
+`features.lifecycle_update: true` in native YAML, then reconnect to the
+Hub. The agent negotiates the Windows-specific OTA path only when its
+installed runtime, protected managed roots, state and pinned WSS origin
+are consistent. The owner panel selects the Windows catalog package;
+the agent verifies outer/inner hashes and exact target, then schedules
+one independent, non-recurring LocalSystem task. It invokes only the
+verified account-preserving installer and rechecks both staged hashes.
+A successful job means handoff scheduled, not upgrade verified; fresh
+target telemetry and the native reconnect guard confirm installation.
+The task removes its large staging payloads and active marker after
+successful installation or successful rollback, retaining a result log.
+Unknown task-start or failed restoration retains evidence and blocks a
+second update. No promotion of a Standard/Monitoring service is performed.
+Older agents require one normal upgrade before enabling OTA. A power
+loss during the native installer transaction may require manual recovery.

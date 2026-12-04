@@ -32,13 +32,14 @@ class AgentClient:
         identity: AgentIdentity,
         hub_ws_url: str,
         config: AgentConfigSnapshot | None = None,
-        *, windows_config_read: bool = False, windows_config_write: bool = False,
+        *, windows_config_read: bool = False, windows_config_write: bool = False, windows_lifecycle: bool = False,
     ) -> None:
         self.identity = identity
         self.hub_ws_url = hub_ws_url
         self.config = config
         self.windows_config_read = windows_config_read
         self.windows_config_write = windows_config_write
+        self.windows_lifecycle = windows_lifecycle
 
     def build_hello(self) -> Envelope:
         if self.config is None:
@@ -51,6 +52,9 @@ class AgentClient:
             capabilities = self.config.capabilities
             capabilities_hash = self.config.capabilities_hash
             config_revision = self.config.revision
+        controls = (["windows_runtime_config_v1"] + (["windows_runtime_config_save_v1"] if self.windows_config_write else [])) if self.windows_config_read else []
+        if self.windows_lifecycle and self.windows_config_write and "lifecycle_update" in capabilities:
+            controls.append("windows_lifecycle_download_v1")
         payload = HelloPayload(
             hostname=self.identity.hostname,
             agent_version=self.identity.agent_version,
@@ -58,7 +62,7 @@ class AgentClient:
             capabilities_hash=capabilities_hash,
             config_revision=config_revision,
             telemetry=collect_host_telemetry(self.config),
-            control_features=(["windows_runtime_config_v1"] + (["windows_runtime_config_save_v1"] if self.windows_config_write else [])) if self.windows_config_read else [],
+            control_features=controls,
         )
         return Envelope.new(
             MessageType.HELLO,
