@@ -10,6 +10,9 @@ param(
     [string]$SHA256,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$ExpectedReleaseId,
+    [switch]$RequireReconnect,
+    [ValidateRange(5,180)]
+    [int]$ReconnectTimeoutSeconds = 120,
     [string]$HubUrl,
     [string]$Config,
     [switch]$Admin,
@@ -22,6 +25,9 @@ Set-StrictMode -Version Latest
 if ($Monitoring -and ($Admin -or $Config -or $Action -ne 'Install')) { throw 'Monitoring is an install-only preset and cannot be combined with Admin or Config' }
 if ($ExpectedReleaseId -and ($Action -ne 'Upgrade' -or $Admin -or $Config)) {
     throw 'ExpectedReleaseId is for account-preserving upgrades only'
+}
+if ($RequireReconnect -and -not $ExpectedReleaseId) {
+    throw 'RequireReconnect needs an exact account-preserving upgrade target'
 }
 $Name = 'SentinelBS'
 $VirtualAccount = "NT SERVICE\$Name"
@@ -165,6 +171,54 @@ function Set-AgentRecovery {
     if ($LASTEXITCODE -ne 0) { throw 'SCM recovery configuration failed' }
     & $sc failureflag $Name 1
     if ($LASTEXITCODE -ne 0) { throw 'SCM non-crash recovery configuration failed' }
+}
+
+function New-ReconnectGuard([string]$Target) {
+    if ($Target -cne $ExpectedReleaseId -or $Account -ne 'LocalSystem') {
+        throw 'Reconnect guard requires existing LocalSystem administration'
+    }
+    $path = Join-Path $Data '.ota-reconnect.json'
+    $nonce = [Guid]::NewGuid().ToString('N')
+    $ack = Join-Path $Data ('.ota-reconnect-' + $nonce + '.ok')
+    $bytes = [Text.Encoding]::UTF8.GetBytes((@{target=$Target; nonce=$nonce} | ConvertTo-Json -Compress))
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    try { Set-PrivateAcl $path }
+    catch { Remove-Item -LiteralPath $path -Force; throw }
+    [pscustomobject]@{path=$path; ack=$ack; nonce=$nonce; target=$Target}
+}
+function Wait-ReconnectGuard($Guard) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt $ReconnectTimeoutSeconds) {
+        if (Test-Path -LiteralPath $Guard.ack -PathType Leaf) {
+            Assert-NotReparse $Guard.ack
+            $expected = $Guard.nonce + ':' + $Guard.target
+            if ([IO.File]::ReadAllText($Guard.ack) -ceq $expected) {
+                Write-Output 'Authenticated target reconnect confirmed'
+                return
+            }
+            throw 'Invalid reconnect acknowledgement'
+        }
+        if ((Get-Service -Name $Name).Status -ne 'Running') { throw 'Target service stopped before reconnect' }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'Target did not reconnect before deadline'
+}
+function Remove-ReconnectGuard($Guard) {
+    if (-not $Guard) { return }
+    if (Test-Path -LiteralPath $Guard.path -PathType Leaf) {
+        Assert-NotReparse $Guard.path
+        $record = Get-Content -LiteralPath $Guard.path -Raw | ConvertFrom-Json
+        if ($record.nonce -cne $Guard.nonce -or $record.target -cne $Guard.target) {
+            throw 'Reconnect guard changed; refusing cleanup'
+        }
+        Remove-Item -LiteralPath $Guard.path -Force
+    }
+    if (Test-Path -LiteralPath $Guard.ack -PathType Leaf) {
+        Assert-NotReparse $Guard.ack
+        Remove-Item -LiteralPath $Guard.ack -Force
+    }
 }
 
 function Verify-Release([string]$Root, [string]$ExpectedManifest = '') {
@@ -410,6 +464,9 @@ $null = Verify-Release (Join-Path $Releases $state.active.id) $state.active.mani
 if (-not $promoteAdmin) { Validate-Config $next }
 $oldCommand = $service.PathName
 $wasRunning = (Get-Service -Name $Name).Status -eq 'Running'
+$reconnectGuard = $null
+$reconnectCleanup = $false
+if ($RequireReconnect) { $reconnectGuard = New-ReconnectGuard $next.id }
 try {
     Stop-Agent
     if ($promoteAdmin) {
@@ -443,10 +500,12 @@ try {
     }
     Set-AgentRecovery
     Start-Agent
+    if ($reconnectGuard) { Wait-ReconnectGuard $reconnectGuard }
     Save-State ([pscustomobject]@{ active=$next; previous=$state.active; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
     if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
         Remove-Item -LiteralPath $configBackup -Force
     }
+    $reconnectCleanup = $true
     Write-Output "$Action complete: $($next.id); SCM running"
 } catch {
     try {
@@ -471,9 +530,12 @@ try {
             Set-PrivateAcl $Identity $ExistingSid 'FullControl'
         }
         if ($wasRunning) { Start-Agent }
+        $reconnectCleanup = $true
         if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
             Remove-Item -LiteralPath $configBackup -Force
         }
     } catch { throw 'Upgrade/rollback failed AND restoration failed; inspect SCM before proceeding' }
     throw
+} finally {
+    if ($reconnectGuard -and $reconnectCleanup) { Remove-ReconnectGuard $reconnectGuard }
 }

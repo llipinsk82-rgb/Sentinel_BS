@@ -122,7 +122,30 @@ try {
     # Do not promote or otherwise alter the existing account/configuration.
     $configPath = Join-Path $env:ProgramData 'SentinelBS\config.yaml'
     $configHash = (Get-FileHash -LiteralPath $configPath).Hash
-    & $installer -Action Upgrade -ExpectedReleaseId ('f'*40) -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
+    # Deliberately remove the disposable Hub during cutover. SCM Running alone
+    # must not commit the update; the installer restores the previous service.
+    $beforeGuardState = (Get-FileHash -LiteralPath $statePath).Hash
+    Stop-Process -Id $hub.Id
+    $hub.WaitForExit()
+    $guardRejected = $false
+    try {
+        & $installer -Action Upgrade -ExpectedReleaseId ('f'*40) -RequireReconnect -ReconnectTimeoutSeconds 5 -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
+    } catch {
+        if ($_.Exception.Message -notmatch 'Target did not reconnect before deadline') { throw }
+        $guardRejected = $true
+    }
+    if (-not $guardRejected -or (Get-FileHash -LiteralPath $statePath).Hash -ne $beforeGuardState -or
+        (Get-FileHash -LiteralPath $identityPath).Hash -ne $identityHash -or
+        (Get-FileHash -LiteralPath $configPath).Hash -ne $configHash) {
+        throw 'Failed reconnect did not restore previous state'
+    }
+    $hub = Start-Process -FilePath (Get-Command python).Source -ArgumentList @(
+        '-m','sentinel_bs_hub.main','serve','--host','127.0.0.1','--port','28780','--db',('"' + $db + '"')
+    ) -RedirectStandardOutput (Join-Path $temp 'hub-restart.out') -RedirectStandardError (Join-Path $temp 'hub-restart.err') -PassThru
+    Wait-Health
+    Test-Agent $hostId -Admin
+    Write-Output 'Windows failed reconnect automatic rollback: PASS'
+    & $installer -Action Upgrade -ExpectedReleaseId ('f'*40) -RequireReconnect -Bundle $fixture -SHA256 (Get-FileHash -LiteralPath $fixture).Hash
     $retried = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
     if ($retried.active.id -ne ('f'*40) -or $retried.account -ne 'LocalSystem' -or
         (Get-FileHash -LiteralPath $configPath).Hash -ne $configHash -or

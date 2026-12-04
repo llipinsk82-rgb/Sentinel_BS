@@ -204,3 +204,35 @@ def copy_file_security(source: Path, destination: Path) -> None:
         kernel.LocalFree(descriptor)
     if file_security(destination) != expected:
         raise PermissionError("candidate security differs from original")
+
+
+def verify_admin_storage(path: Path, *, directory: bool = False) -> None:
+    """Require the installer's protected SYSTEM/Administrators-only ACL."""
+    import struct
+    owner, _, protected, acl = file_security(path)
+    expected = {"S-1-5-18", "S-1-5-32-544"}
+    if owner not in expected or not protected or len(acl) < 8:
+        raise PermissionError("unexpected administrator storage security")
+    _, _, size, count, _ = struct.unpack_from("<BBHHH",acl)
+    if size != len(acl) or count != 2:
+        raise PermissionError("unexpected administrator storage ACL")
+    offset = 8
+    actual = set()
+    for _ in range(count):
+        if offset+16 > len(acl):
+            raise PermissionError("invalid administrator storage ACE")
+        kind, flags, length, mask = struct.unpack_from("<BBHI",acl,offset)
+        sid = acl[offset+8:offset+length]
+        if (kind != 0 or flags != (3 if directory else 0) or mask != _FILE_ALL_ACCESS
+                or length < 16 or offset+length > len(acl)
+                or len(sid)<8 or sid[0]!=1 or len(sid)!=8+4*sid[1]):
+            raise PermissionError("unexpected administrator storage ACE")
+        authority=int.from_bytes(sid[2:8],"big")
+        sub=[str(int.from_bytes(sid[i:i+4],"little")) for i in range(8,len(sid),4)]
+        text="S-1-"+str(authority)+("-"+"-".join(sub) if sub else "")
+        if text not in expected or text in actual:
+            raise PermissionError("unexpected administrator storage trustee")
+        actual.add(text)
+        offset += length
+    if actual != expected:
+        raise PermissionError("incomplete administrator storage ACL")

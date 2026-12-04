@@ -17,6 +17,7 @@ from sentinel_bs_shared.protocol import (
 )
 from .config_edit import ConfigConflict, digest, read_config, save_config
 from .windows_acl import is_local_system
+from .reconnect_guard import confirm_reconnect
 
 from .. import __version__
 from .client import AgentClient, AgentIdentity
@@ -173,6 +174,7 @@ class AgentRuntime:
             windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
             self._session_ready = True
             await send_envelope(client.build_capabilities_update(snapshot))
+            confirm_reconnect(self.config_manager.path)
             runner = self._configure_job_runner(snapshot)
             job_tasks: set[asyncio.Task[None]] = set()
 

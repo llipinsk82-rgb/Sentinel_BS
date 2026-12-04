@@ -175,3 +175,13 @@ not bypass configuration compatibility checks. Failed rollback retains
 the marker for diagnosis. An update that never selected the new release
 disarms the guard. This timer survives agent/helper restart, not a machine
 reboot; after reboot an unresolved marker requires operator verification.
+
+
+Windows account-preserving upgrades support `-RequireReconnect` in addition
+to the exact release ID. The native installer records an administrator-only
+nonce and target, starts the new service and waits for the actual running
+agent to acknowledge an authenticated Hub connection. If it does not
+reconnect within the bounded timeout, the existing SCM rollback restores
+the previous service command without changing account, identity or YAML.
+The disposable native CI smoke deliberately stops its fixture Hub to
+exercise this path. This local installer path is not yet remote Windows OTA.
