@@ -393,7 +393,16 @@ def apply_staged_agent_update(
             )
             if installer_runner is None and current_release_id() == release:
                 return release
-            installed = Path(runner(source))
+            nonce = None
+            if installer_runner is None:
+                from . import rollback_guard
+                nonce = rollback_guard.arm(release)
+            try:
+                installed = Path(runner(source))
+            except BaseException:
+                if nonce is not None:
+                    rollback_guard.abort_unselected(nonce)
+                raise
     except LifecycleUpdateError:
         raise
     except Exception as exc:

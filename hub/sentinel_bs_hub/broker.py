@@ -54,6 +54,8 @@ _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
         "download_hash_mismatch",
         "download_layout_invalid",
         "running_release_unknown",
+        "rollback_guard_unavailable",
+        "rollback_guard_pending",
         "installer_unavailable",
         "dispatch_not_sent",
     }

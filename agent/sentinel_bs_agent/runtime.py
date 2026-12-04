@@ -18,7 +18,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1, key_id_for_public_key
-from sentinel_bs_shared.release_runtime import current_release_id
+from sentinel_bs_shared.release_runtime import current_release_id, running_release_id
 from sentinel_bs_shared.protocol import (
     Envelope,
     HeartbeatPayload,
@@ -111,6 +111,21 @@ async def _complete_pending_lifecycle_handoff(
             return
         await asyncio.sleep(0.05)
     raise RuntimeError("lifecycle handoff marker not cleared")
+
+
+async def _confirm_pending_update(client: UnixPrivilegedClient) -> None:
+    from .rollback_guard import STATE
+    release = running_release_id()
+    if release is None:
+        return
+    try:
+        if not STATE.exists():
+            return
+        await asyncio.wait_for(client.execute(OperationRequest(
+            "lifecycle_confirm", {"release_id":release}, timeout_seconds=10)), timeout=10)
+    except (OSError, TimeoutError, ValueError):
+        # Retry after the next authenticated heartbeat; do not stop a healthy agent.
+        pass
 
 
 async def _default_lifecycle_restart(
@@ -783,6 +798,7 @@ class AgentRuntime:
             runner = self._configure_job_runner(snapshot)
             await self._publish_loaded_config(snapshot, client=client, runner=runner)
             await send_envelope(client.build_capabilities_update(self._published_snapshot))
+            await _confirm_pending_update(self.privileged_client)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
@@ -986,6 +1002,7 @@ class AgentRuntime:
                             ).model_dump(mode="json"),
                         )
                         await send_envelope(heartbeat)
+                        await _confirm_pending_update(self.privileged_client)
                         next_heartbeat = now + self.heartbeat_interval
 
             receiver = asyncio.create_task(receiver_loop())

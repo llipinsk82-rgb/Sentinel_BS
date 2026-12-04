@@ -441,6 +441,20 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
 
     # Defense in depth: even a direct socket client cannot choose a config or
     # execution context. The root-owned policy is reloaded for every request.
+    if request.operation == "lifecycle_confirm":
+        if set(request.args) != {"release_id"}:
+            return _failure("invalid_request", started=started)
+        from .rollback_guard import confirm
+        try:
+            confirmed = await asyncio.to_thread(confirm, request.args["release_id"])
+        except (OSError, LifecycleUpdateError):
+            return _failure("rollback_guard_invalid", started=started)
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS, exit_code=0,
+            stdout=json.dumps({"confirmed": confirmed}), stderr="", truncated=False,
+            duration_ms=max(0, int((time.monotonic()-started)*1000)), error_code=None,
+        )
+
     if request.operation == "lifecycle_handoff":
         try:
             policy.require_capability("lifecycle_update")

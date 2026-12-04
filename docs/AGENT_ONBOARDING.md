@@ -161,3 +161,17 @@ exact published release ID in addition to the trusted raw bundle SHA-256.
 A mismatched release is rejected before switching the service; a previously
 staged exact release may be re-used only after its full manifest verifies.
 This mode does not promote the service account or replace configuration.
+
+
+### Linux rollback guard
+
+Before an enabled Linux lifecycle update selects the verified target, the
+root helper verifies the current release and arms one independent transient
+systemd timer (540 seconds, covering the update and reconnect budgets).
+The new running release confirms the guard only after authenticated Hub
+hello and capability publication. If it never confirms, the timer invokes
+the official rollback installer for the exact previous release; it does
+not bypass configuration compatibility checks. Failed rollback retains
+the marker for diagnosis. An update that never selected the new release
+disarms the guard. This timer survives agent/helper restart, not a machine
+reboot; after reboot an unresolved marker requires operator verification.
