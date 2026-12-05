@@ -157,3 +157,7 @@ def test_worker_waits_for_dispatch_completion_marker(tmp_path):
     )
     assert "go.json" in script
     assert "dispatch completion marker missing" in script
+
+
+def test_release_pending_update_is_safe_noop_without_trial(tmp_path):
+    assert ota.release_pending_update(tmp_path) is False
