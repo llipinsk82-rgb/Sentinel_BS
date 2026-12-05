@@ -37,6 +37,7 @@ from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
 from .lifecycle import HostLifecycleService
+from .fleet_update import FleetUpdateCoordinator
 from .health_alerts import HealthMonitor
 from .mcp_server import build_mcp_server
 from .mcp_tools import MCPToolService
@@ -411,6 +412,7 @@ def create_app(
 
     sessions.set_on_remove(_on_agent_session_removed)
     lifecycle = HostLifecycleService(storage, sessions, jobs.audit, jobs=jobs)
+    fleet_update = FleetUpdateCoordinator(lifecycle, storage, jobs)
     policy_recovery_tasks: set[asyncio.Task[object]] = set()
 
     def _consume_policy_recovery(task: asyncio.Task[object]) -> None:
@@ -457,6 +459,9 @@ def create_app(
         ),
         lifecycle_service=(
             lifecycle if resolved_panel_auth_settings.mode == "cloudflare-access" else None
+        ),
+        fleet_update_service=(
+            fleet_update if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
         enrollment_service=(
             enrollment if resolved_panel_auth_settings.mode == "cloudflare-access" else None
@@ -516,6 +521,7 @@ def create_app(
     app.state.sessions = sessions
     app.state.jobs = jobs
     app.state.lifecycle = lifecycle
+    app.state.fleet_update = fleet_update
     app.state.mcp_tools = mcp_tools
     app.state.mcp_server = mcp_server
     app.state.public_auth_settings = public_auth_settings
