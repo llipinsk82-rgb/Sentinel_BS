@@ -193,15 +193,19 @@ def build_mcp_server(
             operation_key=operation_key,
         )
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def job_get(job_id: str) -> dict[str, object]:
-        """Requires sentinel:read. Return current state and bounded output for a submitted job."""
-        return service.job_get(job_id)
-
     @mcp.tool()
-    async def job_cancel(job_id: str) -> dict[str, object]:
-        """Requires sentinel:write. Request safe cancellation of a non-final job."""
-        return await service.job_cancel(job_id)
+    async def job_get(
+        job_id: str,
+        action: Literal["get", "cancel"] = "get",
+    ) -> dict[str, object]:
+        """Get live job state, or safely request cancellation.
+
+        action=get requires sentinel:read. action=cancel requires sentinel:write.
+        Existing callers that pass only job_id retain the read-only behavior.
+        """
+        if action == "cancel":
+            return await service.job_cancel(job_id)
+        return service.job_get(job_id)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def audit_recent(
