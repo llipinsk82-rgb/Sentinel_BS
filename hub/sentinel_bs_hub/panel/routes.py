@@ -116,7 +116,7 @@ class ScopedPolicyConstraints:
         return tuple(sorted({action for _, _, actions in self.service_rules for action in actions}))
 
 
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"job_cancel", "health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -142,6 +142,8 @@ class RegistryReader(Protocol):
 
 class JobReader(Protocol):
     def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]: ...
+    def progress_history(self, job_id: str, *, limit: int = 32): ...
+    async def cancel(self, job_id: str): ...
 
 
 class AuditReader(Protocol):
@@ -319,7 +321,11 @@ def _job_rows(
     records = jobs.list_recent(host_id=host_id, limit=limit)
     if status is not None:
         records = [record for record in records if record.status.value == status]
-    return build_job_rows(records, _host_names(hosts))
+    progress = {
+        record.job_id: jobs.progress_history(record.job_id, limit=32)
+        for record in records
+    }
+    return build_job_rows(records, _host_names(hosts), progress_by_job=progress)
 
 
 def _audit_rows(
@@ -1234,10 +1240,53 @@ def build_panel_app(
         status = request.query_params.get("status") or None
         limit = _clamped_limit(request)
         rows = _job_rows(jobs, hosts, host_id=host_id, status=status, limit=limit)
+        subject = _request_subject(request)
+        owner_actions = _owner_actions_allowed(request)
+        cancel_csrf_token = (
+            issue_operations_csrf(app.state.operations_csrf_secret, subject)
+            if owner_actions and app.state.operations_service is not None
+            else ""
+        )
         return _TEMPLATES.TemplateResponse(
             request,
             "jobs.html",
-            {"rows": rows, "hosts": hosts, "selected_host": host_id, "selected_status": status, "limit": limit},
+            {
+                "rows": rows,
+                "hosts": hosts,
+                "selected_host": host_id,
+                "selected_status": status,
+                "limit": limit,
+                "owner_actions": owner_actions,
+                "cancel_csrf_token": cancel_csrf_token,
+            },
+        )
+
+    @app.post("/jobs/{job_id}/cancel")
+    async def cancel_job(request: Request, job_id: str):
+        if app.state.operations_service is None:
+            raise HTTPException(status_code=404, detail="operations unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        _owner_mutation_actor(request, app.state.policy_security)
+        fields = await _urlencoded_fields(request)
+        try:
+            verify_operations_csrf(
+                app.state.operations_csrf_secret,
+                subject,
+                _one_field(fields, "cancel_csrf_token"),
+            )
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        try:
+            await jobs.cancel(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown job") from exc
+        except JobDispatchError as exc:
+            raise HTTPException(status_code=409, detail=exc.code) from exc
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/jobs",
+            status_code=303,
         )
 
     @app.get("/audit", response_class=HTMLResponse)
@@ -1931,7 +1980,22 @@ def build_panel_app(
         host_id = request.query_params.get("host_id") or None
         status = request.query_params.get("status") or None
         rows = _job_rows(jobs, hosts, host_id=host_id, status=status, limit=_clamped_limit(request))
-        return _TEMPLATES.TemplateResponse(request, "partials/jobs_table.html", {"rows": rows})
+        subject = _request_subject(request)
+        owner_actions = _owner_actions_allowed(request)
+        cancel_csrf_token = (
+            issue_operations_csrf(app.state.operations_csrf_secret, subject)
+            if owner_actions and app.state.operations_service is not None
+            else ""
+        )
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "partials/jobs_table.html",
+            {
+                "rows": rows,
+                "owner_actions": owner_actions,
+                "cancel_csrf_token": cancel_csrf_token,
+            },
+        )
 
     @app.get("/fragments/hosts/{host_id}", response_class=HTMLResponse)
     async def host_fragment(request: Request, host_id: str):
