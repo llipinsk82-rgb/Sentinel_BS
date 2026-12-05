@@ -838,6 +838,13 @@ class JobBroker:
     def latest_progress(self, job_id: str):
         return self.store.latest_progress(job_id)
 
+    def progress_histories(
+        self, job_ids: list[str] | tuple[str, ...], *, limit_per_job: int = 32
+    ):
+        return self.store.progress_histories(
+            job_ids, limit_per_job=limit_per_job
+        )
+
     def handle_result(self, message: Envelope) -> JobRecord:
         job = self._job_for_message(message, MessageType.JOB_RESULT)
         try:
