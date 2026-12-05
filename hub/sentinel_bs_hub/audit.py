@@ -148,9 +148,15 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
     if operation == "lifecycle_update":
         release_id = args.get("release_id")
         archive_sha256 = args.get("archive_sha256")
+        verification_mode = args.get("verification_mode")
         return {
             "release_id": release_id if isinstance(release_id, str) else None,
             "archive_sha256": archive_sha256 if isinstance(archive_sha256, str) else None,
+            "verification_mode": (
+                verification_mode
+                if verification_mode in {None, "local-v1"}
+                else "invalid"
+            ),
         }
 
     if operation in {
