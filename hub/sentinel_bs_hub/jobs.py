@@ -114,6 +114,22 @@ class JobStore:
             )
             connection.execute(
                 """
+                CREATE TABLE IF NOT EXISTS job_progress (
+                    job_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    PRIMARY KEY (job_id, sequence),
+                    FOREIGN KEY(job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_job_progress_job_sequence "
+                "ON job_progress(job_id, sequence DESC)"
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS job_terminal_intents (
                     job_id TEXT PRIMARY KEY,
                     status TEXT NOT NULL,
@@ -301,6 +317,93 @@ class JobStore:
                     (host_id, limit),
                 ).fetchall()
         return [self._row_to_record(row) for row in rows]
+
+    def append_progress(
+        self,
+        job_id: str,
+        *,
+        sequence: int,
+        payload: dict[str, Any],
+        recorded_at: datetime | None = None,
+        history_limit: int = 128,
+    ) -> dict[str, Any]:
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise ValueError("invalid progress sequence")
+        if not 1 <= history_limit <= 512:
+            raise ValueError("history_limit must be 1..512")
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        timestamp = recorded_at or datetime.now(UTC)
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            job = connection.execute(
+                "SELECT status FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            existing = connection.execute(
+                "SELECT payload_json, recorded_at FROM job_progress "
+                "WHERE job_id = ? AND sequence = ?",
+                (job_id, sequence),
+            ).fetchone()
+            if existing is not None:
+                if existing["payload_json"] != encoded:
+                    raise JobTransitionError("conflicting progress replay")
+                return {
+                    "sequence": sequence,
+                    "recorded_at": existing["recorded_at"],
+                    **dict(json.loads(existing["payload_json"])),
+                }
+            connection.execute(
+                "INSERT INTO job_progress(job_id, sequence, recorded_at, payload_json) "
+                "VALUES (?, ?, ?, ?)",
+                (job_id, sequence, timestamp.isoformat(), encoded),
+            )
+            connection.execute(
+                """
+                DELETE FROM job_progress
+                WHERE job_id = ? AND sequence NOT IN (
+                    SELECT sequence FROM job_progress
+                    WHERE job_id = ?
+                    ORDER BY sequence DESC LIMIT ?
+                )
+                """,
+                (job_id, job_id, history_limit),
+            )
+        return {"sequence": sequence, "recorded_at": timestamp.isoformat(), **payload}
+
+    def progress_history(self, job_id: str, *, limit: int = 32) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 128:
+            raise ValueError("progress history limit must be 1..128")
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                "SELECT sequence, recorded_at, payload_json FROM job_progress "
+                "WHERE job_id = ? ORDER BY sequence DESC LIMIT ?",
+                (job_id, limit),
+            ).fetchall()
+        result = [
+            {
+                "sequence": int(row["sequence"]),
+                "recorded_at": row["recorded_at"],
+                **dict(json.loads(row["payload_json"])),
+            }
+            for row in reversed(rows)
+        ]
+        return result
+
+    def latest_progress(self, job_id: str) -> dict[str, Any] | None:
+        with self.storage.connect() as connection:
+            row = connection.execute(
+                "SELECT sequence, recorded_at, payload_json FROM job_progress "
+                "WHERE job_id = ? ORDER BY sequence DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "sequence": int(row["sequence"]),
+            "recorded_at": row["recorded_at"],
+            **dict(json.loads(row["payload_json"])),
+        }
 
     def latest_lifecycle_update(self, host_id: str) -> JobRecord | None:
         with self.storage.connect() as connection:
