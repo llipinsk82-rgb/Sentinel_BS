@@ -100,6 +100,9 @@ class HelloPayload(BaseModel):
     # Kept separate from the policy-control acknowledgement so pre-runtime-config
     # hubs still negotiate policy_manager_v1 exactly as before.
     runtime_config_read: StrictBool = False
+    # Separate opt-in flag: older Hubs ignore this unknown field while still
+    # matching the legacy control_features list exactly.
+    job_progress: StrictBool = False
     telemetry: HostTelemetryPayload | None = None
 
 
