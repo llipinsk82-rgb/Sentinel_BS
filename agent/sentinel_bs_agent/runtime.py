@@ -113,6 +113,24 @@ async def _complete_pending_lifecycle_handoff(
     raise RuntimeError("lifecycle handoff marker not cleared")
 
 
+async def _confirm_current_lifecycle_update(
+    *, privileged_client: UnixPrivilegedClient | None = None
+) -> None:
+    release_id = current_release_id(Path("/"))
+    if release_id is None:
+        return
+    client = privileged_client or UnixPrivilegedClient()
+    result = await client.execute(
+        OperationRequest(
+            operation="lifecycle_confirm",
+            args={"release_id": release_id},
+            timeout_seconds=30,
+        )
+    )
+    if result.status is not ExecutionStatus.SUCCESS:
+        raise RuntimeError(result.error_code or "lifecycle confirmation failed")
+
+
 async def _default_lifecycle_restart(
     *, privileged_client: UnixPrivilegedClient | None = None
 ) -> None:
@@ -783,6 +801,7 @@ class AgentRuntime:
             runner = self._configure_job_runner(snapshot)
             await self._publish_loaded_config(snapshot, client=client, runner=runner)
             await send_envelope(client.build_capabilities_update(self._published_snapshot))
+            await _confirm_current_lifecycle_update(privileged_client=self.privileged_client)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:

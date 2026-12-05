@@ -27,6 +27,7 @@ from sentinel_bs_shared.config_yaml import render_minimal_agent_config
 from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
 import yaml
 from sentinel_bs_shared.release_runtime import current_release_id
+from sentinel_bs_shared.rollback_trial_state import TrialState
 
 from .config import ConfigManager
 from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
@@ -47,6 +48,7 @@ DEFAULT_CONFIG_PATH = Path("/etc/sentinel-bs/config.yaml")
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 DEFAULT_LIFECYCLE_HANDOFF_MARKER = Path("/etc/sentinel-bs/.lifecycle-handoff.pending")
+DEFAULT_LIFECYCLE_TRIAL_STATE = Path("/etc/sentinel-bs/.ota-trial.json")
 
 
 def _result_payload(result: ExecutionResult) -> dict[str, Any]:
@@ -94,6 +96,92 @@ class PolicyControlError(RuntimeError):
 
 def _run_systemctl(*args: str) -> None:
     subprocess.run(["systemctl", *args], check=True, timeout=30)
+
+
+def _read_lifecycle_trial(
+    path: Path = DEFAULT_LIFECYCLE_TRIAL_STATE,
+    *,
+    expected_uid: int = 0,
+) -> TrialState | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_trial_unreadable") from exc
+    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != expected_uid or info.st_nlink != 1 or path.is_symlink()):
+        raise LifecycleUpdateError("lifecycle_trial_permissions")
+    try:
+        return TrialState.from_json(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise LifecycleUpdateError("lifecycle_trial_invalid") from exc
+
+
+def _remove_lifecycle_trial(path: Path = DEFAULT_LIFECYCLE_TRIAL_STATE) -> None:
+    try:
+        path.unlink()
+        fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_trial_cleanup_failed") from exc
+
+
+def _confirm_lifecycle_trial(
+    release_id: str,
+    *,
+    path: Path = DEFAULT_LIFECYCLE_TRIAL_STATE,
+    expected_uid: int = 0,
+) -> bool:
+    trial = _read_lifecycle_trial(path, expected_uid=expected_uid)
+    if trial is None:
+        return False
+    if trial.target != release_id or current_release_id(Path("/")) != release_id:
+        raise LifecycleUpdateError("lifecycle_trial_release_mismatch")
+    _remove_lifecycle_trial(path)
+    return True
+
+
+def _arm_lifecycle_rollback_guard(release_id: str) -> None:
+    trial = _read_lifecycle_trial()
+    if trial is None or trial.target != release_id or current_release_id(Path("/")) != release_id:
+        raise LifecycleUpdateError("lifecycle_trial_release_mismatch")
+    _run_systemctl("daemon-reload")
+    _run_systemctl("enable", "sentinel-bs-ota-guard.service")
+    _run_systemctl("restart", "sentinel-bs-ota-guard.service")
+
+
+def _restore_previous_after_guard_failure(release_id: str) -> None:
+    trial = _read_lifecycle_trial()
+    if trial is None or trial.target != release_id:
+        raise LifecycleUpdateError("lifecycle_guard_rollback_failed")
+    installer = Path("/usr/local/lib/sentinel-bs-breakglass/install.py")
+    if not installer.is_file() or installer.is_symlink():
+        raise LifecycleUpdateError("lifecycle_guard_rollback_failed")
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable, "-B", str(installer), "rollback",
+                "--role", "agent", "--release-id", trial.previous, "--no-systemctl",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=120,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LifecycleUpdateError("lifecycle_guard_rollback_failed") from exc
+    if completed.returncode != 0 or current_release_id(Path("/")) != trial.previous:
+        raise LifecycleUpdateError("lifecycle_guard_rollback_failed")
+    _remove_lifecycle_trial()
 
 
 def _prepare_lifecycle_handoff(release_id: str) -> None:
@@ -441,6 +529,37 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
 
     # Defense in depth: even a direct socket client cannot choose a config or
     # execution context. The root-owned policy is reloaded for every request.
+    if request.operation == "lifecycle_confirm":
+        release_id = request.args.get("release_id")
+        if set(request.args) != {"release_id"} or not isinstance(release_id, str):
+            return _failure("invalid_request", started=started)
+        try:
+            trial = _read_lifecycle_trial()
+        except LifecycleUpdateError as exc:
+            return _failure(str(exc) or "lifecycle_trial_invalid", started=started)
+        if trial is None:
+            confirmed = False
+        else:
+            try:
+                policy.require_capability("lifecycle_update")
+                confirmed = _confirm_lifecycle_trial(release_id)
+            except (PolicyDenied, LifecycleUpdateError) as exc:
+                error_code = "policy_denied" if isinstance(exc, PolicyDenied) else str(exc)
+                return _failure(error_code or "lifecycle_confirm_failed", started=started)
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=json.dumps(
+                {"release_id": release_id, "confirmed": confirmed},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            stderr="",
+            truncated=False,
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            error_code=None,
+        )
+
     if request.operation == "lifecycle_handoff":
         try:
             policy.require_capability("lifecycle_update")
@@ -494,6 +613,14 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
         except LifecycleUpdateError as exc:
             error_code = str(exc) or "lifecycle_update_failed"
             return _failure(error_code, started=started)
+        try:
+            _arm_lifecycle_rollback_guard(updated_release)
+        except (LifecycleUpdateError, OSError, subprocess.SubprocessError):
+            try:
+                _restore_previous_after_guard_failure(updated_release)
+            except LifecycleUpdateError:
+                return _failure("lifecycle_guard_rollback_failed", started=started)
+            return _failure("lifecycle_guard_failed_rolled_back", started=started)
         return ExecutionResult(
             status=ExecutionStatus.SUCCESS,
             exit_code=0,

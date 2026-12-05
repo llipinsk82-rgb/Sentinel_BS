@@ -1,0 +1,18 @@
+[Unit]
+Description=Sentinel_BS OTA Rollback Guard
+After=local-fs.target
+ConditionPathExists=/etc/sentinel-bs/.ota-trial.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/lib/sentinel-bs-breakglass/sentinel_bs_breakglass.py _ota-auto-rollback
+NoNewPrivileges=yes
+ProtectHome=yes
+TimeoutStartSec=5min
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

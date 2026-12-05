@@ -7,6 +7,8 @@ import fcntl
 import json
 import os
 import pwd
+import secrets
+import time
 import grp
 import shutil
 import stat
@@ -38,6 +40,8 @@ DEFAULT_MCP_ALLOWED_HOSTS = "127.0.0.1:*,localhost:*,[::1]:*"
 DEFAULT_MCP_ALLOWED_ORIGINS = "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
 DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS = "127.0.0.0/8,::1/128"
 LIFECYCLE_HANDOFF_MARKER = "/etc/sentinel-bs/.lifecycle-handoff.pending"
+LIFECYCLE_TRIAL_STATE = "/etc/sentinel-bs/.ota-trial.json"
+LIFECYCLE_TRIAL_GRACE_SECONDS = 150.0
 
 
 def _canonical_owner_subjects(subjects: Sequence[str]) -> str:
@@ -444,6 +448,57 @@ def _remove_lifecycle_handoff_marker(root: Path, release_id: str) -> None:
     _fsync_directory(marker.parent)
 
 
+def _write_lifecycle_trial(
+    root: Path,
+    previous_release: str,
+    target_release: str,
+    *,
+    grace_seconds: float = LIFECYCLE_TRIAL_GRACE_SECONDS,
+) -> Path:
+    try:
+        previous = validate_release_id(previous_release)
+        target = validate_release_id(target_release)
+    except ValueError as exc:
+        raise InstallError("invalid lifecycle trial release") from exc
+    if previous == target or grace_seconds <= 0:
+        raise InstallError("invalid lifecycle trial")
+    path = _under(root, LIFECYCLE_TRIAL_STATE)
+    if path.exists() or path.is_symlink():
+        raise InstallError("lifecycle trial already pending")
+    started = time.time()
+    document = {
+        "trial_id": secrets.token_hex(16),
+        "previous": previous,
+        "target": target,
+        "started": started,
+        "deadline": started + float(grace_seconds),
+    }
+    _write_atomic(
+        path,
+        json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n",
+        0o600,
+    )
+    _fsync_directory(path.parent)
+    return path
+
+
+def _remove_lifecycle_trial(root: Path, target_release: str) -> None:
+    path = _under(root, LIFECYCLE_TRIAL_STATE)
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise InstallError("lifecycle trial unreadable") from exc
+    if not isinstance(document, dict) or document.get("target") != target_release:
+        raise InstallError("lifecycle trial mismatch")
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise InstallError("lifecycle trial cleanup failed") from exc
+    _fsync_directory(path.parent)
+
+
 def _validate_agent_config(release_dir: Path, config_path: Path, *, existing: bool) -> None:
     python = release_dir / "venv/bin/python"
     if not python.is_file():
@@ -664,7 +719,10 @@ def _snapshot_units(
 ) -> dict[str, tuple[str, bytes | str | None, int | None]]:
     unit_dir = _under(root, "/etc/systemd/system")
     snapshot: dict[str, tuple[str, bytes | str | None, int | None]] = {}
-    for name in _unit_names(role):
+    names = _unit_names(role)
+    if role == "agent":
+        names = (*names, "sentinel-bs-ota-guard.service")
+    for name in names:
         path = unit_dir / name
         try:
             info = path.lstat()
@@ -743,6 +801,10 @@ def _install_units(source_release: Path, root: Path, role: str) -> None:
         if not source.is_file():
             raise InstallError(f"missing systemd unit: {name}")
         _copy_atomic(source, unit_dir / name, 0o644)
+    if role == "agent":
+        optional = source_release / "systemd" / "sentinel-bs-ota-guard.service"
+        if optional.is_file():
+            _copy_atomic(optional, unit_dir / optional.name, 0o644)
 
 
 def _prepare_persistent_layout(
@@ -1034,6 +1096,21 @@ def install_release(
         if not directory.exists():
             directory.mkdir(parents=True, mode=0o755)
             directory.chmod(0o755)
+    lifecycle_previous_release: str | None = None
+    if role == "agent" and lifecycle_handoff_required:
+        current = _under(root, "/opt/sentinel-bs/current")
+        try:
+            previous_dir = current.resolve(strict=True)
+            releases_root = releases.resolve(strict=True)
+        except OSError as exc:
+            raise InstallError("current release unavailable for lifecycle trial") from exc
+        if previous_dir.parent != releases_root:
+            raise InstallError("current release unavailable for lifecycle trial")
+        try:
+            lifecycle_previous_release = validate_release_id(previous_dir.name)
+        except ValueError as exc:
+            raise InstallError("current release unavailable for lifecycle trial") from exc
+
     release_dir = releases / release_id
     if release_dir.exists():
         raise InstallError("release already installed")
@@ -1105,6 +1182,9 @@ def install_release(
         )
         if role == "agent" and lifecycle_handoff_required:
             _write_lifecycle_handoff_marker(root, release_id)
+            if lifecycle_previous_release is None:
+                raise InstallError("current release unavailable for lifecycle trial")
+            _write_lifecycle_trial(root, lifecycle_previous_release, release_id)
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
         if _live_root(root) and not no_systemctl:
             identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
@@ -1124,6 +1204,10 @@ def install_release(
             if role == "agent" and lifecycle_handoff_required:
                 try:
                     _remove_lifecycle_handoff_marker(root, release_id)
+                except Exception as exc:  # unit restoration must still run
+                    restore_error = exc
+                try:
+                    _remove_lifecycle_trial(root, release_id)
                 except Exception as exc:  # unit restoration must still run
                     restore_error = exc
             try:

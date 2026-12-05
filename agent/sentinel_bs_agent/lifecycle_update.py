@@ -28,6 +28,7 @@ _AGENT_UNIT_NAMES = (
     "sentinel-bs-agent.service",
     "sentinel-bs-privileged.socket",
     "sentinel-bs-privileged.service",
+    "sentinel-bs-ota-guard.service",
 )
 
 

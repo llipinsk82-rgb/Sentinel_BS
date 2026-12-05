@@ -11,7 +11,9 @@ sys.dont_write_bytecode = True
 import argparse
 import json
 import os
+import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +44,8 @@ class CommandResult:
 
 
 Runner = Callable[[Sequence[str]], CommandResult]
+
+_OTA_TRIAL_RELATIVE = Path("etc/sentinel-bs/.ota-trial.json")
 
 _ROLE_UNITS = {
     "hub": ("sentinel-bs-hub.service",),
@@ -96,6 +100,72 @@ def _audit(path: Path, *, action: str, result: str, role: str | None = None, rel
         os.close(fd)
 
 
+def _read_ota_trial(root: Path) -> tuple[Path, dict[str, object]] | None:
+    path = root / _OTA_TRIAL_RELATIVE
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise BreakGlassError("OTA trial unavailable") from exc
+    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1 or path.is_symlink()):
+        raise BreakGlassError("OTA trial permissions invalid")
+    if root == Path("/") and info.st_uid != 0:
+        raise BreakGlassError("OTA trial owner invalid")
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BreakGlassError("OTA trial invalid") from exc
+    if not isinstance(document, dict) or set(document) != {
+        "trial_id", "previous", "target", "started", "deadline"
+    }:
+        raise BreakGlassError("OTA trial invalid")
+    trial_id = document.get("trial_id")
+    if (not isinstance(trial_id, str) or len(trial_id) != 32
+            or any(char not in "0123456789abcdef" for char in trial_id)):
+        raise BreakGlassError("OTA trial invalid")
+    try:
+        previous = validate_release_id(document.get("previous"))
+        target = validate_release_id(document.get("target"))
+    except (TypeError, ValueError) as exc:
+        raise BreakGlassError("OTA trial invalid") from exc
+    started = document.get("started")
+    deadline = document.get("deadline")
+    if (isinstance(started, bool) or isinstance(deadline, bool)
+            or not isinstance(started, (int, float)) or not isinstance(deadline, (int, float))
+            or started < 0 or deadline <= started):
+        raise BreakGlassError("OTA trial invalid")
+    document["previous"] = previous
+    document["target"] = target
+    return path, document
+
+
+def _remove_ota_trial(path: Path) -> None:
+    try:
+        path.unlink()
+        fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise BreakGlassError("OTA trial cleanup failed") from exc
+
+
+def _current_release_name(root: Path) -> str:
+    current = root / "opt/sentinel-bs/current"
+    releases = (root / "opt/sentinel-bs/releases").resolve()
+    try:
+        selected = current.resolve(strict=True)
+        selected.relative_to(releases)
+        return validate_release_id(selected.name)
+    except (OSError, ValueError) as exc:
+        raise BreakGlassError("current release unavailable") from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sentinel-bs-breakglass")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -107,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     reinstall = sub.add_parser("reinstall-release")
     reinstall.add_argument("--role", choices=sorted(_ROLE_UNITS), required=True)
     reinstall.add_argument("--release-id", required=True)
+    sub.add_parser("_ota-auto-rollback", help=argparse.SUPPRESS)
     return parser
 
 
@@ -164,6 +235,48 @@ def execute(
             except InstallError as exc:
                 raise BreakGlassError("release reactivation failed") from exc
             response = {"ok": True, "action": action, "role": role, "release_id": release_id}
+        elif action == "_ota-auto-rollback":
+            loaded = _read_ota_trial(target_root)
+            if loaded is None:
+                response = {"ok": True, "action": action, "pending": False}
+            else:
+                trial_path, trial = loaded
+                trial_id = str(trial["trial_id"])
+                deadline = float(trial["deadline"])
+                while time.time() < deadline:
+                    time.sleep(min(1.0, max(0.0, deadline - time.time())))
+                    refreshed = _read_ota_trial(target_root)
+                    if refreshed is None:
+                        return {"ok": True, "action": action, "pending": False, "confirmed": True}
+                    if str(refreshed[1]["trial_id"]) != trial_id:
+                        return {"ok": True, "action": action, "pending": False, "superseded": True}
+                refreshed = _read_ota_trial(target_root)
+                if refreshed is None:
+                    response = {"ok": True, "action": action, "pending": False, "confirmed": True}
+                elif str(refreshed[1]["trial_id"]) != trial_id:
+                    response = {"ok": True, "action": action, "pending": False, "superseded": True}
+                else:
+                    trial_path, trial = refreshed
+                    previous = str(trial["previous"])
+                    target = str(trial["target"])
+                    selected = _current_release_name(target_root)
+                    release_id = previous
+                    if selected == previous:
+                        _remove_ota_trial(trial_path)
+                        response = {"ok": True, "action": action, "rolled_back": False, "release_id": previous}
+                    elif selected != target:
+                        raise BreakGlassError("OTA trial conflicts with selected release")
+                    else:
+                        _verify_release(target_root, previous)
+                        try:
+                            rollback_release(
+                                target_root, previous, role="agent",
+                                no_systemctl=target_root != Path("/"),
+                            )
+                        except InstallError as exc:
+                            raise BreakGlassError("automatic OTA rollback failed") from exc
+                        _remove_ota_trial(trial_path)
+                        response = {"ok": True, "action": action, "rolled_back": True, "release_id": previous}
         else:  # argparse makes this unreachable
             raise BreakGlassError("unsupported action")
     except Exception:
