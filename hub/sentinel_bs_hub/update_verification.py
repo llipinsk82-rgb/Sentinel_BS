@@ -35,13 +35,49 @@ def verify_update(host: Mapping[str, object], job: JobRecord | None, *,
     telemetry = host.get("telemetry")
     updated = host.get("telemetry_updated_at")
     observed = telemetry.get("release_id") if isinstance(telemetry, dict) else None
+    confirmed = (
+        telemetry.get("lifecycle_confirmed_release_id")
+        if isinstance(telemetry, dict)
+        else None
+    )
+    local_confirmation_required = (
+        job.args_summary.get("verification_mode") == "local-v1"
+    )
     # Hub timestamps, not the agent clock. Ignore pre-install telemetry.
     post_install = isinstance(updated, datetime) and job.updated_at < updated <= now
     current = post_install and now - updated < TELEMETRY_FRESHNESS
     if post_install and observed == target:
-        if current and host.get("status") == "online":
-            return UpdateVerification("verified", "Target release confirmed by fresh telemetry", target)
-        return UpdateVerification("not_current", "Target release was observed; host health is not current", target)
+        locally_confirmed = (
+            not local_confirmation_required or confirmed == target
+        )
+        if (
+            locally_confirmed
+            and current
+            and host.get("status") == "online"
+        ):
+            detail = (
+                "Target release and local rollback guard confirmed by fresh telemetry"
+                if local_confirmation_required
+                else "Target release confirmed by fresh telemetry"
+            )
+            return UpdateVerification("verified", detail, target)
+        if locally_confirmed:
+            return UpdateVerification(
+                "not_current",
+                "Target release was observed; host health is not current",
+                target,
+            )
+        if now - job.updated_at < RECONNECT_GRACE:
+            return UpdateVerification(
+                "awaiting",
+                "Target release observed; awaiting local rollback-guard confirmation",
+                target,
+            )
+        return UpdateVerification(
+            "unconfirmed",
+            "Target release observed without local rollback-guard confirmation",
+            target,
+        )
     if now - job.updated_at < RECONNECT_GRACE:
         return UpdateVerification("awaiting", "Installer succeeded; awaiting target release telemetry", target)
     if current and host.get("status") == "online" and isinstance(observed, str):
