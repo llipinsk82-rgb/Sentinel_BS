@@ -153,13 +153,17 @@ def _optional_digest(value: object) -> str | None:
 
 class HelloAckPayloadV1(_StrictPayload):
     version: Literal["policy-manager-hello-v1"] = "policy-manager-hello-v1"
-    control_features: list[Literal["policy_manager_v1"]]
+    control_features: list[Literal["policy_manager_v1", "job_progress_v1"]]
 
     @field_validator("control_features")
     @classmethod
     def exact_feature(cls, value: list[str]) -> list[str]:
-        if value != ["policy_manager_v1"]:
-            raise ValueError("control_features must contain policy_manager_v1 exactly once")
+        if not value or value[0] != "policy_manager_v1":
+            raise ValueError("control_features must start with policy_manager_v1")
+        if len(value) != len(set(value)) or any(
+            item not in {"policy_manager_v1", "job_progress_v1"} for item in value
+        ):
+            raise ValueError("unsupported or duplicate control feature")
         return value
 
 
