@@ -49,7 +49,7 @@ class AgentClient:
             capabilities = self.config.capabilities
             capabilities_hash = self.config.capabilities_hash
             config_revision = self.config.revision
-        control_features = ["policy_manager_v1", "job_progress_v1"]
+        control_features = ["policy_manager_v1"]
         if "lifecycle_update" in capabilities:
             try:
                 origin_from_ws(self.hub_ws_url)
@@ -65,6 +65,7 @@ class AgentClient:
             config_revision=config_revision,
             control_features=control_features,
             runtime_config_read=True,
+            job_progress=True,
             telemetry=collect_host_telemetry(self.config),
         )
         return Envelope.new(
