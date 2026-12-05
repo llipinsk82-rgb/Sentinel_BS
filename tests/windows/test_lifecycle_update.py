@@ -83,3 +83,39 @@ async def test_prepare_rejects_unpinned_origin_before_download(tmp_path, monkeyp
             hub_ws_url="wss://agents.example/agent/ws",
             data_root=tmp_path,
         )
+
+
+def test_worker_does_not_use_stale_native_exit_code_for_powershell_script(tmp_path):
+    data = tmp_path / "SentinelBS"
+    trial = data / "ota" / ("f" * 32)
+    script = ota._worker_script(
+        trial_id="f" * 32,
+        previous="a" * 40,
+        target="b" * 40,
+        deadline=1234.0,
+        data_root=data,
+        trial_root=trial,
+        raw_sha256="d" * 64,
+    )
+    assert "$LASTEXITCODE" not in script
+    assert "ota-pending.json" in script
+    assert "SentinelBS-OTA-Guard" in script
+
+
+def test_confirmation_is_idempotent_for_exact_trial(tmp_path, monkeypatch):
+    data = tmp_path / "SentinelBS"
+    trial = data / "ota" / ("2" * 32)
+    trial.mkdir(parents=True)
+    pending = {
+        "trial_id": "2" * 32,
+        "previous": "a" * 40,
+        "target": "b" * 40,
+        "started": 1.0,
+        "deadline": 2.0,
+        "trial_root": str(trial),
+    }
+    (data / "ota-pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    monkeypatch.setattr(ota, "running_windows_release", lambda: "b" * 40)
+    monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
+    assert ota.confirm_pending_update(data) is True
+    assert ota.confirm_pending_update(data) is True
