@@ -2488,3 +2488,31 @@ def test_agent_upgrade_restores_units_even_if_handoff_marker_cleanup_fails(tmp_p
         )
 
     assert restored == [True]
+
+
+def test_agent_no_systemctl_upgrade_persists_exact_ota_trial(tmp_path) -> None:
+    import json as json_module
+    root = tmp_path / "root-ota-trial"
+    first_id = "d" * 40
+    second_id = "e" * 40
+    first = _release(tmp_path, first_id)
+    second = _release(tmp_path, second_id)
+    config = tmp_path / "ota-trial-agent.yaml"
+    config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
+    install_release(
+        first, target_root=root, role="agent", config_source=config,
+        hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True,
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    upgrade_release(
+        second, target_root=root, role="agent", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    state = root / "etc/sentinel-bs/.ota-trial.json"
+    document = json_module.loads(state.read_text(encoding="utf-8"))
+    assert document["previous"] == first_id
+    assert document["target"] == second_id
+    assert len(document["trial_id"]) == 32
+    assert document["deadline"] > document["started"]
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert (root / "etc/systemd/system/sentinel-bs-ota-guard.service").is_file()

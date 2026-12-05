@@ -15,6 +15,22 @@ from sentinel_bs_agent.config import ConfigManager
 from sentinel_bs_shared.policy_control import AgentConfigV1, sha256_digest
 
 
+
+@pytest.fixture(autouse=True)
+def _isolate_existing_lifecycle_tests_from_real_systemd(monkeypatch, request):
+    legacy = {
+        "test_helper_lifecycle_update_rereads_capability_before_staged_updater",
+        "test_helper_signals_process_shutdown_only_after_successful_lifecycle_update",
+        "test_privileged_client_uses_operation_timeout_for_lifecycle_update",
+        "test_helper_serializes_concurrent_lifecycle_updates",
+        "test_download_ota_requires_existing_local_capability",
+    }
+    if request.node.name in legacy:
+        monkeypatch.setattr(
+            privileged_module, "_arm_lifecycle_rollback_guard",
+            lambda _release_id: None,
+        )
+
 def _config(path: Path) -> None:
     path.write_text(
         """
@@ -1118,3 +1134,55 @@ async def test_download_ota_requires_existing_local_capability(tmp_path, monkeyp
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_lifecycle_trial_confirmation_is_exact_and_root_owned(tmp_path, monkeypatch) -> None:
+    release_id = "9" * 40
+    state = tmp_path / ".ota-trial.json"
+    state.write_text(json.dumps({
+        "trial_id": "a" * 32,
+        "previous": "b" * 40,
+        "target": release_id,
+        "started": 1.0,
+        "deadline": 10.0,
+    }), encoding="utf-8")
+    state.chmod(0o600)
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+
+    assert privileged_module._confirm_lifecycle_trial(
+        release_id, path=state, expected_uid=state.stat().st_uid
+    ) is True
+    assert not state.exists()
+
+
+def test_lifecycle_rollback_guard_is_enabled_and_restarted(monkeypatch, tmp_path) -> None:
+    release_id = "c" * 40
+    state = tmp_path / ".ota-trial.json"
+    state.write_text(json.dumps({
+        "trial_id": "d" * 32,
+        "previous": "e" * 40,
+        "target": release_id,
+        "started": 1.0,
+        "deadline": 10.0,
+    }), encoding="utf-8")
+    state.chmod(0o600)
+    calls = []
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+    real_read = privileged_module._read_lifecycle_trial
+    monkeypatch.setattr(
+        privileged_module,
+        "_read_lifecycle_trial",
+        lambda path=state, expected_uid=0: real_read(
+            state, expected_uid=state.stat().st_uid
+        ),
+    )
+    monkeypatch.setattr(
+        privileged_module, "_run_systemctl", lambda *args: calls.append(args)
+    )
+
+    privileged_module._arm_lifecycle_rollback_guard(release_id)
+    assert calls == [
+        ("daemon-reload",),
+        ("enable", "sentinel-bs-ota-guard.service"),
+        ("restart", "sentinel-bs-ota-guard.service"),
+    ]

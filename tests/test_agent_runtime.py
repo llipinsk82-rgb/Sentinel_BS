@@ -1020,3 +1020,41 @@ async def test_pending_lifecycle_handoff_does_not_accept_success_until_marker_cl
         )
 
     assert marker.read_text(encoding="utf-8") == release_id + "\n"
+
+
+@pytest.mark.asyncio
+async def test_confirm_current_lifecycle_update_uses_exact_selected_release(monkeypatch) -> None:
+    release_id = "8" * 40
+    calls = []
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            calls.append(request)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                exit_code=0,
+                stdout='{"confirmed":true}',
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+            )
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    await runtime_module._confirm_current_lifecycle_update(
+        privileged_client=FakePrivilegedClient()
+    )
+    assert len(calls) == 1
+    assert calls[0].operation == "lifecycle_confirm"
+    assert calls[0].args == {"release_id": release_id}
+
+
+@pytest.mark.asyncio
+async def test_confirm_current_lifecycle_update_is_noop_without_selected_release(monkeypatch) -> None:
+    class FakePrivilegedClient:
+        async def execute(self, _request):
+            pytest.fail("helper must not be contacted")
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
+    await runtime_module._confirm_current_lifecycle_update(
+        privileged_client=FakePrivilegedClient()
+    )

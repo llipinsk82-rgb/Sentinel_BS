@@ -253,3 +253,56 @@ def test_breakglass_executable_help_does_not_write_bytecode(tmp_path) -> None:
     assert result.returncode == 0, result.stderr
     assert "verify-release" in result.stdout
     assert not (tmp_path / "__pycache__").exists()
+
+
+def test_internal_ota_guard_rolls_back_exact_pending_target(tmp_path) -> None:
+    old_id = "1" * 40
+    new_id = "2" * 40
+    old = _release(tmp_path, old_id)
+    new = _release(tmp_path, new_id)
+    current = tmp_path / "opt/sentinel-bs/current"
+    current.symlink_to(new)
+    state = tmp_path / "etc/sentinel-bs/.ota-trial.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({
+        "trial_id": "3" * 32,
+        "previous": old_id,
+        "target": new_id,
+        "started": 1.0,
+        "deadline": 2.0,
+    }), encoding="utf-8")
+    state.chmod(0o600)
+
+    result = bg.execute(["_ota-auto-rollback"], root=tmp_path, euid=0)
+
+    assert result["rolled_back"] is True
+    assert result["release_id"] == old_id
+    assert current.resolve() == old.resolve()
+    assert not state.exists()
+
+
+def test_internal_ota_guard_refuses_unrelated_selected_release(tmp_path) -> None:
+    old_id = "4" * 40
+    target_id = "5" * 40
+    other_id = "6" * 40
+    _release(tmp_path, old_id)
+    _release(tmp_path, target_id)
+    other = _release(tmp_path, other_id)
+    current = tmp_path / "opt/sentinel-bs/current"
+    current.symlink_to(other)
+    state = tmp_path / "etc/sentinel-bs/.ota-trial.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({
+        "trial_id": "7" * 32,
+        "previous": old_id,
+        "target": target_id,
+        "started": 1.0,
+        "deadline": 2.0,
+    }), encoding="utf-8")
+    state.chmod(0o600)
+
+    with pytest.raises(bg.BreakGlassError, match="conflicts"):
+        bg.execute(["_ota-auto-rollback"], root=tmp_path, euid=0)
+
+    assert current.resolve() == other.resolve()
+    assert state.exists()
