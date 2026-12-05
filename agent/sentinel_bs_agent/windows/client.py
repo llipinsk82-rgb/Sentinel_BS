@@ -74,7 +74,8 @@ class AgentClient:
                 ["lifecycle_download_v1"]
                 if self.lifecycle_download and "lifecycle_update" in capabilities
                 else []
-            ),
+            )
+            + ["job_progress_v1"],
         )
         return Envelope.new(
             MessageType.HELLO,
