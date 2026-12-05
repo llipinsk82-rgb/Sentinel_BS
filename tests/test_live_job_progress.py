@@ -222,6 +222,7 @@ async def test_runner_streams_progress_and_cancels_active_job(runner_type):
         sent.append(message)
 
     runner = runner_type(Executor(), max_parallel=1, cache_size=8)
+    runner.set_progress_enabled(True)
     dispatch = Envelope.new(
         MessageType.JOB_DISPATCH,
         host_id="h1",
