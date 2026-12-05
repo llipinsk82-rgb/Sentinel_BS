@@ -60,7 +60,9 @@ def running_windows_release(executable: Path | None = None) -> str | None:
         return None
 
 
-def collect_host_telemetry(config=None) -> HostTelemetryPayload:
+def collect_host_telemetry(
+    config=None, *, lifecycle_confirmed_release_id: str | None = None
+) -> HostTelemetryPayload:
     total, available, uptime = _memory_uptime()
     try:
         drive = Path(os.environ.get("SystemRoot", str(Path(sys.executable).anchor))).anchor
@@ -89,5 +91,6 @@ def collect_host_telemetry(config=None) -> HostTelemetryPayload:
         storage_free_bytes=disk_free,
         uptime_seconds=uptime,
         release_id=running_windows_release(),
+        lifecycle_confirmed_release_id=lifecycle_confirmed_release_id,
         config=summary,
     )
