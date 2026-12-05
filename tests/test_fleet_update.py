@@ -25,7 +25,10 @@ def host(host_id, *, release="c"*40, status=HostStatus.ONLINE):
 def job(host_id, status=JobStatus.DISPATCHED):
     return JobRecord(
         job_id="job-"+host_id, host_id=host_id, operation="lifecycle_update",
-        args_summary={"release_id": TARGET}, status=status,
+        args_summary={
+            "release_id": TARGET,
+            "verification_mode": "local-v1",
+        }, status=status,
         created_at=NOW, updated_at=NOW, timeout_seconds=420,
         actor="owner", correlation_id="corr",
     )
@@ -57,7 +60,10 @@ async def test_rollout_never_touches_second_host_before_first_verifies():
         )
         hosts[first]=replace(
             hosts[first],
-            telemetry={"release_id":TARGET},
+            telemetry={
+                "release_id": TARGET,
+                "_lifecycle_confirmed_release_id": TARGET,
+            },
             telemetry_updated_at=NOW+timedelta(seconds=ticks+1),
         )
 
@@ -122,3 +128,35 @@ async def test_already_target_is_skipped_without_dispatch():
 def test_fleet_rejects_duplicates_and_invalid_targets():
     with pytest.raises(ValueError):
         FleetUpdateItem("h1","bad",HASH)
+
+
+@pytest.mark.asyncio
+async def test_download_provider_is_called_only_for_host_about_to_dispatch():
+    hosts={"h1":host("h1"),"h2":host("h2")}
+    failed=replace(job("h1",JobStatus.FAILED),error_code="installer_failed")
+    issued=[]
+    submitted=[]
+
+    class Storage:
+        def get_host(self, host_id): return hosts.get(host_id)
+    class Jobs:
+        def get(self, _job_id): return failed
+    class Lifecycle:
+        async def update_host(self, host_id, **kwargs):
+            submitted.append((host_id, kwargs.get("download")))
+            return failed
+
+    def provider(item):
+        issued.append(item.host_id)
+        return None
+
+    with pytest.raises(FleetUpdateError):
+        await FleetUpdateCoordinator(
+            Lifecycle(),Storage(),Jobs(),now_fn=lambda:NOW
+        ).rollout(
+            [FleetUpdateItem("h1",TARGET,HASH),FleetUpdateItem("h2",TARGET,HASH)],
+            actor="owner",
+            download_provider=provider,
+        )
+    assert issued == ["h1"]
+    assert [host_id for host_id,_download in submitted] == ["h1"]
