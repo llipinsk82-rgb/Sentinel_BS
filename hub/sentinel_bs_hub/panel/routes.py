@@ -321,15 +321,21 @@ def _job_rows(
     records = jobs.list_recent(host_id=host_id, limit=limit)
     if status is not None:
         records = [record for record in records if record.status.value == status]
+    batch_reader = getattr(jobs, "progress_histories", None)
     progress_reader = getattr(jobs, "progress_history", None)
-    progress = {
-        record.job_id: (
-            progress_reader(record.job_id, limit=32)
-            if callable(progress_reader)
-            else []
+    if callable(batch_reader):
+        progress = batch_reader(
+            [record.job_id for record in records], limit_per_job=32
         )
-        for record in records
-    }
+    else:
+        progress = {
+            record.job_id: (
+                progress_reader(record.job_id, limit=32)
+                if callable(progress_reader)
+                else []
+            )
+            for record in records
+        }
     return build_job_rows(records, _host_names(hosts), progress_by_job=progress)
 
 
