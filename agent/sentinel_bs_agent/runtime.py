@@ -806,15 +806,18 @@ class AgentRuntime:
                 ack = HelloAckPayloadV1.model_validate(reply.payload)
                 self.policy_manager_negotiated = "policy_manager_v1" in ack.control_features
                 runtime_config_read_negotiated = self.policy_manager_negotiated
+                job_progress_negotiated = "job_progress_v1" in ack.control_features
             else:
                 self.policy_manager_negotiated = False
                 runtime_config_read_negotiated = False
+                job_progress_negotiated = False
 
             await _confirm_current_lifecycle_update(
                 privileged_client=self.privileged_client
             )
             self._session_ready = True
             runner = self._configure_job_runner(snapshot)
+            runner.set_progress_enabled(job_progress_negotiated)
             await self._publish_loaded_config(snapshot, client=client, runner=runner)
             await send_envelope(client.build_capabilities_update(self._published_snapshot))
             job_tasks: set[asyncio.Task[None]] = set()
