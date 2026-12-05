@@ -104,6 +104,15 @@ class JobRowView:
     stdout: str
     stderr: str
     truncated: bool
+    live_state: str
+    stage: str
+    percent: str
+    eta: str
+    speed: str
+    bytes_progress: str
+    queue_wait: str
+    execution_time: str
+    last_activity: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -576,29 +585,138 @@ def build_dashboard_view(
     )
 
 
-def build_job_rows(
-    jobs: Sequence[JobRecord], host_names: Mapping[str, str]
-) -> list[JobRowView]:
-    return [
-        JobRowView(
-            job_id=job.job_id,
-            host_id=job.host_id,
-            host_name=host_names.get(job.host_id, job.host_id),
-            operation=job.operation,
-            status=job.status.value,
-            status_class=_status_class(job.status.value),
-            created_at=format_timestamp(job.created_at),
-            duration=format_duration(job.duration_ms),
-            exit_code=job.exit_code,
-            error_code=job.error_code,
-            correlation_id=job.correlation_id,
-            stdout=job.stdout,
-            stderr=job.stderr,
-            truncated=job.truncated,
-        )
-        for job in jobs
-    ]
+def _format_seconds(value: object) -> str:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        return "—"
+    seconds = float(value)
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, secs = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m {secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
 
+
+def _format_bytes(value: object) -> str:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return "—"
+    units = ("B", "KiB", "MiB", "GiB", "TiB")
+    number = float(value)
+    unit = units[0]
+    for unit in units:
+        if number < 1024 or unit == units[-1]:
+            break
+        number /= 1024
+    return f"{number:.1f} {unit}"
+
+
+def build_job_rows(
+    jobs: Sequence[JobRecord],
+    host_names: Mapping[str, str],
+    *,
+    progress_by_job: Mapping[str, Sequence[Mapping[str, object]]] | None = None,
+    now: datetime | None = None,
+) -> list[JobRowView]:
+    current = now or datetime.now(UTC)
+    rows: list[JobRowView] = []
+    progress_map = progress_by_job or {}
+    for job in jobs:
+        history = list(progress_map.get(job.job_id, ()))
+        progress = history[-1] if history else None
+        started = _as_utc_datetime(history[0].get("recorded_at")) if history else None
+        last_activity = (
+            _as_utc_datetime(progress.get("recorded_at"))
+            if progress is not None
+            else job.updated_at
+        )
+        if job.status.value in {"success", "failed", "timed_out", "cancelled"}:
+            live_state = "finished"
+        elif (
+            progress is not None
+            and progress.get("suspended") is True
+        ) or (
+            job.status.value == "running"
+            and last_activity is not None
+            and (current - last_activity).total_seconds() > 10
+        ):
+            live_state = "suspended"
+        elif job.status.value in {"queued", "dispatched"}:
+            live_state = "waiting"
+        else:
+            live_state = "active"
+
+        if started is not None:
+            queue_ms = max(0, int((started - job.created_at).total_seconds() * 1000))
+        elif job.status.value in {"queued", "dispatched"}:
+            queue_ms = max(0, int((current - job.created_at).total_seconds() * 1000))
+        else:
+            queue_ms = None
+
+        percent_value = progress.get("percent") if progress is not None else None
+        percent = (
+            f"{float(percent_value):.1f}%"
+            if isinstance(percent_value, (int, float)) and not isinstance(percent_value, bool)
+            else "—"
+        )
+        speed_value = progress.get("speed_bps") if progress is not None else None
+        speed = (
+            f"{_format_bytes(int(speed_value))}/s"
+            if isinstance(speed_value, (int, float)) and not isinstance(speed_value, bool) and speed_value >= 0
+            else "—"
+        )
+        done = progress.get("bytes_done") if progress is not None else None
+        total = progress.get("bytes_total") if progress is not None else None
+        bytes_progress = (
+            f"{_format_bytes(done)} / {_format_bytes(total)}"
+            if isinstance(done, int) and isinstance(total, int)
+            else (_format_bytes(done) if isinstance(done, int) else "—")
+        )
+        execution_ms = (
+            progress.get("execution_ms")
+            if progress is not None
+            else job.duration_ms
+        )
+        rows.append(
+            JobRowView(
+                job_id=job.job_id,
+                host_id=job.host_id,
+                host_name=host_names.get(job.host_id, job.host_id),
+                operation=job.operation,
+                status=job.status.value,
+                status_class=_status_class(job.status.value),
+                created_at=format_timestamp(job.created_at),
+                duration=format_duration(job.duration_ms),
+                exit_code=job.exit_code,
+                error_code=job.error_code,
+                correlation_id=job.correlation_id,
+                stdout=(
+                    str(progress.get("stdout_tail") or "")
+                    if progress is not None and job.status.value not in {"success", "failed", "timed_out", "cancelled"}
+                    else job.stdout
+                ),
+                stderr=(
+                    str(progress.get("stderr_tail") or "")
+                    if progress is not None and job.status.value not in {"success", "failed", "timed_out", "cancelled"}
+                    else job.stderr
+                ),
+                truncated=job.truncated,
+                live_state=live_state,
+                stage=str(progress.get("stage") or "—") if progress is not None else "—",
+                percent=percent,
+                eta=_format_seconds(progress.get("eta_seconds") if progress is not None else None),
+                speed=speed,
+                bytes_progress=bytes_progress,
+                queue_wait=format_duration(queue_ms),
+                execution_time=format_duration(
+                    int(execution_ms)
+                    if isinstance(execution_ms, int) and not isinstance(execution_ms, bool)
+                    else None
+                ),
+                last_activity=format_timestamp(last_activity),
+            )
+        )
+    return rows
 
 def build_audit_rows(
     events: Sequence[AuditEvent], host_names: Mapping[str, str]
