@@ -5,6 +5,7 @@ import re
 import hashlib
 import io
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -144,6 +145,24 @@ class _Lifecycle:
         return object()
 
 
+class _Fleet:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def rollout(self, items, *, actor: str, download_provider):
+        materialized = tuple(items)
+        downloads = tuple(download_provider(item) for item in materialized)
+        self.calls.append({
+            "items": materialized,
+            "downloads": downloads,
+            "actor": actor,
+        })
+        return SimpleNamespace(
+            updated=tuple(item.host_id for item in materialized),
+            skipped=(),
+        )
+
+
 class _SubjectMiddleware:
     def __init__(self, app, subject: str | None):
         self.app = app
@@ -163,8 +182,12 @@ def _client(
     capabilities: list[str] | None = None,
     default_origin: bool = True,
     operations: _Operations | None = None,
+    fleet_update_service=None,
+    release_id: str | None = "a" * 40,
+    lifecycle_download_capable: bool = False,
 ):
     lifecycle = _Lifecycle()
+    lifecycle.download_capable = lifecycle_download_capable
     security = PolicyManagerSecuritySettings(
         mode="enabled",
         public_origin="https://hub.example",
@@ -173,13 +196,14 @@ def _client(
         signing_key_file=None,
     )
     app = build_panel_app(
-        registry=_Registry(status, capabilities=capabilities),
+        registry=_Registry(status, capabilities=capabilities, release_id=release_id),
         jobs=_Jobs(),
         audit=_Audit(),
         storage=None,
         policy_security=security,
         operations_service=operations,
         lifecycle_service=lifecycle,
+        fleet_update_service=fleet_update_service,
     )
     return (
         TestClient(
@@ -200,6 +224,86 @@ def _restart_csrf(text: str) -> str:
     match = re.search(r'name="restart_csrf_token" value="([^"]+)"', text)
     assert match is not None
     return html.unescape(match.group(1))
+
+
+def _fleet_csrf(text: str) -> str:
+    match = re.search(r'name="fleet_csrf_token" value="([^"]+)"', text)
+    assert match is not None
+    return html.unescape(match.group(1))
+
+
+def test_fleet_update_owner_gate_csrf_and_candidate_dispatch(monkeypatch) -> None:
+    release_id = "b" * 40
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id)
+    fleet = _Fleet()
+    client, lifecycle = _client(
+        fleet_update_service=fleet,
+        release_id="a" * 40,
+        lifecycle_download_capable=True,
+    )
+    assert lifecycle.download_capable is True
+
+    with client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "Fleet agent rollout" in page.text
+        token = _fleet_csrf(page.text)
+
+        rejected = client.post(
+            "/fleet/update",
+            data={
+                "fleet_csrf_token": "invalid",
+                "release_id": release_id,
+                "confirmation": "UPDATE FLEET",
+            },
+            follow_redirects=False,
+        )
+        assert rejected.status_code == 403
+        assert fleet.calls == []
+
+        accepted = client.post(
+            "/fleet/update",
+            data={
+                "fleet_csrf_token": token,
+                "release_id": release_id,
+                "confirmation": "UPDATE FLEET",
+            },
+            follow_redirects=False,
+        )
+        assert accepted.status_code == 303
+        # Yield the TestClient portal once so the intentionally asynchronous
+        # rollout task can complete and its callback can publish fleet_last.
+        client.get("/")
+
+    assert len(fleet.calls) == 1
+    call = fleet.calls[0]
+    assert call["actor"] == "cf-access:owner-sub"
+    items = call["items"]
+    assert len(items) == 1
+    assert items[0].host_id == HOST_ID
+    assert items[0].release_id == release_id
+    assert items[0].archive_sha256 == RAW_SHA
+    downloads = call["downloads"]
+    assert len(downloads) == 1
+    assert downloads[0].origin == "https://agents.example"
+    assert downloads[0].package_sha256
+
+    non_owner, _ = _client(
+        subject="reader-sub",
+        fleet_update_service=_Fleet(),
+        release_id="a" * 40,
+        lifecycle_download_capable=True,
+    )
+    blocked = non_owner.post(
+        "/fleet/update",
+        data={
+            "fleet_csrf_token": token,
+            "release_id": release_id,
+            "confirmation": "UPDATE FLEET",
+        },
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
 
 
 def test_owner_active_host_gets_explicit_revoke_form() -> None:
