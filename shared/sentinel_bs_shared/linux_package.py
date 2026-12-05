@@ -64,5 +64,3 @@ def read_linux_archive(path: Path, expected_sha256: str, *, sink: BinaryIO | Non
                 return digest
     except (OSError, tarfile.TarError, EOFError) as exc:
         raise ValueError("published package unavailable") from exc
-
-
