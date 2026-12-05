@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
@@ -40,11 +40,15 @@ class ExecutionStatus(StrEnum):
     TIMED_OUT = "timed_out"
 
 
+ProgressCallback = Callable[[str, bytes], Awaitable[None]]
+
+
 @dataclass(frozen=True, slots=True)
 class OperationRequest:
     operation: str
     args: dict[str, Any]
     timeout_seconds: float | None = None
+    progress: ProgressCallback | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +219,9 @@ class OperationExecutor:
                 return self._failure_result("not_found", started, stderr="Windows command requires an approved executable path")
             argv = [rule.executable_path, *argv[1:]]
         return await self._run_process(
-            argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
+            argv,
+            timeout_seconds=self._effective_timeout(request.timeout_seconds),
+            progress=request.progress,
         )
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
@@ -659,6 +665,7 @@ class OperationExecutor:
         *,
         timeout_seconds: float,
         stdin: bytes | None = None,
+        progress: ProgressCallback | None = None,
     ) -> ExecutionResult:
         started = time.monotonic()
         if os.name == "nt":
@@ -693,7 +700,7 @@ class OperationExecutor:
 
         budget = _OutputBudget(self.policy.limits.max_output_bytes)
 
-        async def drain(stream: asyncio.StreamReader | None) -> bytes:
+        async def drain(stream: asyncio.StreamReader | None, stream_name: str) -> bytes:
             if stream is None:
                 return b""
             kept: list[bytes] = []
@@ -704,10 +711,12 @@ class OperationExecutor:
                 selected = budget.consume(chunk)
                 if selected:
                     kept.append(selected)
+                    if progress is not None:
+                        await progress(stream_name, selected)
             return b"".join(kept)
 
-        stdout_task = asyncio.create_task(drain(process.stdout))
-        stderr_task = asyncio.create_task(drain(process.stderr))
+        stdout_task = asyncio.create_task(drain(process.stdout, "stdout"))
+        stderr_task = asyncio.create_task(drain(process.stderr, "stderr"))
 
         async def communicate() -> tuple[int, bytes, bytes]:
             if stdin is not None and process.stdin is not None:
