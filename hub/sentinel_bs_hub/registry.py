@@ -121,8 +121,12 @@ class HostRegistry:
         self.expire_reconnecting()
         return [self._public_host(host) for host in self.storage.list_hosts()]
 
+    def verification_hosts(self) -> list[dict[str, object]]:
+        self.expire_reconnecting()
+        return [self._verification_host(host) for host in self.storage.list_hosts()]
+
     @staticmethod
-    def _public_host(host: HostRecord) -> dict[str, object]:
+    def _verification_host(host: HostRecord) -> dict[str, object]:
         return {
             "host_id": host.host_id,
             "hostname": host.hostname,
@@ -136,3 +140,15 @@ class HostRegistry:
             "telemetry": host.telemetry,
             "telemetry_updated_at": host.telemetry_updated_at,
         }
+
+    @classmethod
+    def _public_host(cls, host: HostRecord) -> dict[str, object]:
+        public = cls._verification_host(host)
+        telemetry = public.get("telemetry")
+        if isinstance(telemetry, dict):
+            public["telemetry"] = {
+                key: value
+                for key, value in telemetry.items()
+                if not key.startswith("_")
+            }
+        return public
