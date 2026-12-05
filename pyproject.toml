@@ -8,8 +8,7 @@ version = "0.1.0"
 description = "BlackServ internal Hub and host agent control plane"
 requires-python = ">=3.12,<4"
 dependencies = [
-  "fastapi>=0.116,<1",
-  "opentelemetry-api!=1.46.0",
+  "fastapi>=0.116,<1,!=0.165.1",
   "uvicorn[standard]>=0.35,<1",
   "pydantic>=2,<3",
   "websockets>=13,<18",
