@@ -714,6 +714,7 @@ def build_panel_app(
 
         packages = load_packages(agent_download_root)
         digest_cache: dict[str, str] = {}
+        packages_by_host = {}
         items: list[FleetUpdateItem] = []
         for host in registry.public_hosts():
             telemetry = host.get("telemetry")
@@ -748,16 +749,12 @@ def build_panel_app(
                     raise HTTPException(
                         status_code=503, detail="published release integrity failure"
                     ) from exc
+            packages_by_host[host["host_id"]] = package
             items.append(
                 FleetUpdateItem(
                     host_id=host["host_id"],
                     release_id=release_id,
                     archive_sha256=digest_cache[platform],
-                    download=LifecycleDownloadV1(
-                        origin=package.origin,
-                        package_sha256=package.sha256,
-                        ticket=tickets.issue(package),
-                    ),
                 )
             )
         if not items:
@@ -765,7 +762,26 @@ def build_panel_app(
         if running_release_id() != release_id:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
 
-        task = asyncio.create_task(service.rollout(tuple(items), actor=actor))
+        def fresh_download(item: FleetUpdateItem) -> LifecycleDownloadV1:
+            package = packages_by_host.get(item.host_id)
+            if package is None:
+                raise RuntimeError("fleet package disappeared")
+            current = load_packages(agent_download_root).get(package.platform)
+            if current != package or current.release_id != item.release_id:
+                raise RuntimeError("fleet package changed")
+            return LifecycleDownloadV1(
+                origin=package.origin,
+                package_sha256=package.sha256,
+                ticket=tickets.issue(package),
+            )
+
+        task = asyncio.create_task(
+            service.rollout(
+                tuple(items),
+                actor=actor,
+                download_provider=fresh_download,
+            )
+        )
         app.state.fleet_update_tasks.add(task)
 
         def consume_fleet(done):
