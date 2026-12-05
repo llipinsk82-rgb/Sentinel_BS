@@ -118,6 +118,7 @@ async def test_already_target_is_skipped_without_dispatch():
         async def update_host(self,*args,**kwargs): pytest.fail("must not dispatch")
     class Jobs:
         def get(self,_job_id): return None
+        def latest_lifecycle_update(self,_host_id): return None
     result=await FleetUpdateCoordinator(
         Lifecycle(),Storage(),Jobs(),now_fn=lambda:NOW
     ).rollout([FleetUpdateItem("h1",TARGET,HASH)],actor="owner")
