@@ -46,16 +46,24 @@ Before it went offline, integrity verification passed for both installed release
 At 2026-12-05 00:59:49 UTC the old inline `restart sentinelbs` operation ended as
 `agent_disconnected_outcome_unknown`, at exactly the loss of connectivity. This is the failure mode addressed by the detached self-restart fix.
 
-DELL is currently offline in Sentinel_BS. SentinelX access to DELL is intentionally disabled and must not be bypassed.
+DELL returned online after the owner restarted the existing SentinelBS service. Fresh telemetry confirms production release `19d406c2b04e342df75c9d85104cd488c38cc27d`.
 
-Remaining acceptance when DELL returns:
-1. Start/reboot the old SentinelBS service if needed and verify release remains `19d406c`.
-2. Build the exact current Windows release on Windows x64.
-3. Run Windows regression + real SCM installer smoke.
-4. Upgrade DELL through the exact OTA flow and verify fresh target telemetry.
-5. Exercise the fixed self-restart and verify reconnect.
-6. Exercise controlled automatic rollback with a disposable/non-current target or an isolated test installation; do not corrupt the production release.
-7. Only after PASS, publish matching catalog/artifacts, rerun GitHub CI if available, and proceed with controlled rollout/merge.
+Fresh real-Windows evidence on DELL:
+- Targeted Windows OTA/package tests: **16 passed, 0 failed**.
+- Workflow-equivalent Windows regression: **206 passed, 3 skipped, 0 failed**.
+- Latest dependency resolution selected FastAPI **0.165.2** and OpenTelemetry API **1.46.1**; the broken FastAPI 0.165.1 release is excluded in `pyproject.toml`.
+- The disposable SCM smoke script is intentionally guarded against execution on a production Windows host; do not bypass that guard because it removes/recreates the real SentinelBS installation.
+- Exact Windows release build still requires a Python 3.13 x64 interpreter; the currently discovered Codex runtime is Python 3.12.14.
+
+GitHub Actions remains an environment blocker: fresh runs finish within seconds with `steps=[]`/no runner execution, so they are not evidence of a code regression.
+
+Remaining acceptance:
+1. Build the exact current Windows release with Python 3.13 x64.
+2. Run the real SCM installer smoke on a disposable Windows runner when runner allocation is restored (or another isolated disposable Windows VM).
+3. Upgrade DELL through the exact OTA flow and verify fresh target telemetry.
+4. Exercise the fixed self-restart and verify reconnect.
+5. Exercise controlled automatic rollback only with a disposable/non-current target or isolated installation; do not corrupt the production release.
+6. Publish matching catalog/artifacts, rerun exact-SHA CI when GitHub runner allocation is restored, then proceed with controlled rollout/merge.
 
 ## Production
 
