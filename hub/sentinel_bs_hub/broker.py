@@ -815,6 +815,19 @@ class JobBroker:
             )
         except SessionUnavailable as exc:
             raise JobDispatchError("host_unavailable", retryable=True) from exc
+        self.audit.append(
+            AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(),
+                actor="hub:job-control",
+                host_id=job.host_id,
+                operation="job_cancel",
+                args_summary={},
+                job_id=job.job_id,
+                result="requested",
+                duration_ms=0,
+                correlation_id=job.correlation_id,
+            )
+        )
         current = self.store.get(job.job_id)
         assert current is not None
         return current
