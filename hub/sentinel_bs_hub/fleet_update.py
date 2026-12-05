@@ -49,6 +49,7 @@ class FleetUpdateError(RuntimeError):
 
 
 Sleep = Callable[[float], Awaitable[None]]
+DownloadProvider = Callable[[FleetUpdateItem], LifecycleDownloadV1 | None]
 
 
 class FleetUpdateCoordinator:
@@ -84,6 +85,7 @@ class FleetUpdateCoordinator:
         actor: str,
         verification_timeout_seconds: float = 180.0,
         poll_seconds: float = 2.0,
+        download_provider: DownloadProvider | None = None,
     ) -> FleetUpdateResult:
         if not actor.strip():
             raise ValueError("actor required")
@@ -118,12 +120,17 @@ class FleetUpdateCoordinator:
                         item.host_id, "host_not_eligible", completed=tuple(updated)
                     )
                 try:
+                    download = (
+                        download_provider(item)
+                        if download_provider is not None
+                        else item.download
+                    )
                     job = await self.lifecycle.update_host(
                         item.host_id,
                         release_id=item.release_id,
                         archive_sha256=item.archive_sha256,
                         actor=actor,
-                        download=item.download,
+                        download=download,
                     )
                 except Exception as exc:
                     code = getattr(exc, "code", None)
