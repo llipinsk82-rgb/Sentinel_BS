@@ -183,6 +183,24 @@ def test_lifecycle_update_summary_records_only_release_and_archive_hash() -> Non
     assert "must-not-be-recorded" not in str(summary)
 
 
+def test_lifecycle_update_summary_preserves_local_verification_mode_only() -> None:
+    summary = safe_args_summary(
+        "lifecycle_update",
+        {
+            "release_id": "a" * 40,
+            "archive_sha256": "b" * 64,
+            "verification_mode": "local-v1",
+            "download": {"ticket": "must-not-be-recorded"},
+        },
+    )
+    assert summary == {
+        "release_id": "a" * 40,
+        "archive_sha256": "b" * 64,
+        "verification_mode": "local-v1",
+    }
+    assert "ticket" not in str(summary)
+
+
 def test_authority_rotation_audit_summary_allowlists_only_ids_and_generations() -> None:
     from sentinel_bs_hub.audit import safe_args_summary
 
