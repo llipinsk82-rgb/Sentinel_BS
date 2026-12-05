@@ -26,6 +26,14 @@ from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, valid
 from .windows_files import locked_parents, locked_directory, read_verified, rename_verified
 
 
+def _windows_service_helper_action(action: str, unit: str) -> str:
+    return (
+        "queue-restart"
+        if action == "restart" and unit.casefold() == "sentinelbs"
+        else action
+    )
+
+
 class ExecutionStatus(StrEnum):
     SUCCESS = "success"
     FAILED = "failed"
@@ -561,11 +569,7 @@ class OperationExecutor:
         if os.name == "nt":
             if action == "reload":
                 return self._failure_result("unsupported_operation", started)
-            helper_action = (
-                "queue-restart"
-                if action == "restart" and rule.unit.casefold() == "sentinelbs"
-                else action
-            )
+            helper_action = _windows_service_helper_action(action, rule.unit)
             argv = [sys._base_executable, "-I", "-B", "-S",
                     str(Path(__file__).with_name("windows_services.py")), helper_action, rule.unit]
         else:
