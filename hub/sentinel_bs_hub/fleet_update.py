@@ -110,6 +110,21 @@ class FleetUpdateCoordinator:
                     )
                 observed = host.telemetry.get("release_id") if isinstance(host.telemetry, dict) else None
                 if observed == item.release_id and host.status is HostStatus.ONLINE:
+                    latest = self.jobs.latest_lifecycle_update(item.host_id)
+                    if (
+                        latest is not None
+                        and latest.args_summary.get("release_id") == item.release_id
+                        and latest.args_summary.get("verification_mode") == "local-v1"
+                    ):
+                        verification = verify_update(
+                            self._host_mapping(host), latest, now=self._now()
+                        )
+                        if verification.state != "verified":
+                            raise FleetUpdateError(
+                                item.host_id,
+                                "target_unverified",
+                                completed=tuple(updated),
+                            )
                     skipped.append(item.host_id)
                     continue
                 if (
