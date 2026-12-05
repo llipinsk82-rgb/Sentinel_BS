@@ -820,6 +820,7 @@ class AgentRuntime:
             runner.set_progress_enabled(job_progress_negotiated)
             await self._publish_loaded_config(snapshot, client=client, runner=runner)
             await send_envelope(client.build_capabilities_update(self._published_snapshot))
+            await runner.replay_pending(self.identity.host_id, send_envelope)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
@@ -1035,6 +1036,7 @@ class AgentRuntime:
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 if stopper in done and stop_event.is_set():
+                    await runner.cancel_all()
                     return
                 for task in done:
                     if task is stopper:
@@ -1044,9 +1046,7 @@ class AgentRuntime:
                 for task in tasks:
                     if not task.done():
                         task.cancel()
-                if job_tasks:
-                    for task in list(job_tasks):
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*job_tasks, return_exceptions=True)
+                # Active host jobs are intentionally not cancelled on a transient
+                # WebSocket loss. AgentJobRunner keeps them and replays bounded
+                # state/result after the next authenticated session.
                 await asyncio.gather(*tasks, return_exceptions=True)
