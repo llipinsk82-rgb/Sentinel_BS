@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import asyncio
 import pytest
 
 from sentinel_bs_agent.progress import LiveJobProgress
+from sentinel_bs_agent.job_runner import AgentJobRunner as LinuxJobRunner
+from sentinel_bs_agent.windows.job_runner import AgentJobRunner as WindowsJobRunner
 from sentinel_bs_hub.broker import JobBroker
 from sentinel_bs_hub.jobs import JobStatus, JobStore
 from sentinel_bs_hub.mcp_tools import MCPToolService
@@ -196,3 +199,67 @@ async def test_broker_progress_job_get_and_cancel_flow(tmp_path):
     final = service.job_get(job.job_id)
     assert final["status"] == "cancelled"
     assert final["live_state"] == "finished"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runner_type", [LinuxJobRunner, WindowsJobRunner])
+async def test_runner_streams_progress_and_cancels_active_job(runner_type):
+    class Executor:
+        async def execute(self, request):
+            assert request.progress is not None
+            await request.progress(
+                "stdout",
+                b'@@SENTINEL_PROGRESS {"stage":"copy","bytes_done":5,"bytes_total":10}\n',
+            )
+            await asyncio.sleep(30)
+
+        def with_policy(self, _policy):
+            return self
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    runner = runner_type(Executor(), max_parallel=1, cache_size=8)
+    dispatch = Envelope.new(
+        MessageType.JOB_DISPATCH,
+        host_id="h1",
+        job_id="job-1",
+        payload={
+            "operation": "exec",
+            "args": {"argv": ["fixture"]},
+            "timeout_seconds": 60,
+        },
+    )
+    task = asyncio.create_task(runner.handle_dispatch(dispatch, send))
+    for _ in range(100):
+        if any(item.message_type is MessageType.JOB_PROGRESS for item in sent):
+            break
+        await asyncio.sleep(0.01)
+    assert any(item.message_type is MessageType.JOB_ACK for item in sent)
+    progress = [
+        JobProgressPayload.model_validate(item.payload)
+        for item in sent
+        if item.message_type is MessageType.JOB_PROGRESS
+    ]
+    assert progress[-1].percent == pytest.approx(50.0)
+    assert progress[-1].bytes_done == 5
+
+    accepted = await runner.handle_cancel(
+        Envelope.new(
+            MessageType.JOB_CANCEL,
+            host_id="h1",
+            job_id="job-1",
+            payload={"reason": "operator_cancelled"},
+        )
+    )
+    assert accepted is True
+    await asyncio.wait_for(task, timeout=2)
+    result = [
+        JobResultPayload.model_validate(item.payload)
+        for item in sent
+        if item.message_type is MessageType.JOB_RESULT
+    ][-1]
+    assert result.status == "cancelled"
+    assert result.error_code == "operator_cancelled"
