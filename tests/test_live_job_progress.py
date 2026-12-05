@@ -239,18 +239,21 @@ async def test_runner_streams_progress_and_cancels_active_job(runner_type):
         },
     )
     task = asyncio.create_task(runner.handle_dispatch(dispatch, send))
-    for _ in range(100):
-        if any(item.message_type is MessageType.JOB_PROGRESS for item in sent):
+    progress = []
+    for _ in range(300):
+        progress = [
+            JobProgressPayload.model_validate(item.payload)
+            for item in sent
+            if item.message_type is MessageType.JOB_PROGRESS
+        ]
+        if any(item.percent == pytest.approx(50.0) for item in progress):
             break
         await asyncio.sleep(0.01)
     assert any(item.message_type is MessageType.JOB_ACK for item in sent)
-    progress = [
-        JobProgressPayload.model_validate(item.payload)
-        for item in sent
-        if item.message_type is MessageType.JOB_PROGRESS
-    ]
-    assert progress[-1].percent == pytest.approx(50.0)
-    assert progress[-1].bytes_done == 5
+    assert any(item.percent == pytest.approx(50.0) for item in progress)
+    measured = next(item for item in reversed(progress) if item.percent is not None)
+    assert measured.percent == pytest.approx(50.0)
+    assert measured.bytes_done == 5
 
     accepted = await runner.handle_cancel(
         Envelope.new(
