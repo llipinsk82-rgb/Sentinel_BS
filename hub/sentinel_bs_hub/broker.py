@@ -12,7 +12,9 @@ from pydantic import ValidationError
 from sentinel_bs_shared.protocol import (
     Envelope,
     JobAckPayload,
+    JobCancelPayload,
     JobDispatchPayload,
+    JobProgressPayload,
     JobResultPayload,
     MessageType,
 )
@@ -739,7 +741,89 @@ class JobBroker:
             return job
         if job.status is not JobStatus.DISPATCHED:
             raise JobProtocolError("job_ack in invalid state")
-        return self.store.transition(job.job_id, JobStatus.RUNNING)
+        updated = self.store.transition(job.job_id, JobStatus.RUNNING)
+        try:
+            self.store.append_progress(
+                job.job_id,
+                sequence=0,
+                payload={
+                    "stage": "running",
+                    "percent": None,
+                    "eta_seconds": None,
+                    "speed_bps": None,
+                    "bytes_done": None,
+                    "bytes_total": None,
+                    "stdout_tail": "",
+                    "stderr_tail": "",
+                    "execution_ms": 0,
+                    "suspended": False,
+                },
+            )
+        except JobTransitionError:
+            pass
+        return updated
+
+    def handle_progress(self, message: Envelope) -> JobRecord:
+        job = self._job_for_message(message, MessageType.JOB_PROGRESS)
+        try:
+            payload = JobProgressPayload.model_validate(message.payload)
+        except ValidationError as exc:
+            raise JobProtocolError("invalid job_progress") from exc
+        if job.status in FINAL_JOB_STATUSES:
+            return job
+        if job.status not in {JobStatus.DISPATCHED, JobStatus.RUNNING}:
+            raise JobProtocolError("job_progress in invalid state")
+        if job.status is JobStatus.DISPATCHED:
+            job = self.store.transition(job.job_id, JobStatus.RUNNING)
+        safe = payload.model_dump()
+        safe["stdout_tail"] = redact_text(payload.stdout_tail)
+        safe["stderr_tail"] = redact_text(payload.stderr_tail)
+        try:
+            self.store.append_progress(
+                job.job_id,
+                sequence=payload.sequence,
+                payload=safe,
+            )
+        except JobTransitionError as exc:
+            raise JobProtocolError("conflicting job_progress") from exc
+        current = self.store.get(job.job_id)
+        assert current is not None
+        return current
+
+    async def cancel(self, job_id: str) -> JobRecord:
+        job = self.store.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if job.status in FINAL_JOB_STATUSES:
+            return job
+        if job.status is JobStatus.QUEUED:
+            return self.store.transition(
+                job.job_id,
+                JobStatus.CANCELLED,
+                duration_ms=0,
+                error_code="cancelled_before_dispatch",
+            )
+        try:
+            await self.sessions.send(
+                job.host_id,
+                Envelope.new(
+                    MessageType.JOB_CANCEL,
+                    host_id=job.host_id,
+                    job_id=job.job_id,
+                    payload=JobCancelPayload().model_dump(),
+                ),
+            )
+        except SessionUnavailable as exc:
+            raise JobDispatchError("host_unavailable", retryable=True) from exc
+        current = self.store.get(job.job_id)
+        assert current is not None
+        return current
+
+    def progress_history(self, job_id: str, *, limit: int = 32):
+        return self.store.progress_history(job_id, limit=limit)
+
+    def latest_progress(self, job_id: str):
+        return self.store.latest_progress(job_id)
 
     def handle_result(self, message: Envelope) -> JobRecord:
         job = self._job_for_message(message, MessageType.JOB_RESULT)
