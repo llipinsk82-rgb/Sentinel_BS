@@ -248,6 +248,7 @@ class OperationExecutor:
             argv,
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
             stdin=encoded,
+            progress=request.progress,
         )
 
     async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
