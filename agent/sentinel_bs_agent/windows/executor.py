@@ -561,8 +561,13 @@ class OperationExecutor:
         if os.name == "nt":
             if action == "reload":
                 return self._failure_result("unsupported_operation", started)
+            helper_action = (
+                "queue-restart"
+                if action == "restart" and rule.unit.casefold() == "sentinelbs"
+                else action
+            )
             argv = [sys._base_executable, "-I", "-B", "-S",
-                    str(Path(__file__).with_name("windows_services.py")), action, rule.unit]
+                    str(Path(__file__).with_name("windows_services.py")), helper_action, rule.unit]
         else:
             argv = ["systemctl", action, rule.unit]
         return await self._run_process(
