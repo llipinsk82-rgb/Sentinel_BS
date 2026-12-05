@@ -8,11 +8,21 @@ import pytest
 
 from sentinel_bs_agent.progress import LiveJobProgress
 from sentinel_bs_agent.windows.job_runner import AgentJobRunner as WindowsJobRunner
+from sentinel_bs_agent.windows.executor import (
+    ExecutionResult as WindowsExecutionResult,
+    ExecutionStatus as WindowsExecutionStatus,
+)
 
 RUNNER_TYPES = [WindowsJobRunner]
+RUNNER_CASES = [(WindowsJobRunner, WindowsExecutionResult, WindowsExecutionStatus)]
 if os.name != "nt":
     from sentinel_bs_agent.job_runner import AgentJobRunner as LinuxJobRunner
+    from sentinel_bs_agent.executor import (
+        ExecutionResult as LinuxExecutionResult,
+        ExecutionStatus as LinuxExecutionStatus,
+    )
     RUNNER_TYPES.append(LinuxJobRunner)
+    RUNNER_CASES.append((LinuxJobRunner, LinuxExecutionResult, LinuxExecutionStatus))
 from sentinel_bs_hub.broker import JobBroker
 from sentinel_bs_hub.jobs import JobStatus, JobStore
 from sentinel_bs_hub.mcp_tools import MCPToolService
@@ -309,3 +319,81 @@ async def test_runner_streams_progress_and_cancels_active_job(runner_type):
     ][-1]
     assert result.status == "cancelled"
     assert result.error_code == "operator_cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runner_type,result_type,status_type", RUNNER_CASES)
+async def test_active_job_survives_transport_loss_and_replays_after_reconnect(
+    runner_type, result_type, status_type
+):
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Executor:
+        async def execute(self, request):
+            assert request.progress is not None
+            await request.progress(
+                "stdout",
+                b'@@SENTINEL_PROGRESS {"stage":"copy","bytes_done":5,"bytes_total":10}\n',
+            )
+            started.set()
+            await finish.wait()
+            return result_type(
+                status=status_type.SUCCESS,
+                exit_code=0,
+                stdout="done\n",
+                stderr="",
+                truncated=False,
+                duration_ms=2500,
+                error_code=None,
+            )
+
+        def with_policy(self, _policy):
+            return self
+
+    runner = runner_type(Executor(), max_parallel=1, cache_size=8)
+    runner.set_progress_enabled(True)
+    first_session = []
+
+    async def broken_send(message):
+        first_session.append(message)
+        if message.message_type is MessageType.JOB_PROGRESS:
+            raise ConnectionError("fixture transport loss")
+        if message.message_type is MessageType.JOB_RESULT:
+            raise ConnectionError("fixture transport loss")
+
+    dispatch = Envelope.new(
+        MessageType.JOB_DISPATCH,
+        host_id="h1",
+        job_id="job-reconnect",
+        payload={
+            "operation": "exec",
+            "args": {"argv": ["fixture"]},
+            "timeout_seconds": 60,
+        },
+    )
+    task = asyncio.create_task(runner.handle_dispatch(dispatch, broken_send))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert not task.done(), "transport loss must not cancel host execution"
+    finish.set()
+    await asyncio.wait_for(task, timeout=2)
+
+    replayed = []
+
+    async def reconnected_send(message):
+        replayed.append(message)
+
+    await runner.replay_pending("h1", reconnected_send)
+    assert any(item.message_type is MessageType.JOB_PROGRESS for item in replayed)
+    results = [
+        JobResultPayload.model_validate(item.payload)
+        for item in replayed
+        if item.message_type is MessageType.JOB_RESULT
+    ]
+    assert len(results) == 1
+    assert results[0].status == "success"
+    assert results[0].stdout == "done\n"
+
+    replayed.clear()
+    await runner.replay_pending("h1", reconnected_send)
+    assert not any(item.message_type is MessageType.JOB_RESULT for item in replayed)
