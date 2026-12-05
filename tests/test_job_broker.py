@@ -1784,3 +1784,34 @@ async def test_download_ticket_refresh_keeps_update_identity_and_redacts_audit(t
     args["download"]["package_sha256"] = "f"*64
     with pytest.raises(JobDispatchError,match="idempotency_conflict"):
         await broker.submit(identity.host_id,"lifecycle_update",args,**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_verification_metadata_stays_hub_only(tmp_path) -> None:
+    storage, identity, sessions, broker = _setup(tmp_path)
+    storage.set_host_status(identity.host_id, HostStatus.ONLINE)
+    sessions.connected.add(identity.host_id)
+
+    job = await broker.submit(
+        identity.host_id,
+        "lifecycle_update",
+        {
+            "release_id": "a" * 40,
+            "archive_sha256": "b" * 64,
+            "verification_mode": "local-v1",
+            "download": {
+                "origin": "https://agents.example",
+                "package_sha256": "c" * 64,
+                "ticket": "123." + "d" * 64,
+            },
+        },
+        actor="owner",
+        timeout_seconds=420,
+    )
+
+    assert job.args_summary["verification_mode"] == "local-v1"
+    assert "download" not in job.args_summary
+    dispatch = sessions.sent[0][1]
+    args = dispatch.payload["args"]
+    assert "verification_mode" not in args
+    assert args["download"]["ticket"].startswith("123.")
