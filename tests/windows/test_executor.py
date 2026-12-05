@@ -266,3 +266,36 @@ features:
     }, timeout_seconds=15))
     assert result.status is ExecutionStatus.SUCCESS, result.stderr
     assert "ps-ok" in result.stdout
+
+
+@pytest.mark.asyncio
+async def test_windows_lifecycle_update_routes_only_verified_download_args(tmp_path) -> None:
+    config = tmp_path / "lifecycle.yaml"
+    config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    policy = ConfigManager(config).load().policy
+    calls = []
+
+    class Lifecycle:
+        async def stage(self, release_id, archive_sha256, download):
+            calls.append((release_id, archive_sha256, download.origin))
+            return release_id
+
+    executor = OperationExecutor(policy, lifecycle_client=Lifecycle())
+    result = await executor.execute(OperationRequest("lifecycle_update", {
+        "release_id": "a" * 40,
+        "archive_sha256": "b" * 64,
+        "download": {
+            "origin": "https://agents.example",
+            "package_sha256": "c" * 64,
+            "ticket": "123." + "d" * 64,
+        },
+    }, timeout_seconds=120))
+    assert result.status is ExecutionStatus.SUCCESS
+    assert calls == [("a" * 40, "b" * 64, "https://agents.example")]
+
+    denied = await executor.execute(OperationRequest("lifecycle_update", {
+        "release_id": "a" * 40,
+        "archive_sha256": "b" * 64,
+    }))
+    assert denied.status is ExecutionStatus.FAILED
+    assert denied.error_code == "invalid_request"
