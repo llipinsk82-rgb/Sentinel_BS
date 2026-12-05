@@ -12,12 +12,15 @@ import os
 import signal
 import shutil
 import sys
+import re
 import tempfile
 import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
+
+from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
 from .windows_files import locked_parents, locked_directory, read_verified, rename_verified
@@ -51,6 +54,12 @@ class PrivilegedClient(Protocol):
     async def execute(self, request: OperationRequest) -> ExecutionResult: ...
 
 
+class LifecycleClient(Protocol):
+    async def stage(
+        self, release_id: str, archive_sha256: str, download: LifecycleDownloadV1
+    ) -> str: ...
+
+
 class _OutputBudget:
     def __init__(self, limit: int) -> None:
         self.remaining = limit
@@ -75,18 +84,21 @@ class OperationExecutor:
         policy: LocalPolicy,
         *,
         privileged_client: PrivilegedClient | None = None,
+        lifecycle_client: LifecycleClient | None = None,
         execution_context: str = "agent",
     ) -> None:
         if execution_context not in {"agent", "privileged"}:
             raise ValueError("invalid execution_context")
         self.policy = policy
         self.privileged_client = privileged_client
+        self.lifecycle_client = lifecycle_client
         self.execution_context = execution_context
 
     def with_policy(self, policy: LocalPolicy) -> "OperationExecutor":
         return OperationExecutor(
             policy,
             privileged_client=self.privileged_client,
+            lifecycle_client=self.lifecycle_client,
             execution_context=self.execution_context,
         )
 
@@ -117,6 +129,7 @@ class OperationExecutor:
                 "edit": self._edit,
                 "service": self._service,
                 "git": self._git,
+                "lifecycle_update": self._lifecycle_update,
             }.get(request.operation)
             if handler is None:
                 return self._failure_result("unsupported_operation", started)
@@ -137,6 +150,47 @@ class OperationExecutor:
         if requested <= 0:
             raise ValueError("timeout_seconds must be positive")
         return min(float(requested), maximum)
+
+    async def _lifecycle_update(
+        self, request: OperationRequest, started: float
+    ) -> ExecutionResult:
+        self.policy.require_capability("lifecycle_update")
+        if set(request.args) != {"release_id", "archive_sha256", "download"}:
+            raise ValueError("invalid lifecycle update arguments")
+        if self.lifecycle_client is None:
+            return self._failure_result("windows_ota_unavailable", started)
+        try:
+            download = LifecycleDownloadV1.model_validate(request.args["download"])
+        except ValueError:
+            raise ValueError("invalid lifecycle download") from None
+        release_id = request.args.get("release_id")
+        archive_sha256 = request.args.get("archive_sha256")
+        if not isinstance(release_id, str) or re.fullmatch(r"[0-9a-f]{40}", release_id) is None:
+            raise ValueError("invalid lifecycle release_id")
+        if not isinstance(archive_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
+            raise ValueError("invalid lifecycle archive_sha256")
+        try:
+            updated = await self.lifecycle_client.stage(
+                release_id, archive_sha256, download
+            )
+        except Exception as exc:
+            code = str(exc)
+            if not code or len(code) > 96 or re.fullmatch(r"[a-z0-9_]+", code) is None:
+                code = "windows_ota_failed"
+            return self._failure_result(code, started)
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=0,
+            stdout=json.dumps(
+                {"release_id": updated, "restart_required": True, "queued": True},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            stderr="",
+            truncated=False,
+            duration_ms=self._duration_ms(started),
+            error_code=None,
+        )
 
     async def _exec(self, request: OperationRequest, started: float) -> ExecutionResult:
         argv = request.args.get("argv")
