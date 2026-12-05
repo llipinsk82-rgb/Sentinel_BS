@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import os
 import random
 import sys
@@ -115,10 +116,10 @@ async def _complete_pending_lifecycle_handoff(
 
 async def _confirm_current_lifecycle_update(
     *, privileged_client: UnixPrivilegedClient | None = None
-) -> None:
+) -> bool:
     release_id = current_release_id(Path("/"))
     if release_id is None:
-        return
+        return False
     client = privileged_client or UnixPrivilegedClient()
     result = await client.execute(
         OperationRequest(
@@ -129,6 +130,18 @@ async def _confirm_current_lifecycle_update(
     )
     if result.status is not ExecutionStatus.SUCCESS:
         raise RuntimeError(result.error_code or "lifecycle confirmation failed")
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("invalid lifecycle confirmation response") from exc
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"release_id", "confirmed"}
+        or payload.get("release_id") != release_id
+        or type(payload.get("confirmed")) is not bool
+    ):
+        raise RuntimeError("invalid lifecycle confirmation response")
+    return bool(payload["confirmed"])
 
 
 async def _default_lifecycle_restart(
@@ -714,6 +727,7 @@ class AgentRuntime:
         self._config_publish_lock = asyncio.Lock()
         self._published_snapshot: AgentConfigSnapshot | None = None
         self.policy_manager_negotiated = False
+        self._lifecycle_confirmed_release_id: str | None = None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         attempt = 0
@@ -797,11 +811,16 @@ class AgentRuntime:
                 self.policy_manager_negotiated = False
                 runtime_config_read_negotiated = False
 
+            confirmed = await _confirm_current_lifecycle_update(
+                privileged_client=self.privileged_client
+            )
+            self._lifecycle_confirmed_release_id = (
+                current_release_id(Path("/")) if confirmed else None
+            )
             self._session_ready = True
             runner = self._configure_job_runner(snapshot)
             await self._publish_loaded_config(snapshot, client=client, runner=runner)
             await send_envelope(client.build_capabilities_update(self._published_snapshot))
-            await _confirm_current_lifecycle_update(privileged_client=self.privileged_client)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
@@ -1000,7 +1019,11 @@ class AgentRuntime:
                             payload=HeartbeatPayload(
                                 status="ok",
                                 telemetry=collect_host_telemetry(
-                                    current_snapshot, service_health=service_health
+                                    current_snapshot,
+                                    service_health=service_health,
+                                    lifecycle_confirmed_release_id=(
+                                        self._lifecycle_confirmed_release_id
+                                    ),
                                 ),
                             ).model_dump(mode="json"),
                         )
