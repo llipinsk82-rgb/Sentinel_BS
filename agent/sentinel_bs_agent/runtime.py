@@ -841,6 +841,9 @@ class AgentRuntime:
 
                         task.add_done_callback(consume)
                         continue
+                    if message.message_type is MessageType.JOB_CANCEL:
+                        await runner.handle_cancel(message)
+                        continue
                     if message.message_type is MessageType.PING:
                         await send_envelope(
                             Envelope.new(MessageType.PONG, host_id=self.identity.host_id)
