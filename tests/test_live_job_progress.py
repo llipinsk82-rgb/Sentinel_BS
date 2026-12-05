@@ -3,11 +3,16 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import asyncio
+import os
 import pytest
 
 from sentinel_bs_agent.progress import LiveJobProgress
-from sentinel_bs_agent.job_runner import AgentJobRunner as LinuxJobRunner
 from sentinel_bs_agent.windows.job_runner import AgentJobRunner as WindowsJobRunner
+
+RUNNER_TYPES = [WindowsJobRunner]
+if os.name != "nt":
+    from sentinel_bs_agent.job_runner import AgentJobRunner as LinuxJobRunner
+    RUNNER_TYPES.append(LinuxJobRunner)
 from sentinel_bs_hub.broker import JobBroker
 from sentinel_bs_hub.jobs import JobStatus, JobStore
 from sentinel_bs_hub.mcp_tools import MCPToolService
@@ -202,7 +207,7 @@ async def test_broker_progress_job_get_and_cancel_flow(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runner_type", [LinuxJobRunner, WindowsJobRunner])
+@pytest.mark.parametrize("runner_type", RUNNER_TYPES)
 async def test_runner_streams_progress_and_cancels_active_job(runner_type):
     class Executor:
         async def execute(self, request):
