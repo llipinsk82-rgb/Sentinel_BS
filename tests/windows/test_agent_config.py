@@ -65,3 +65,11 @@ def test_agent_messages_use_current_config_snapshot(tmp_path) -> None:
     assert update.message_type is MessageType.CAPABILITIES_UPDATE
     assert update.payload["label"] == "os1"
     assert update.payload["config_revision"] == 1
+
+
+def test_windows_admin_lifecycle_capability_is_supported(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
+    snapshot = ConfigManager(path).load()
+    assert snapshot.capabilities == ["lifecycle_update"]
+    assert "lifecycle_update" in snapshot.policy.capabilities
