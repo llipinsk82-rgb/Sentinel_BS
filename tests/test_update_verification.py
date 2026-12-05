@@ -113,7 +113,7 @@ def test_local_confirmation_mode_requires_exact_guard_confirmation():
 
     host["telemetry"] = {
         "release_id": TARGET,
-        "lifecycle_confirmed_release_id": TARGET,
+        "_lifecycle_confirmed_release_id": TARGET,
     }
     assert verify_update(host, job, now=NOW).state == "verified"
 
