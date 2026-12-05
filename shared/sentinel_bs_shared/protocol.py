@@ -23,6 +23,7 @@ class MessageType(StrEnum):
     JOB_DISPATCH = "job_dispatch"
     JOB_ACK = "job_ack"
     JOB_PROGRESS = "job_progress"
+    JOB_CANCEL = "job_cancel"
     JOB_RESULT = "job_result"
     ERROR = "error"
     PING = "ping"
@@ -340,6 +341,39 @@ class JobDispatchPayload(BaseModel):
 
 class JobAckPayload(BaseModel):
     status: Literal["running"] = "running"
+
+
+class JobProgressPayload(_StrictPayload):
+    sequence: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)]
+    stage: str | None = Field(default=None, max_length=128)
+    percent: float | None = Field(default=None, ge=0, le=100)
+    eta_seconds: float | None = Field(default=None, ge=0)
+    speed_bps: float | None = Field(default=None, ge=0)
+    bytes_done: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    bytes_total: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
+    stdout_tail: str = Field(default="", max_length=16384)
+    stderr_tail: str = Field(default="", max_length=16384)
+    execution_ms: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] = 0
+    suspended: StrictBool = False
+
+    @field_validator("eta_seconds", "speed_bps")
+    @classmethod
+    def finite_metrics(cls, value: float | None) -> float | None:
+        if value is not None and (value != value or value in {float("inf"), float("-inf")}):
+            raise ValueError("progress metric must be finite")
+        return value
+
+    @field_validator("bytes_total")
+    @classmethod
+    def total_bounds_done(cls, value: int | None, info):
+        done = info.data.get("bytes_done")
+        if value is not None and done is not None and done > value:
+            raise ValueError("bytes_done exceeds bytes_total")
+        return value
+
+
+class JobCancelPayload(_StrictPayload):
+    reason: str = Field(default="operator_cancelled", pattern=r"^[a-z0-9_]{1,64}$")
 
 
 class JobResultPayload(BaseModel):
