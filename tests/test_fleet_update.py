@@ -160,3 +160,30 @@ async def test_download_provider_is_called_only_for_host_about_to_dispatch():
         )
     assert issued == ["h1"]
     assert [host_id for host_id,_download in submitted] == ["h1"]
+
+
+@pytest.mark.asyncio
+async def test_already_target_from_unverified_local_ota_stops_fleet():
+    current=host("h1",release=TARGET)
+    latest=replace(
+        job("h1",JobStatus.SUCCESS),
+        args_summary={
+            "release_id": TARGET,
+            "verification_mode": "local-v1",
+        },
+        updated_at=NOW-timedelta(seconds=150),
+    )
+
+    class Storage:
+        def get_host(self,_host_id): return current
+    class Lifecycle:
+        async def update_host(self,*args,**kwargs): pytest.fail("must not dispatch")
+    class Jobs:
+        def get(self,_job_id): return None
+        def latest_lifecycle_update(self,_host_id): return latest
+
+    with pytest.raises(FleetUpdateError) as exc:
+        await FleetUpdateCoordinator(
+            Lifecycle(),Storage(),Jobs(),now_fn=lambda:NOW
+        ).rollout([FleetUpdateItem("h1",TARGET,HASH)],actor="owner")
+    assert exc.value.code == "target_unverified"
