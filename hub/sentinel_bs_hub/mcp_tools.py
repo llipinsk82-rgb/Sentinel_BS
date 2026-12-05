@@ -409,9 +409,24 @@ class MCPToolService:
             queue_wait_ms = max(0, int((now - job.created_at).total_seconds() * 1000))
         else:
             queue_wait_ms = None
+        progress_at = None
+        if progress is not None:
+            try:
+                progress_at = datetime.fromisoformat(str(progress.get("recorded_at")))
+            except (TypeError, ValueError):
+                progress_at = None
+            if progress_at is not None and progress_at.tzinfo is None:
+                progress_at = progress_at.replace(tzinfo=UTC)
         if job.status.value in {"success", "failed", "timed_out", "cancelled"}:
             live_state = "finished"
-        elif progress is not None and progress.get("suspended") is True:
+        elif (
+            progress is not None
+            and progress.get("suspended") is True
+        ) or (
+            job.status.value == "running"
+            and progress_at is not None
+            and (now - progress_at).total_seconds() > 10
+        ):
             live_state = "suspended"
         elif job.status.value in {"queued", "dispatched"}:
             live_state = "waiting"
