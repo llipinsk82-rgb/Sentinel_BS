@@ -1011,33 +1011,60 @@ def create_app(
                         return
 
                     connected_host_id = message.host_id
-                    negotiated_features = (
-                        frozenset({"policy_manager_v1", "runtime_config_read_v1", "runtime_config_save_v1"})
-                        if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
-                        and hello.runtime_config_read
-                        else (
-                            frozenset({"policy_manager_v1"})
-                            if hello.control_features in (["policy_manager_v1"], ["policy_manager_v1", "lifecycle_download_v1"])
-                            else frozenset()
-                        )
-                    )
-                    if hello.control_features == ["policy_manager_v1", "lifecycle_download_v1"] and "lifecycle_update" in hello.capabilities:
-                        negotiated_features |= {"lifecycle_download_v1"}
-                    windows_features = {
-                        tuple(["windows_runtime_config_v1"]),
-                        tuple(["windows_runtime_config_v1", "windows_runtime_config_save_v1"]),
-                        tuple(["windows_runtime_config_v1", "lifecycle_download_v1"]),
-                        tuple(["windows_runtime_config_v1", "windows_runtime_config_save_v1", "lifecycle_download_v1"]),
-                    }
-                    if tuple(hello.control_features) in windows_features:
-                        negotiated_features = frozenset({"windows_runtime_config_v1", "runtime_config_read_v1"})
-                        if "windows_runtime_config_save_v1" in hello.control_features:
-                            negotiated_features |= {"runtime_config_save_v1"}
+                    offered = tuple(hello.control_features)
+                    offered_set = frozenset(offered)
+                    negotiated_features = frozenset()
+
+                    linux_allowed = frozenset({
+                        "policy_manager_v1",
+                        "lifecycle_download_v1",
+                        "job_progress_v1",
+                    })
+                    if (
+                        offered
+                        and offered[0] == "policy_manager_v1"
+                        and len(offered) == len(offered_set)
+                        and offered_set <= linux_allowed
+                    ):
+                        negotiated_features = frozenset({"policy_manager_v1"})
+                        if hello.runtime_config_read:
+                            negotiated_features |= {
+                                "runtime_config_read_v1",
+                                "runtime_config_save_v1",
+                            }
                         if (
-                            "lifecycle_download_v1" in hello.control_features
+                            "lifecycle_download_v1" in offered_set
                             and "lifecycle_update" in hello.capabilities
                         ):
                             negotiated_features |= {"lifecycle_download_v1"}
+                        if "job_progress_v1" in offered_set:
+                            negotiated_features |= {"job_progress_v1"}
+
+                    windows_allowed = frozenset({
+                        "windows_runtime_config_v1",
+                        "windows_runtime_config_save_v1",
+                        "lifecycle_download_v1",
+                        "job_progress_v1",
+                    })
+                    if (
+                        offered
+                        and offered[0] == "windows_runtime_config_v1"
+                        and len(offered) == len(offered_set)
+                        and offered_set <= windows_allowed
+                    ):
+                        negotiated_features = frozenset({
+                            "windows_runtime_config_v1",
+                            "runtime_config_read_v1",
+                        })
+                        if "windows_runtime_config_save_v1" in offered_set:
+                            negotiated_features |= {"runtime_config_save_v1"}
+                        if (
+                            "lifecycle_download_v1" in offered_set
+                            and "lifecycle_update" in hello.capabilities
+                        ):
+                            negotiated_features |= {"lifecycle_download_v1"}
+                        if "job_progress_v1" in offered_set:
+                            negotiated_features |= {"job_progress_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
                             connected_host_id,
@@ -1048,13 +1075,19 @@ def create_app(
                         await websocket.close(code=1013)
                         return
                     app.state.registry.mark_online(connected_host_id, hello)
-                    pong_payload = (
-                        HelloAckPayloadV1(
-                            control_features=["policy_manager_v1"]
+                    if "policy_manager_v1" in negotiated_features:
+                        ack_features = ["policy_manager_v1"]
+                        if "job_progress_v1" in negotiated_features:
+                            ack_features.append("job_progress_v1")
+                        pong_payload = HelloAckPayloadV1(
+                            control_features=ack_features
                         ).model_dump(mode="json")
-                        if "policy_manager_v1" in negotiated_features
-                        else ({"windows_runtime_config_v1": True} if "windows_runtime_config_v1" in negotiated_features else {})
-                    )
+                    elif "windows_runtime_config_v1" in negotiated_features:
+                        pong_payload = {"windows_runtime_config_v1": True}
+                        if "job_progress_v1" in negotiated_features:
+                            pong_payload["job_progress_v1"] = True
+                    else:
+                        pong_payload = {}
                     await websocket.send_text(
                         Envelope.new(
                             MessageType.PONG,
@@ -1115,6 +1148,14 @@ def create_app(
                     continue
 
                 if message.message_type is MessageType.JOB_PROGRESS:
+                    if (
+                        session_handle is None
+                        or not app.state.sessions.supports(
+                            connected_host_id, "job_progress_v1"
+                        )
+                    ):
+                        await websocket.close(code=1008)
+                        return
                     try:
                         app.state.jobs.handle_progress(message)
                     except JobProtocolError:
