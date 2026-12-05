@@ -54,3 +54,10 @@ def test_queue_self_restart_uses_task_scheduler_and_recovery_finally(tmp_path, m
 def test_queue_self_restart_is_reserved_for_managed_service(tmp_path) -> None:
     with pytest.raises(ValueError, match="reserved"):
         windows_services._queue_self_restart("EventLog", data_root=tmp_path)
+
+
+def test_queue_self_restart_refuses_missing_managed_data_root(tmp_path) -> None:
+    missing = tmp_path / "missing"
+    with pytest.raises(OSError, match="data root unavailable"):
+        windows_services._queue_self_restart("SentinelBS", data_root=missing)
+    assert not missing.exists()
