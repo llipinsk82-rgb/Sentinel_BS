@@ -90,7 +90,10 @@ permanent systemd start-rate lockout. An explicit service stop remains a stop.
 Windows SCM recovery restarts the managed SentinelBS service after failures,
 with 5/15/60 second delays, a 24-hour failure-count reset and recovery enabled
 for error exits reported to SCM. Install and upgrade/rollback enforce this
-same recovery baseline. No reboot action, external command or new privilege
+same recovery baseline. An owner-requested restart of SentinelBS itself is
+queued through an independent one-shot SYSTEM scheduled task so stopping the
+service cannot kill the executor before the matching start; restart of other
+authorized services remains inline. No reboot recovery action or new privilege
 is granted. Existing rotating Windows logs remain limited to four 1 MiB files.
 Network reconnects use the existing agent backoff. Service recovery does not
 replace signed policy rollback or verified OTA.
