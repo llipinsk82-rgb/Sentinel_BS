@@ -727,7 +727,6 @@ class AgentRuntime:
         self._config_publish_lock = asyncio.Lock()
         self._published_snapshot: AgentConfigSnapshot | None = None
         self.policy_manager_negotiated = False
-        self._lifecycle_confirmed_release_id: str | None = None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         attempt = 0
@@ -811,11 +810,8 @@ class AgentRuntime:
                 self.policy_manager_negotiated = False
                 runtime_config_read_negotiated = False
 
-            confirmed = await _confirm_current_lifecycle_update(
+            await _confirm_current_lifecycle_update(
                 privileged_client=self.privileged_client
-            )
-            self._lifecycle_confirmed_release_id = (
-                current_release_id(Path("/")) if confirmed else None
             )
             self._session_ready = True
             runner = self._configure_job_runner(snapshot)
@@ -1019,11 +1015,7 @@ class AgentRuntime:
                             payload=HeartbeatPayload(
                                 status="ok",
                                 telemetry=collect_host_telemetry(
-                                    current_snapshot,
-                                    service_health=service_health,
-                                    lifecycle_confirmed_release_id=(
-                                        self._lifecycle_confirmed_release_id
-                                    ),
+                                    current_snapshot, service_health=service_health
                                 ),
                             ).model_dump(mode="json"),
                         )
