@@ -54,6 +54,7 @@ def test_pending_confirmation_is_exact_target(tmp_path, monkeypatch):
     (data / "ota-pending.json").write_text(json.dumps(pending), encoding="utf-8")
     monkeypatch.setattr(ota, "running_windows_release", lambda: "b" * 40)
     monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
+    monkeypatch.setattr(ota, "verify_identity_file", lambda _path: None)
 
     assert ota.confirm_pending_update(data) is True
     assert json.loads((trial / "confirmed.json").read_text()) == {
@@ -116,6 +117,7 @@ def test_confirmation_is_idempotent_for_exact_trial(tmp_path, monkeypatch):
     (data / "ota-pending.json").write_text(json.dumps(pending), encoding="utf-8")
     monkeypatch.setattr(ota, "running_windows_release", lambda: "b" * 40)
     monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
+    monkeypatch.setattr(ota, "verify_identity_file", lambda _path: None)
     assert ota.confirm_pending_update(data) is True
     assert ota.confirm_pending_update(data) is True
 
@@ -135,6 +137,7 @@ def test_release_pending_update_writes_exact_go_marker(tmp_path, monkeypatch):
     (data / "ota-pending.json").write_text(json.dumps(pending), encoding="utf-8")
     monkeypatch.setattr(ota, "running_windows_release", lambda: "a" * 40)
     monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
+    monkeypatch.setattr(ota, "verify_identity_file", lambda _path: None)
 
     ota.release_pending_update(data)
     assert json.loads((trial / "go.json").read_text()) == {
