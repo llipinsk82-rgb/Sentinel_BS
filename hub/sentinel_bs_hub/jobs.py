@@ -390,6 +390,48 @@ class JobStore:
         ]
         return result
 
+    def progress_histories(
+        self,
+        job_ids: list[str] | tuple[str, ...],
+        *,
+        limit_per_job: int = 32,
+    ) -> dict[str, list[dict[str, Any]]]:
+        if not 1 <= limit_per_job <= 128:
+            raise ValueError("progress history limit must be 1..128")
+        unique = tuple(dict.fromkeys(job_ids))
+        if not unique:
+            return {}
+        if len(unique) > 500:
+            raise ValueError("too many job ids")
+        placeholders = ",".join("?" for _ in unique)
+        query = f"""
+            SELECT job_id, sequence, recorded_at, payload_json
+            FROM (
+                SELECT job_id, sequence, recorded_at, payload_json,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY job_id ORDER BY sequence DESC
+                       ) AS rn
+                FROM job_progress
+                WHERE job_id IN ({placeholders})
+            )
+            WHERE rn <= ?
+            ORDER BY job_id, sequence ASC
+        """
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                query, (*unique, limit_per_job)
+            ).fetchall()
+        result: dict[str, list[dict[str, Any]]] = {job_id: [] for job_id in unique}
+        for row in rows:
+            result[str(row["job_id"])].append(
+                {
+                    "sequence": int(row["sequence"]),
+                    "recorded_at": row["recorded_at"],
+                    **dict(json.loads(row["payload_json"])),
+                }
+            )
+        return result
+
     def latest_progress(self, job_id: str) -> dict[str, Any] | None:
         with self.storage.connect() as connection:
             row = connection.execute(
