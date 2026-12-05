@@ -90,3 +90,39 @@ def test_monitor_persistent_update_alert_clears_only_on_fresh_confirmation(tmp_p
     monitor.check()
     assert not monitor.active()
     assert {e.result for e in audit.recent(operation="health_alert")}=={"raised","resolved"}
+
+
+def test_local_confirmation_mode_requires_exact_guard_confirmation():
+    job = fixture_job(
+        args_summary={
+            "release_id": TARGET,
+            "verification_mode": "local-v1",
+        }
+    )
+    fresh = NOW - timedelta(seconds=5)
+    host = {
+        "host_id": "h1",
+        "status": "online",
+        "telemetry": {"release_id": TARGET},
+        "telemetry_updated_at": fresh,
+    }
+    assert verify_update(host, job, now=NOW).state == "unconfirmed"
+
+    awaiting_job = replace(job, updated_at=NOW - timedelta(seconds=30))
+    assert verify_update(host, awaiting_job, now=NOW).state == "awaiting"
+
+    host["telemetry"] = {
+        "release_id": TARGET,
+        "lifecycle_confirmed_release_id": TARGET,
+    }
+    assert verify_update(host, job, now=NOW).state == "verified"
+
+
+def test_legacy_update_verification_remains_backwards_compatible():
+    host = {
+        "host_id": "h1",
+        "status": "online",
+        "telemetry": {"release_id": TARGET},
+        "telemetry_updated_at": NOW - timedelta(seconds=5),
+    }
+    assert verify_update(host, fixture_job(), now=NOW).state == "verified"
