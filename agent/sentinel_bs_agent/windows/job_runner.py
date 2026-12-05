@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 
@@ -9,7 +10,9 @@ from pydantic import ValidationError
 from sentinel_bs_shared.protocol import (
     Envelope,
     JobAckPayload,
+    JobCancelPayload,
     JobDispatchPayload,
+    JobProgressPayload,
     JobResultPayload,
     MessageType,
 )
@@ -17,6 +20,7 @@ from sentinel_bs_shared.redaction import redact_text
 
 from .executor import ExecutionStatus, OperationExecutor, OperationRequest
 from .policy import LocalPolicy
+from ..progress import LiveJobProgress
 
 SendEnvelope = Callable[[Envelope], Awaitable[None]]
 LifecycleUpdateCallback = Callable[[], Awaitable[None]]
@@ -118,6 +122,7 @@ class AgentJobRunner:
         self._cache_size = cache_size
         self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
         self._after_lifecycle_update = after_lifecycle_update
+        self._active: dict[str, asyncio.Task[None]] = {}
 
     def set_policy(self, policy: LocalPolicy) -> None:
         self._executor = self._executor.with_policy(policy)
@@ -137,6 +142,19 @@ class AgentJobRunner:
         while len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
 
+    async def handle_cancel(self, message: Envelope) -> bool:
+        if message.message_type is not MessageType.JOB_CANCEL or not message.job_id:
+            raise ValueError("expected job_cancel")
+        try:
+            JobCancelPayload.model_validate(message.payload)
+        except ValidationError as exc:
+            raise ValueError("invalid job_cancel payload") from exc
+        task = self._active.get(message.job_id)
+        if task is not None and not task.done():
+            task.cancel()
+            return True
+        return message.job_id in self._cache
+
     async def handle_dispatch(self, message: Envelope, send: SendEnvelope) -> None:
         if message.message_type is not MessageType.JOB_DISPATCH:
             raise ValueError("expected job_dispatch")
@@ -153,16 +171,62 @@ class AgentJobRunner:
             await send(self._result_envelope(message, cached))
             return
 
+        current_task = asyncio.current_task()
+        if current_task is None:
+            raise RuntimeError("job dispatch requires asyncio task")
+        self._active[message.job_id] = current_task
         exclusive = dispatch.operation == "lifecycle_update"
-        if exclusive:
-            await self._admission.acquire_exclusive()
-        else:
-            await self._admission.acquire()
+        acquired = False
+        heartbeat_task: asyncio.Task[None] | None = None
+        execution_started: float | None = None
+        terminal_sent = False
+        live = LiveJobProgress()
+        last_emit = 0.0
+
+        async def emit_progress(*, force: bool = False) -> None:
+            nonlocal last_emit
+            if execution_started is None:
+                return
+            now = time.monotonic()
+            if not force and now - last_emit < 1.0:
+                return
+            snapshot = live.snapshot(
+                execution_ms=max(0, int((now - execution_started) * 1000))
+            )
+            snapshot["stdout_tail"] = redact_text(str(snapshot["stdout_tail"]))
+            snapshot["stderr_tail"] = redact_text(str(snapshot["stderr_tail"]))
+            payload = JobProgressPayload.model_validate(snapshot)
+            await send(
+                Envelope.new(
+                    MessageType.JOB_PROGRESS,
+                    host_id=message.host_id,
+                    job_id=message.job_id,
+                    payload=payload.model_dump(),
+                )
+            )
+            last_emit = now
+
+        async def on_output(stream: str, chunk: bytes) -> None:
+            live.feed(stream, chunk)
+            await emit_progress()
+
+        async def heartbeat() -> None:
+            while True:
+                await asyncio.sleep(2.0)
+                await emit_progress(force=True)
+
         try:
+            if exclusive:
+                await self._admission.acquire_exclusive()
+            else:
+                await self._admission.acquire()
+            acquired = True
+
             cached = self._cache.get(message.job_id)
             if cached is not None:
                 self._cache.move_to_end(message.job_id)
                 await send(self._result_envelope(message, cached))
+                terminal_sent = True
                 return
 
             await send(
@@ -173,14 +237,20 @@ class AgentJobRunner:
                     payload=JobAckPayload().model_dump(),
                 )
             )
+            execution_started = time.monotonic()
+            await emit_progress(force=True)
+            heartbeat_task = asyncio.create_task(heartbeat())
             executor = self._executor
             result = await executor.execute(
                 OperationRequest(
                     operation=dispatch.operation,
                     args=dispatch.args,
                     timeout_seconds=dispatch.timeout_seconds,
+                    progress=on_output,
                 )
             )
+            live.stage = "completed" if result.status is ExecutionStatus.SUCCESS else "failed"
+            await emit_progress(force=True)
             payload = JobResultPayload(
                 status=self._protocol_status(result.status),
                 exit_code=result.exit_code,
@@ -192,17 +262,53 @@ class AgentJobRunner:
             )
             self._remember(message.job_id, payload)
             await send(self._result_envelope(message, payload))
+            terminal_sent = True
             if (
                 dispatch.operation == "lifecycle_update"
                 and result.status is ExecutionStatus.SUCCESS
                 and self._after_lifecycle_update is not None
             ):
                 await self._after_lifecycle_update()
-        finally:
-            if exclusive:
-                self._admission.release_exclusive()
+        except asyncio.CancelledError:
+            if terminal_sent:
+                return
+            if execution_started is not None:
+                live.stage = "cancelled"
+                try:
+                    await emit_progress(force=True)
+                except Exception:
+                    pass
+                duration_ms = max(
+                    0, int((time.monotonic() - execution_started) * 1000)
+                )
             else:
-                self._admission.release()
+                duration_ms = 0
+            payload = JobResultPayload(
+                status="cancelled",
+                exit_code=None,
+                stdout="",
+                stderr="",
+                truncated=False,
+                duration_ms=duration_ms,
+                error_code="operator_cancelled",
+            )
+            self._remember(message.job_id, payload)
+            try:
+                await send(self._result_envelope(message, payload))
+            except Exception:
+                pass
+            return
+        finally:
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if acquired:
+                if exclusive:
+                    self._admission.release_exclusive()
+                else:
+                    self._admission.release()
+            if self._active.get(message.job_id) is current_task:
+                self._active.pop(message.job_id, None)
 
     def _remember(self, job_id: str, payload: JobResultPayload) -> None:
         self._cache[job_id] = payload
