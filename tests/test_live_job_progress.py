@@ -397,3 +397,165 @@ async def test_active_job_survives_transport_loss_and_replays_after_reconnect(
     replayed.clear()
     await runner.replay_pending("h1", reconnected_send)
     assert not any(item.message_type is MessageType.JOB_RESULT for item in replayed)
+
+
+
+def test_job_get_waiting_job_reports_queue_time_without_fake_progress(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    sessions = _Sessions()
+    broker = JobBroker(storage, sessions)
+    job = broker.store.create(
+        host_id="h1",
+        operation="exec",
+        args_summary={},
+        actor="owner",
+        timeout_seconds=30,
+    )
+    broker.store.transition(job.job_id, JobStatus.DISPATCHED)
+    current = MCPToolService(storage, _Registry(), broker).job_get(job.job_id)
+    assert current["live_state"] == "waiting"
+    assert current["queue_wait_ms"] is not None
+    assert current["queue_wait_ms"] >= 0
+    assert current["progress"] is None
+    assert current["execution_ms"] is None
+
+
+def test_failed_job_keeps_progress_history_and_final_diagnostics(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    sessions = _Sessions()
+    broker = JobBroker(storage, sessions)
+    job = broker.store.create(
+        host_id="h1",
+        operation="exec",
+        args_summary={},
+        actor="owner",
+        timeout_seconds=30,
+    )
+    broker.store.transition(job.job_id, JobStatus.DISPATCHED)
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id="h1",
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    broker.handle_progress(
+        Envelope.new(
+            MessageType.JOB_PROGRESS,
+            host_id="h1",
+            job_id=job.job_id,
+            payload=JobProgressPayload(
+                sequence=1,
+                stage="install",
+                stdout_tail="installing",
+                execution_ms=1000,
+            ).model_dump(),
+        )
+    )
+    broker.handle_result(
+        Envelope.new(
+            MessageType.JOB_RESULT,
+            host_id="h1",
+            job_id=job.job_id,
+            payload=JobResultPayload(
+                status="failed",
+                exit_code=17,
+                stdout="installing\n",
+                stderr="fixture failure\n",
+                duration_ms=1200,
+                error_code="exit_nonzero",
+            ).model_dump(),
+        )
+    )
+    current = MCPToolService(storage, _Registry(), broker).job_get(job.job_id)
+    assert current["live_state"] == "finished"
+    assert current["status"] == "failed"
+    assert current["exit_code"] == 17
+    assert current["error_code"] == "exit_nonzero"
+    assert current["progress_history"][-1]["stage"] == "install"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runner_type,result_type,status_type", RUNNER_CASES)
+async def test_parallel_jobs_keep_independent_progress_streams(
+    runner_type, result_type, status_type
+):
+    gates = {"a": asyncio.Event(), "b": asyncio.Event()}
+
+    class Executor:
+        async def execute(self, request):
+            tag = request.args["tag"]
+            assert request.progress is not None
+            done = 25 if tag == "a" else 75
+            await request.progress(
+                "stdout",
+                (
+                    "@@SENTINEL_PROGRESS "
+                    + '{"stage":"copy-' + tag + '","bytes_done":' + str(done)
+                    + ',"bytes_total":100}\n'
+                ).encode(),
+            )
+            await gates[tag].wait()
+            return result_type(
+                status=status_type.SUCCESS,
+                exit_code=0,
+                stdout=tag + "\n",
+                stderr="",
+                truncated=False,
+                duration_ms=1000,
+                error_code=None,
+            )
+
+        def with_policy(self, _policy):
+            return self
+
+    runner = runner_type(Executor(), max_parallel=2, cache_size=8)
+    runner.set_progress_enabled(True)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    def dispatch(job_id, tag):
+        return Envelope.new(
+            MessageType.JOB_DISPATCH,
+            host_id="h1",
+            job_id=job_id,
+            payload={
+                "operation": "exec",
+                "args": {"tag": tag},
+                "timeout_seconds": 30,
+            },
+        )
+
+    first = asyncio.create_task(runner.handle_dispatch(dispatch("job-a", "a"), send))
+    second = asyncio.create_task(runner.handle_dispatch(dispatch("job-b", "b"), send))
+    for _ in range(300):
+        progress = [
+            item for item in sent if item.message_type is MessageType.JOB_PROGRESS
+        ]
+        if {
+            item.job_id
+            for item in progress
+            if JobProgressPayload.model_validate(item.payload).percent is not None
+        } == {"job-a", "job-b"}:
+            break
+        await asyncio.sleep(0.01)
+
+    latest = {}
+    for item in sent:
+        if item.message_type is MessageType.JOB_PROGRESS:
+            payload = JobProgressPayload.model_validate(item.payload)
+            if payload.percent is not None:
+                latest[item.job_id] = payload
+    assert latest["job-a"].percent == pytest.approx(25.0)
+    assert latest["job-a"].stage == "copy-a"
+    assert latest["job-b"].percent == pytest.approx(75.0)
+    assert latest["job-b"].stage == "copy-b"
+
+    gates["a"].set()
+    gates["b"].set()
+    await asyncio.gather(first, second)
