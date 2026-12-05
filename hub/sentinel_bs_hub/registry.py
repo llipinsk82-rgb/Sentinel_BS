@@ -65,9 +65,16 @@ class HostRegistry:
         now = self._now()
         self.storage.touch_host(host_id, now)
         if payload is not None and payload.telemetry is not None:
+            telemetry = payload.telemetry.model_dump(mode="json")
+            release_id = telemetry.get("release_id")
+            if isinstance(release_id, str):
+                # Internal Hub evidence: new OTA Agents release the local rollback
+                # guard before their maintenance loop can emit this heartbeat.
+                # HELLO telemetry never receives this marker.
+                telemetry["_lifecycle_confirmed_release_id"] = release_id
             self.storage.update_host_telemetry(
                 host_id,
-                telemetry=payload.telemetry.model_dump(mode="json"),
+                telemetry=telemetry,
                 updated_at=now,
             )
 
