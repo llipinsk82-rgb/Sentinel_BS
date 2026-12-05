@@ -19,6 +19,7 @@ Do not deploy or fast-forward `main` until the remaining real-Windows gate below
 
 ## Verified gates
 
+- Python 3.12 isolated Linux full regression: **1306 passed, 3 skipped, 0 failed**.
 - Python 3.13 isolated Linux full regression: **1306 passed, 3 skipped, 0 failed**.
 - Python 3.12 Windows logical/workflow-equivalent suite: **221 passed, 31 skipped, 0 failed**.
 - Python 3.13 Windows logical/workflow-equivalent suite: **221 passed, 31 skipped, 0 failed**.
@@ -28,7 +29,7 @@ Do not deploy or fast-forward `main` until the remaining real-Windows gate below
 - Offline relocated Linux release smoke passed with networking disabled.
 - `git diff --check` and Python compile checks passed.
 
-The Python 3.12 full isolated Linux regression was still running when this handoff was written; update this section with its result before release.
+Both Linux interpreter gates and both cross-platform Windows logic gates are green. The remaining skipped Windows tests require native Windows SCM/PowerShell and are part of the DELL acceptance gate below.
 
 ## External CI issue
 
