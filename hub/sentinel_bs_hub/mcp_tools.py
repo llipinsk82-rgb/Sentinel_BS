@@ -392,7 +392,12 @@ class MCPToolService:
         if job is None:
             return {"found": False, "job_id": job_id}
         result = self._serialize_job(job)
-        history = self.jobs.progress_history(job_id, limit=32)
+        progress_reader = getattr(self.jobs, "progress_history", None)
+        history = (
+            progress_reader(job_id, limit=32)
+            if callable(progress_reader)
+            else []
+        )
         progress = history[-1] if history else None
         now = datetime.now(UTC)
         started_at = None
