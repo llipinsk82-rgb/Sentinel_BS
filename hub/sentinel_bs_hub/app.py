@@ -1018,7 +1018,6 @@ def create_app(
                     linux_allowed = frozenset({
                         "policy_manager_v1",
                         "lifecycle_download_v1",
-                        "job_progress_v1",
                     })
                     if (
                         offered
@@ -1037,14 +1036,13 @@ def create_app(
                             and "lifecycle_update" in hello.capabilities
                         ):
                             negotiated_features |= {"lifecycle_download_v1"}
-                        if "job_progress_v1" in offered_set:
+                        if hello.job_progress:
                             negotiated_features |= {"job_progress_v1"}
 
                     windows_allowed = frozenset({
                         "windows_runtime_config_v1",
                         "windows_runtime_config_save_v1",
                         "lifecycle_download_v1",
-                        "job_progress_v1",
                     })
                     if (
                         offered
@@ -1063,7 +1061,7 @@ def create_app(
                             and "lifecycle_update" in hello.capabilities
                         ):
                             negotiated_features |= {"lifecycle_download_v1"}
-                        if "job_progress_v1" in offered_set:
+                        if hello.job_progress:
                             negotiated_features |= {"job_progress_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
