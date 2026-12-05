@@ -616,6 +616,11 @@ class JobBroker:
         idempotency_key: str | None = None,
         retry_terminal_failures: bool = False,
     ) -> JobRecord:
+        if (
+            operation == "lifecycle_update"
+            and args.get("verification_mode") not in {None, "local-v1"}
+        ):
+            raise JobDispatchError("invalid_request")
         digest_args = args
         if operation == "lifecycle_update" and isinstance(args.get("download"), dict):
             # Short-lived authorization is not part of the stable update identity.
@@ -675,13 +680,22 @@ class JobBroker:
             except (sqlite3.Error, OSError) as exc:
                 self._finalize_dispatch_failure(job)
                 raise JobDispatchError("dispatch_failed") from exc
+        dispatch_args = args
+        if operation == "lifecycle_update" and "verification_mode" in args:
+            # Hub-only verification metadata must not change the v1 Agent request
+            # shape; old Agents keep accepting the exact established OTA args.
+            dispatch_args = {
+                key: value
+                for key, value in args.items()
+                if key != "verification_mode"
+            }
         dispatch = Envelope.new(
             MessageType.JOB_DISPATCH,
             host_id=host_id,
             job_id=job.job_id,
             payload=JobDispatchPayload(
                 operation=operation,
-                args=args,
+                args=dispatch_args,
                 timeout_seconds=timeout_seconds,
             ).model_dump(),
         )
