@@ -1153,6 +1153,9 @@ def test_lifecycle_trial_confirmation_is_exact_and_root_owned(tmp_path, monkeypa
         release_id, path=state, expected_uid=state.stat().st_uid
     ) is True
     assert not state.exists()
+    lock = tmp_path / ".ota-trial.lock"
+    assert lock.is_file()
+    assert lock.stat().st_mode & 0o777 == 0o600
 
 
 def test_lifecycle_rollback_guard_is_enabled_and_restarted(monkeypatch, tmp_path) -> None:
