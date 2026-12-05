@@ -140,6 +140,7 @@ async def test_update_host_submits_idempotent_lifecycle_job(tmp_path) -> None:
     assert call["args"] == {
         "release_id": release_id,
         "archive_sha256": archive_sha256,
+        "verification_mode": "local-v1",
     }
     assert call["actor"] == "cf-access:owner-sub"
     assert call["timeout_seconds"] > 300
