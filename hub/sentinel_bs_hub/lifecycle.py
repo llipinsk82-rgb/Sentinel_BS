@@ -102,7 +102,11 @@ class HostLifecycleService:
             raise ValueError("invalid archive sha256")
         if self.storage.get_host(host_id) is None:
             raise KeyError(host_id)
-        args = {"release_id": release_id, "archive_sha256": archive_sha256}
+        args = {
+            "release_id": release_id,
+            "archive_sha256": archive_sha256,
+            "verification_mode": "local-v1",
+        }
         key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
         if download is not None:
             if not self.supports_download(host_id):
