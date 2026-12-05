@@ -1033,16 +1033,16 @@ async def test_confirm_current_lifecycle_update_uses_exact_selected_release(monk
             return ExecutionResult(
                 status=ExecutionStatus.SUCCESS,
                 exit_code=0,
-                stdout='{"confirmed":true}',
+                stdout='{"release_id":"' + release_id + '","confirmed":true}',
                 stderr="",
                 truncated=False,
                 duration_ms=1,
             )
 
     monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
-    await runtime_module._confirm_current_lifecycle_update(
+    assert await runtime_module._confirm_current_lifecycle_update(
         privileged_client=FakePrivilegedClient()
-    )
+    ) is True
     assert len(calls) == 1
     assert calls[0].operation == "lifecycle_confirm"
     assert calls[0].args == {"release_id": release_id}
@@ -1055,6 +1055,6 @@ async def test_confirm_current_lifecycle_update_is_noop_without_selected_release
             pytest.fail("helper must not be contacted")
 
     monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
-    await runtime_module._confirm_current_lifecycle_update(
+    assert await runtime_module._confirm_current_lifecycle_update(
         privileged_client=FakePrivilegedClient()
-    )
+    ) is False
