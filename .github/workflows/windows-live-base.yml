@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -c deploy/release-constraints.txt -e ".[dev]"
       - name: Require isolated Nginx TLS test dependencies
         shell: bash
         run: |
@@ -35,17 +35,8 @@ jobs:
       - name: Linux root-trust regression on disposable runner
         shell: bash
         run: |
-          set -o pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo -n "$(command -v python)" -m pytest -q --ignore=tests/windows 2>&1 | tee "$RUNNER_TEMP/pytest-linux-${{ matrix.python }}.log"
-      - name: Retain Linux regression log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-linux-${{ matrix.python }}
-          path: ${{ runner.temp }}/pytest-linux-${{ matrix.python }}.log
-          if-no-files-found: ignore
-          retention-days: 3
+          sudo -n "$(command -v python)" -m pytest -q --ignore=tests/windows
   windows-regression:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -60,20 +51,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e ".[dev]"
-      - name: Windows regression
-        shell: powershell
-        run: |
-          python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py 2>&1 | Tee-Object "$env:RUNNER_TEMP\pytest-windows-${{ matrix.python }}.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Retain Windows regression log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-windows-${{ matrix.python }}
-          path: ${{ runner.temp }}/pytest-windows-${{ matrix.python }}.log
-          if-no-files-found: ignore
-          retention-days: 3
+      - run: python -m pip install -c deploy/release-constraints.txt -e ".[dev]"
+      - run: python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py tests/test_rollback_guard.py tests/test_rollback_trial_state.py
   windows-release-smoke:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -84,7 +63,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -c deploy/release-constraints.txt -e ".[dev]"
       - name: Atomic installer state regression
         shell: powershell
         run: '& tools/test_windows_state.ps1'
@@ -114,7 +93,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -c deploy/release-constraints.txt -e ".[dev]"
       - name: Build exact portable Linux release
         shell: bash
         run: |
@@ -169,7 +148,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -c deploy/release-constraints.txt -e ".[dev]"
       - uses: actions/download-artifact@v4
         with:
           name: raw-windows-x86_64
