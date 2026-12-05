@@ -123,6 +123,10 @@ class AgentJobRunner:
         self._cache: OrderedDict[str, JobResultPayload] = OrderedDict()
         self._after_lifecycle_update = after_lifecycle_update
         self._active: dict[str, asyncio.Task[None]] = {}
+        self._progress_enabled = False
+
+    def set_progress_enabled(self, enabled: bool) -> None:
+        self._progress_enabled = bool(enabled)
 
     def set_policy(self, policy: LocalPolicy) -> None:
         self._executor = self._executor.with_policy(policy)
@@ -185,7 +189,7 @@ class AgentJobRunner:
 
         async def emit_progress(*, force: bool = False) -> None:
             nonlocal last_emit
-            if execution_started is None:
+            if not self._progress_enabled or execution_started is None:
                 return
             now = time.monotonic()
             if not force and now - last_emit < 1.0:
@@ -246,7 +250,7 @@ class AgentJobRunner:
                     operation=dispatch.operation,
                     args=dispatch.args,
                     timeout_seconds=dispatch.timeout_seconds,
-                    progress=on_output,
+                    progress=on_output if self._progress_enabled else None,
                 )
             )
             live.stage = "completed" if result.status is ExecutionStatus.SUCCESS else "failed"
