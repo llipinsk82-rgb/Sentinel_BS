@@ -734,3 +734,47 @@ def test_jobs_panel_cancel_requires_owner_and_origin():
     )
     assert blocked.status_code == 403
     assert reader_jobs.cancelled == []
+
+
+def test_live_progress_redacts_secrets_before_mcp_exposure(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    broker = JobBroker(storage, _Sessions())
+    job = broker.store.create(
+        host_id="h1",
+        operation="exec",
+        args_summary={},
+        actor="owner",
+        timeout_seconds=30,
+    )
+    broker.store.transition(job.job_id, JobStatus.DISPATCHED)
+    broker.handle_ack(
+        Envelope.new(
+            MessageType.JOB_ACK,
+            host_id="h1",
+            job_id=job.job_id,
+            payload=JobAckPayload().model_dump(),
+        )
+    )
+    broker.handle_progress(
+        Envelope.new(
+            MessageType.JOB_PROGRESS,
+            host_id="h1",
+            job_id=job.job_id,
+            payload=JobProgressPayload(
+                sequence=1,
+                stage="download",
+                stdout_tail="Authorization: Bearer topsecret token=abc123",
+                stderr_tail="password=hunter2 api_key=keyvalue",
+                execution_ms=500,
+            ).model_dump(),
+        )
+    )
+    current = MCPToolService(storage, _Registry(), broker).job_get(job.job_id)
+    progress = current["progress"]
+    combined = progress["stdout_tail"] + progress["stderr_tail"]
+    assert "topsecret" not in combined
+    assert "abc123" not in combined
+    assert "hunter2" not in combined
+    assert "keyvalue" not in combined
+    assert combined.count("<redacted>") >= 4
