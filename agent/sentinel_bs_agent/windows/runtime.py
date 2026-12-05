@@ -17,6 +17,7 @@ from sentinel_bs_shared.protocol import (
 )
 from .config_edit import ConfigConflict, digest, read_config, save_config
 from .windows_acl import is_local_system
+from .lifecycle_update import WindowsLifecycleController, WindowsLifecycleError
 
 from .. import __version__
 from .client import AgentClient, AgentIdentity
@@ -107,6 +108,14 @@ class AgentRuntime:
         self.backoff_sleep_fn = backoff_sleep_fn
         self.monotonic_fn = monotonic_fn
         self.privileged_client = privileged_client
+        self.lifecycle_controller = (
+            WindowsLifecycleController(
+                data_root=self.config_manager.path.parent,
+                hub_ws_url=self.hub_ws_url,
+            )
+            if is_local_system()
+            else None
+        )
         self._session_ready = False
         self._job_runner: AgentJobRunner | None = None
 
@@ -133,10 +142,17 @@ class AgentRuntime:
         if self._job_runner is None:
             self._job_runner = AgentJobRunner(
                 OperationExecutor(
-                    snapshot.policy, privileged_client=self.privileged_client
+                    snapshot.policy,
+                    privileged_client=self.privileged_client,
+                    lifecycle_client=self.lifecycle_controller,
                 ),
                 max_parallel=snapshot.policy.limits.max_parallel_jobs,
                 cache_size=snapshot.policy.limits.job_cache_size,
+                after_lifecycle_update=(
+                    self.lifecycle_controller.start_pending
+                    if self.lifecycle_controller is not None
+                    else None
+                ),
             )
         else:
             self._job_runner.apply_policy(snapshot.policy, max_parallel=snapshot.policy.limits.max_parallel_jobs, cache_size=snapshot.policy.limits.job_cache_size)
@@ -151,7 +167,13 @@ class AgentRuntime:
                 credential=self.identity.credential,
             ),
             self.hub_ws_url,
-            config=snapshot, windows_config_read=True, windows_config_write=is_local_system(),
+            config=snapshot,
+            windows_config_read=True,
+            windows_config_write=is_local_system(),
+            lifecycle_download=(
+                self.lifecycle_controller is not None
+                and "lifecycle_update" in snapshot.capabilities
+            ),
         )
         headers = {"Authorization": f"Bearer {self.identity.credential}"}
 
@@ -171,6 +193,11 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
 
             windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
+            if self.lifecycle_controller is not None:
+                try:
+                    await self.lifecycle_controller.confirm_current()
+                except WindowsLifecycleError as exc:
+                    raise RuntimeError("Windows lifecycle confirmation failed") from exc
             self._session_ready = True
             await send_envelope(client.build_capabilities_update(snapshot))
             runner = self._configure_job_runner(snapshot)
