@@ -107,7 +107,7 @@ class HostLifecycleService:
             "archive_sha256": archive_sha256,
             "verification_mode": "local-v1",
         }
-        key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}"
+        key = f"lifecycle-update-{release_id[:12]}-{archive_sha256[:12]}-local-v1"
         if download is not None:
             if not self.supports_download(host_id):
                 raise ValueError("host download unavailable")
