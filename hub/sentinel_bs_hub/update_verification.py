@@ -36,7 +36,7 @@ def verify_update(host: Mapping[str, object], job: JobRecord | None, *,
     updated = host.get("telemetry_updated_at")
     observed = telemetry.get("release_id") if isinstance(telemetry, dict) else None
     confirmed = (
-        telemetry.get("lifecycle_confirmed_release_id")
+        telemetry.get("_lifecycle_confirmed_release_id")
         if isinstance(telemetry, dict)
         else None
     )
