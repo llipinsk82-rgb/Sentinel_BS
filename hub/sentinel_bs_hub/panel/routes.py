@@ -21,6 +21,7 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
+from ..fleet_update import FleetUpdateError, FleetUpdateItem
 from ..update_verification import verify_update
 from datetime import UTC, datetime
 from ..jobs import JobRecord, JobStatus
@@ -533,6 +534,7 @@ def build_panel_app(
     policy_backend: PolicyPanelBackend | None = None,
     operations_service=None,
     lifecycle_service: HostLifecycle | None = None,
+    fleet_update_service=None,
     enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
     agent_download_root: Path = DEFAULT_ROOT,
@@ -549,7 +551,10 @@ def build_panel_app(
     app.state.policy_backend = policy_backend
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
+    app.state.fleet_update_service = fleet_update_service
     app.state.enrollment_service = enrollment_service
+    app.state.fleet_update_tasks = set()
+    app.state.fleet_update_last = None
     tickets = download_tickets if download_tickets is not None else DownloadTickets()
     app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
@@ -621,18 +626,173 @@ def build_panel_app(
                 audit.recent(host_id=focus.host_id, limit=20),
             ) if raw_focus is not None and focus is not None and focus.telemetry_state == "fresh" else None
         )
+        fleet_target = running_release_id()
+        fleet_candidates = 0
+        if (
+            owner
+            and fleet_target is not None
+            and app.state.fleet_update_service is not None
+            and app.state.lifecycle_service is not None
+        ):
+            packages = load_packages(agent_download_root)
+            for raw_host in registry.public_hosts():
+                telemetry = raw_host.get("telemetry")
+                platform = (
+                    "windows"
+                    if isinstance(telemetry, dict)
+                    and str(telemetry.get("os_name") or "").casefold() == "windows"
+                    else "linux"
+                )
+                package = packages.get(platform)
+                capabilities = raw_host.get("capabilities")
+                observed = telemetry.get("release_id") if isinstance(telemetry, dict) else None
+                if (
+                    raw_host.get("status") == "online"
+                    and isinstance(capabilities, list)
+                    and "lifecycle_update" in capabilities
+                    and observed != fleet_target
+                    and package is not None
+                    and package.release_id == fleet_target
+                    and app.state.lifecycle_service.supports_download(raw_host["host_id"])
+                ):
+                    fleet_candidates += 1
+        fleet_running = any(
+            not task.done() for task in app.state.fleet_update_tasks
+        )
         return {
             "view": view,
             "selected_detail": selected_detail,
             "owner_actions": owner,
             "operations_enabled": operations_enabled,
             "nav_policy_features": trusted_features,
+            "fleet_can_update": fleet_candidates > 0 and not fleet_running,
+            "fleet_candidate_count": fleet_candidates,
+            "fleet_running": fleet_running,
+            "fleet_release_id": fleet_target,
+            "fleet_csrf_token": (
+                issue_operations_csrf(app.state.lifecycle_csrf_secret, _request_subject(request))
+                if fleet_candidates > 0 and owner else ""
+            ),
+            "fleet_last": app.state.fleet_update_last,
         }
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
         return _TEMPLATES.TemplateResponse(
             request, "dashboard.html", await _v6_dashboard_context(request)
+        )
+
+    @app.post("/fleet/update")
+    async def fleet_update(request: Request):
+        service = app.state.fleet_update_service
+        lifecycle = app.state.lifecycle_service
+        if service is None or lifecycle is None:
+            raise HTTPException(status_code=404, detail="fleet update unavailable")
+        subject = _request_subject(request)
+        if not subject:
+            raise HTTPException(status_code=403, detail="forbidden")
+        actor = _owner_mutation_actor(request, app.state.policy_security)
+        fields = await _urlencoded_fields(request)
+        try:
+            verify_operations_csrf(
+                app.state.lifecycle_csrf_secret,
+                subject,
+                _one_field(fields, "fleet_csrf_token"),
+            )
+        except PanelOperationsError as exc:
+            raise HTTPException(status_code=403, detail="forbidden") from exc
+        if _one_field(fields, "confirmation") != "UPDATE FLEET":
+            raise HTTPException(status_code=400, detail="confirmation required")
+        release_id = running_release_id()
+        if (
+            release_id is None
+            or _one_field(fields, "release_id") != release_id
+        ):
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
+        if any(not task.done() for task in app.state.fleet_update_tasks):
+            raise HTTPException(status_code=409, detail="fleet update already running")
+
+        packages = load_packages(agent_download_root)
+        digest_cache: dict[str, str] = {}
+        items: list[FleetUpdateItem] = []
+        for host in registry.public_hosts():
+            telemetry = host.get("telemetry")
+            capabilities = host.get("capabilities")
+            platform = (
+                "windows"
+                if isinstance(telemetry, dict)
+                and str(telemetry.get("os_name") or "").casefold() == "windows"
+                else "linux"
+            )
+            package = packages.get(platform)
+            observed = telemetry.get("release_id") if isinstance(telemetry, dict) else None
+            if not (
+                host.get("status") == "online"
+                and isinstance(capabilities, list)
+                and "lifecycle_update" in capabilities
+                and observed != release_id
+                and package is not None
+                and package.release_id == release_id
+                and lifecycle.supports_download(host["host_id"])
+            ):
+                continue
+            if platform not in digest_cache:
+                reader = (
+                    staged_windows_bundle_sha256
+                    if platform == "windows"
+                    else staged_linux_archive_sha256
+                )
+                try:
+                    digest_cache[platform] = await asyncio.to_thread(reader, package)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=503, detail="published release integrity failure"
+                    ) from exc
+            items.append(
+                FleetUpdateItem(
+                    host_id=host["host_id"],
+                    release_id=release_id,
+                    archive_sha256=digest_cache[platform],
+                    download=LifecycleDownloadV1(
+                        origin=package.origin,
+                        package_sha256=package.sha256,
+                        ticket=tickets.issue(package),
+                    ),
+                )
+            )
+        if not items:
+            raise HTTPException(status_code=409, detail="no eligible hosts for fleet update")
+        if running_release_id() != release_id:
+            raise HTTPException(status_code=409, detail="release changed; reload before updating")
+
+        task = asyncio.create_task(service.rollout(tuple(items), actor=actor))
+        app.state.fleet_update_tasks.add(task)
+
+        def consume_fleet(done):
+            app.state.fleet_update_tasks.discard(done)
+            try:
+                result = done.result()
+                app.state.fleet_update_last = {
+                    "status": "success",
+                    "updated": len(result.updated),
+                    "skipped": len(result.skipped),
+                }
+            except FleetUpdateError as exc:
+                app.state.fleet_update_last = {
+                    "status": "failed",
+                    "host_id": exc.host_id,
+                    "code": exc.code,
+                    "completed": len(exc.completed),
+                }
+            except asyncio.CancelledError:
+                app.state.fleet_update_last = {"status": "cancelled"}
+            except Exception:
+                app.state.fleet_update_last = {"status": "failed", "code": "internal"}
+
+        task.add_done_callback(consume_fleet)
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/",
+            status_code=303,
         )
 
     @app.get("/enroll", response_class=HTMLResponse)
