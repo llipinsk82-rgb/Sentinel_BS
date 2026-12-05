@@ -193,6 +193,7 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
 
             windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
+            job_progress_negotiated = reply.payload.get("job_progress_v1") is True
             if self.lifecycle_controller is not None:
                 try:
                     await self.lifecycle_controller.confirm_current()
@@ -201,6 +202,7 @@ class AgentRuntime:
             self._session_ready = True
             await send_envelope(client.build_capabilities_update(snapshot))
             runner = self._configure_job_runner(snapshot)
+            runner.set_progress_enabled(job_progress_negotiated)
             job_tasks: set[asyncio.Task[None]] = set()
 
             async def receiver_loop() -> None:
