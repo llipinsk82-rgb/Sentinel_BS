@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 
 from sentinel_bs_shared.release_runtime import running_release_id
 from sentinel_bs_shared.linux_package import read_linux_archive
+from sentinel_bs_shared.windows_package import read_windows_package
 
 DEFAULT_ROOT = Path("/opt/sentinel-bs/agent-downloads")
 PLATFORMS = {"windows": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
@@ -101,6 +102,15 @@ def staged_linux_archive_sha256(package: AgentPackage) -> str:
     if package.platform != "linux":
         raise ValueError("invalid Linux package")
     return read_linux_archive(package.path, package.sha256)
+
+
+def staged_windows_bundle_sha256(package: AgentPackage) -> str:
+    if package.platform != "windows":
+        raise ValueError("invalid Windows package")
+    bundle_sha256, _installer_sha256 = read_windows_package(
+        package.path, package.sha256
+    )
+    return bundle_sha256
 
 
 class DownloadTickets:
