@@ -85,6 +85,9 @@ class HostTelemetryPayload(BaseModel):
     storage_free_bytes: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     uptime_seconds: Annotated[StrictInt, Field(ge=0, le=2**63 - 1)] | None = None
     release_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    lifecycle_confirmed_release_id: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{40}$"
+    )
     config: HostConfigSummaryPayload | None = None
     service_health: HostServiceHealthPayload | None = None
 
