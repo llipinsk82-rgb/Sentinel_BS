@@ -392,7 +392,64 @@ class MCPToolService:
         if job is None:
             return {"found": False, "job_id": job_id}
         result = self._serialize_job(job)
-        result["found"] = True
+        history = self.jobs.progress_history(job_id, limit=32)
+        progress = history[-1] if history else None
+        now = datetime.now(UTC)
+        started_at = None
+        if history:
+            try:
+                started_at = datetime.fromisoformat(str(history[0]["recorded_at"]))
+            except (KeyError, TypeError, ValueError):
+                started_at = None
+        if started_at is not None and started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=UTC)
+        if started_at is not None:
+            queue_wait_ms = max(0, int((started_at - job.created_at).total_seconds() * 1000))
+        elif job.status.value in {"queued", "dispatched"}:
+            queue_wait_ms = max(0, int((now - job.created_at).total_seconds() * 1000))
+        else:
+            queue_wait_ms = None
+        if job.status.value in {"success", "failed", "timed_out", "cancelled"}:
+            live_state = "finished"
+        elif progress is not None and progress.get("suspended") is True:
+            live_state = "suspended"
+        elif job.status.value in {"queued", "dispatched"}:
+            live_state = "waiting"
+        else:
+            live_state = "active"
+        result.update(
+            {
+                "found": True,
+                "live_state": live_state,
+                "queue_wait_ms": queue_wait_ms,
+                "execution_ms": (
+                    progress.get("execution_ms")
+                    if progress is not None
+                    else job.duration_ms
+                ),
+                "last_activity_at": (
+                    progress.get("recorded_at")
+                    if progress is not None
+                    else self._json_value(job.updated_at)
+                ),
+                "progress": progress,
+                "progress_history": history,
+            }
+        )
+        return result
+
+    async def job_cancel(self, job_id: str) -> dict[str, object]:
+        self._require_scope("sentinel:write")
+        try:
+            job = await self.jobs.cancel(job_id)
+        except KeyError as exc:
+            raise MCPToolError("unknown_job") from exc
+        except JobDispatchError as exc:
+            raise MCPToolError(exc.code) from exc
+        result = self._serialize_job(job)
+        result["cancel_requested"] = job.status.value not in {
+            "success", "failed", "timed_out", "cancelled"
+        }
         return result
 
     def audit_recent(
