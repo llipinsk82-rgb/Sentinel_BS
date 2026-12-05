@@ -119,6 +119,43 @@ def test_job_store_progress_history_is_bounded_and_idempotent(tmp_path):
     assert replay["sequence"] == 7
 
 
+def test_job_store_batches_progress_histories(tmp_path):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    store = JobStore(storage)
+    store.initialize()
+    ids = []
+    for host_id in ("h1", "h2"):
+        job = store.create(
+            host_id=host_id,
+            operation="exec",
+            args_summary={},
+            actor="owner",
+            timeout_seconds=30,
+        )
+        ids.append(job.job_id)
+        for sequence in range(1, 4):
+            store.append_progress(
+                job.job_id,
+                sequence=sequence,
+                payload={
+                    "stage": "copy",
+                    "percent": sequence * 10.0,
+                    "eta_seconds": None,
+                    "speed_bps": None,
+                    "bytes_done": sequence,
+                    "bytes_total": 10,
+                    "stdout_tail": "",
+                    "stderr_tail": "",
+                    "execution_ms": sequence * 100,
+                    "suspended": False,
+                },
+            )
+    histories = store.progress_histories(ids, limit_per_job=2)
+    assert set(histories) == set(ids)
+    assert all([row["sequence"] for row in rows] == [2, 3] for rows in histories.values())
+
+
 class _Sessions:
     def __init__(self):
         self.sent = []
