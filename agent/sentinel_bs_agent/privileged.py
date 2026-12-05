@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
 import os
 import socket
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -49,6 +51,38 @@ MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 DEFAULT_LIFECYCLE_HANDOFF_MARKER = Path("/etc/sentinel-bs/.lifecycle-handoff.pending")
 DEFAULT_LIFECYCLE_TRIAL_STATE = Path("/etc/sentinel-bs/.ota-trial.json")
+
+
+@contextmanager
+def _lifecycle_trial_lock(
+    path: Path = DEFAULT_LIFECYCLE_TRIAL_STATE,
+    *,
+    expected_uid: int = 0,
+):
+    lock_path = path.with_name(".ota-trial.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_trial_lock_failed") from exc
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != expected_uid
+            or info.st_nlink != 1
+        ):
+            raise LifecycleUpdateError("lifecycle_trial_lock_failed")
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    except OSError as exc:
+        raise LifecycleUpdateError("lifecycle_trial_lock_failed") from exc
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _result_payload(result: ExecutionResult) -> dict[str, Any]:
@@ -138,13 +172,17 @@ def _confirm_lifecycle_trial(
     path: Path = DEFAULT_LIFECYCLE_TRIAL_STATE,
     expected_uid: int = 0,
 ) -> bool:
-    trial = _read_lifecycle_trial(path, expected_uid=expected_uid)
-    if trial is None:
-        return False
-    if trial.target != release_id or current_release_id(Path("/")) != release_id:
-        raise LifecycleUpdateError("lifecycle_trial_release_mismatch")
-    _remove_lifecycle_trial(path)
-    return True
+    # Serialize confirmation with the independent break-glass watchdog. Without
+    # this lock, the watchdog could read a pending trial at the deadline and
+    # roll back after the authenticated new agent had already confirmed it.
+    with _lifecycle_trial_lock(path, expected_uid=expected_uid):
+        trial = _read_lifecycle_trial(path, expected_uid=expected_uid)
+        if trial is None:
+            return False
+        if trial.target != release_id or current_release_id(Path("/")) != release_id:
+            raise LifecycleUpdateError("lifecycle_trial_release_mismatch")
+        _remove_lifecycle_trial(path)
+        return True
 
 
 def _arm_lifecycle_rollback_guard(release_id: str) -> None:
