@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -66,6 +67,10 @@ def _sha256(path: Path) -> str:
 def _read_install_state(data_root: Path) -> tuple[str, dict[str, object]]:
     path = data_root / "install-state.json"
     try:
+        if path.is_symlink():
+            raise WindowsLifecycleError("install_state_invalid")
+        if os.name == "nt":
+            verify_identity_file(path)
         document = json.loads(path.read_text(encoding="utf-8-sig"))
         active = document["active"]
         release = _hex(active["id"], 40)
@@ -257,7 +262,7 @@ try {{
   if ($outcome -in @('confirmed','rolled_back','restored')) {{
     Remove-Item -LiteralPath $Pending -Force -ErrorAction SilentlyContinue
   }}
-  & "$env:SystemRoot\System32\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
+  & "$env:SystemRoot\\System32\\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
 }}
 if ($outcome -eq 'failed') {{ exit 1 }}
 exit 0
@@ -434,8 +439,31 @@ def _pending_document(data_root: Path) -> dict[str, object] | None:
         raise WindowsLifecycleError("windows_ota_state_invalid")
     if re.fullmatch(r"[0-9a-f]{32}", str(document.get("trial_id"))) is None:
         raise WindowsLifecycleError("windows_ota_state_invalid")
-    _hex(document.get("previous"), 40)
-    _hex(document.get("target"), 40)
+    previous = _hex(document.get("previous"), 40)
+    target = _hex(document.get("target"), 40)
+    started = document.get("started")
+    deadline = document.get("deadline")
+    trial_id = str(document["trial_id"])
+    trial_root_raw = document.get("trial_root")
+    if (
+        isinstance(started, bool)
+        or isinstance(deadline, bool)
+        or not isinstance(started, (int, float))
+        or not isinstance(deadline, (int, float))
+        or not math.isfinite(float(started))
+        or not math.isfinite(float(deadline))
+        or float(started) < 0
+        or float(deadline) <= float(started)
+        or not isinstance(trial_root_raw, str)
+    ):
+        raise WindowsLifecycleError("windows_ota_state_invalid")
+    trial_root = Path(trial_root_raw).resolve(strict=False)
+    ota_root = (data_root / "ota").resolve(strict=False)
+    if trial_root.parent != ota_root or trial_root.name != trial_id:
+        raise WindowsLifecycleError("windows_ota_state_invalid")
+    document["previous"] = previous
+    document["target"] = target
+    document["trial_root"] = str(trial_root)
     return document
 
 
@@ -447,10 +475,7 @@ def release_pending_update(data_root: Path) -> None:
     target = str(document["target"])
     if running_windows_release() != previous:
         raise WindowsLifecycleError("windows_ota_release_state_changed")
-    trial_root = Path(str(document["trial_root"])).resolve(strict=False)
-    ota_root = (data_root / "ota").resolve(strict=False)
-    if trial_root.parent != ota_root:
-        raise WindowsLifecycleError("windows_ota_state_invalid")
+    trial_root = Path(str(document["trial_root"]))
     go = trial_root / "go.json"
     expected = {"trial_id": document["trial_id"], "target": target}
     if go.exists() or go.is_symlink():
@@ -477,10 +502,7 @@ def confirm_pending_update(data_root: Path) -> bool:
     target = str(document["target"])
     if running != target:
         raise WindowsLifecycleError("windows_ota_target_mismatch")
-    trial_root = Path(str(document["trial_root"])).resolve(strict=False)
-    ota_root = (data_root / "ota").resolve(strict=False)
-    if trial_root.parent != ota_root:
-        raise WindowsLifecycleError("windows_ota_state_invalid")
+    trial_root = Path(str(document["trial_root"]))
     confirm = trial_root / "confirmed.json"
     expected = {"trial_id": document["trial_id"], "release_id": target}
     if confirm.exists() or confirm.is_symlink():
