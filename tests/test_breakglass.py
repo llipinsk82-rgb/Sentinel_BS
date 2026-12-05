@@ -279,6 +279,9 @@ def test_internal_ota_guard_rolls_back_exact_pending_target(tmp_path) -> None:
     assert result["release_id"] == old_id
     assert current.resolve() == old.resolve()
     assert not state.exists()
+    lock = state.with_name(".ota-trial.lock")
+    assert lock.is_file()
+    assert lock.stat().st_mode & 0o777 == 0o600
 
 
 def test_internal_ota_guard_refuses_unrelated_selected_release(tmp_path) -> None:
