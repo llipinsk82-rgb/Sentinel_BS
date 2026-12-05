@@ -154,7 +154,6 @@ def _worker_script(
     trial_id: str,
     previous: str,
     target: str,
-    deadline: float,
     data_root: Path,
     trial_root: Path,
     raw_sha256: str,
@@ -171,7 +170,7 @@ $ErrorActionPreference='Stop'
 $TrialId={_ps(trial_id)}
 $Previous={_ps(previous)}
 $Target={_ps(target)}
-$Deadline={deadline!r}
+$ConfirmSeconds={int(_TRIAL_SECONDS)}
 $Installer={_ps(str(installer))}
 $Bundle={_ps(str(bundle))}
 $Confirm={_ps(str(confirm))}
@@ -216,7 +215,8 @@ try {{
   & $Installer -Action Upgrade -Bundle $Bundle -SHA256 {_ps(raw_sha256)} -ExpectedReleaseId $Target
   if ((Active-Release) -cne $Target) {{ throw 'target release not selected' }}
   $confirmed=$false
-  while ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt [int64][Math]::Ceiling($Deadline)) {{
+  $confirmDeadline=[DateTimeOffset]::UtcNow.AddSeconds($ConfirmSeconds)
+  while ([DateTimeOffset]::UtcNow -lt $confirmDeadline) {{
     if (Test-Path -LiteralPath $Confirm -PathType Leaf) {{
       try {{
         $c=Get-Content -LiteralPath $Confirm -Raw | ConvertFrom-Json
@@ -388,7 +388,6 @@ async def prepare_windows_update(
                 trial_id=trial_id,
                 previous=previous,
                 target=release,
-                deadline=deadline,
                 data_root=data_root,
                 trial_root=trial_root,
                 raw_sha256=expected_raw,
