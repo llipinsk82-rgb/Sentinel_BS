@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
@@ -60,14 +61,20 @@ def _queue_self_restart(name: str, *, data_root: Path | None = None) -> None:
         if data_root is None
         else Path(data_root)
     )
-    root.mkdir(parents=True, exist_ok=True)
+    try:
+        info = root.lstat()
+    except OSError as exc:
+        raise OSError("managed SentinelBS data root unavailable") from exc
+    reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if not stat.S_ISDIR(info.st_mode) or root.is_symlink() or reparse:
+        raise OSError("managed SentinelBS data root invalid")
     token = uuid.uuid4().hex
     task_name = f"SentinelBS-Self-Restart-{token}"
     script = root / f".self-restart-{token}.ps1"
     system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     schtasks = system_root / "System32" / "schtasks.exe"
     powershell = system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    body = f"""#Requires -Version 5.1
+    body = fr"""#Requires -Version 5.1
 #Requires -RunAsAdministrator
 $ErrorActionPreference='Stop'
 $TaskName='{task_name}'
