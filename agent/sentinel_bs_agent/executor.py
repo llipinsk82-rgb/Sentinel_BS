@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
 
@@ -37,11 +37,15 @@ class ExecutionStatus(StrEnum):
     TIMED_OUT = "timed_out"
 
 
+ProgressCallback = Callable[[str, bytes], Awaitable[None]]
+
+
 @dataclass(frozen=True, slots=True)
 class OperationRequest:
     operation: str
     args: dict[str, Any]
     timeout_seconds: float | None = None
+    progress: ProgressCallback | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +209,9 @@ class OperationExecutor:
         if routed is not None:
             return routed
         return await self._run_process(
-            argv, timeout_seconds=self._effective_timeout(request.timeout_seconds)
+            argv,
+            timeout_seconds=self._effective_timeout(request.timeout_seconds),
+            progress=request.progress,
         )
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
@@ -225,6 +231,7 @@ class OperationExecutor:
             [interpreter],
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
             stdin=encoded,
+            progress=request.progress,
         )
 
     async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
@@ -2117,6 +2124,7 @@ class OperationExecutor:
         *,
         timeout_seconds: float,
         stdin: bytes | None = None,
+        progress: ProgressCallback | None = None,
     ) -> ExecutionResult:
         started = time.monotonic()
         try:
@@ -2134,7 +2142,7 @@ class OperationExecutor:
 
         budget = _OutputBudget(self.policy.limits.max_output_bytes)
 
-        async def drain(stream: asyncio.StreamReader | None) -> bytes:
+        async def drain(stream: asyncio.StreamReader | None, stream_name: str) -> bytes:
             if stream is None:
                 return b""
             kept: list[bytes] = []
@@ -2145,6 +2153,8 @@ class OperationExecutor:
                 selected = budget.consume(chunk)
                 if selected:
                     kept.append(selected)
+                    if progress is not None:
+                        await progress(stream_name, selected)
             return b"".join(kept)
 
         async def communicate() -> tuple[int, bytes, bytes]:
@@ -2152,8 +2162,8 @@ class OperationExecutor:
                 process.stdin.write(stdin)
                 await process.stdin.drain()
                 process.stdin.close()
-            stdout_task = asyncio.create_task(drain(process.stdout))
-            stderr_task = asyncio.create_task(drain(process.stderr))
+            stdout_task = asyncio.create_task(drain(process.stdout, "stdout"))
+            stderr_task = asyncio.create_task(drain(process.stderr, "stderr"))
             return_code = await process.wait()
             stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
             return return_code, stdout, stderr
@@ -2162,11 +2172,20 @@ class OperationExecutor:
             return_code, stdout, stderr = await asyncio.wait_for(
                 communicate(), timeout=timeout_seconds
             )
+        except asyncio.CancelledError:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                if process.returncode is None:
+                    process.kill()
+            await process.wait()
+            raise
         except TimeoutError:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
-                process.kill()
+                if process.returncode is None:
+                    process.kill()
             await process.wait()
             return ExecutionResult(
                 status=ExecutionStatus.TIMED_OUT,
