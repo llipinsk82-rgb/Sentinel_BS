@@ -65,6 +65,18 @@ Remaining acceptance:
 5. Exercise controlled automatic rollback only with a disposable/non-current target or isolated installation; do not corrupt the production release.
 6. Publish matching catalog/artifacts, rerun exact-SHA CI when GitHub runner allocation is restored, then proceed with controlled rollout/merge.
 
+## Fresh exact Windows RC evidence — 2026-12-05
+
+- Clean branch release candidate built on real Windows x64 with portable CPython 3.13.16: `8a5bdd39bbcfe7636c7f453300dfdf7f78483f74`.
+- Artifact: `sentinel-bs-8a5bdd39bbcf-windows-x86_64.zip`, 29,158,626 bytes, SHA-256 `d5cab72240782942f4daa4257b85a7cca5384be934f7deadba0880c4fe9346c5`.
+- Embedded manifest matches exact release ID/platform and contains 2034 tracked payload files.
+- Portable build interpreter was independently hash-verified: CPython 3.13.16 python-build-standalone SHA-256 `c402eb9a35aba90de319bbc87d23e6d887eca1551a05cfa80775f92dcf3ebc08`.
+- Real DELL preflight: SentinelBS Running as LocalSystem; active `19d406c...` and previous `dbf7153...` reverified file-by-file (2028 + 2024 files); exact RC bundle hash verified.
+- Verified backup of `identity.json`, `config.yaml` and `install-state.json`: `D:\\Sentinel_BS_OTA_Backups\\20261205T221128Z`.
+- Isolated atomic installer-state regression on DELL: PASS.
+- The first transition from old production cannot use lifecycle OTA because `19d406c` does not advertise `lifecycle_update`; bootstrap must use the verified installer from an independent SYSTEM task. The bootstrap has not yet changed production.
+- This handoff-only commit intentionally creates a distinct follow-up release ID with unchanged runtime code, suitable for the subsequent real OTA acceptance after bootstrap.
+
 ## Production
 
 Production has not been upgraded by this work. Do not claim PROJECT_DONE until the real Windows gate and controlled production deployment pass.
