@@ -198,6 +198,11 @@ def build_mcp_server(
         """Requires sentinel:read. Return current state and bounded output for a submitted job."""
         return service.job_get(job_id)
 
+    @mcp.tool()
+    async def job_cancel(job_id: str) -> dict[str, object]:
+        """Requires sentinel:write. Request safe cancellation of a non-final job."""
+        return await service.job_cancel(job_id)
+
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def audit_recent(
         host_id: str | None = None,
