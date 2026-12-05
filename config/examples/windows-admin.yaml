@@ -50,6 +50,7 @@ features:
   services: true
   git: true
   script_run: true
+  lifecycle_update: true
 
 limits:
   max_timeout_seconds: 600
