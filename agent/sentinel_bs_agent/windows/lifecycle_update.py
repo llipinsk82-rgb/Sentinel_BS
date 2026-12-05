@@ -466,10 +466,10 @@ def _pending_document(data_root: Path) -> dict[str, object] | None:
     return document
 
 
-def release_pending_update(data_root: Path) -> None:
+def release_pending_update(data_root: Path) -> bool:
     document = _pending_document(data_root)
     if document is None:
-        raise WindowsLifecycleError("windows_ota_state_missing")
+        return False
     previous = str(document["previous"])
     target = str(document["target"])
     if running_windows_release() != previous:
@@ -483,7 +483,7 @@ def release_pending_update(data_root: Path) -> None:
                 raise WindowsLifecycleError("windows_ota_go_conflict")
             if os.name == "nt":
                 verify_identity_file(go)
-            return
+            return True
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise WindowsLifecycleError("windows_ota_go_conflict") from exc
     with go.open("x", encoding="utf-8") as handle:
@@ -491,6 +491,7 @@ def release_pending_update(data_root: Path) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     protect_identity_file(go)
+    return True
 
 
 def confirm_pending_update(data_root: Path) -> bool:
