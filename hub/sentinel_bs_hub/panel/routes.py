@@ -27,7 +27,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, verified
+from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, staged_windows_bundle_sha256, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -770,7 +770,13 @@ def build_panel_app(
             agent_release_id = (
                 telemetry.get("release_id") if isinstance(telemetry, dict) else None
             )
-            package = load_packages(agent_download_root).get("linux")
+            package_platform = (
+                "windows"
+                if isinstance(telemetry, dict)
+                and str(telemetry.get("os_name") or "").casefold() == "windows"
+                else "linux"
+            )
+            package = load_packages(agent_download_root).get(package_platform)
             lifecycle_can_update = (
                 host.get("status") == "online"
                 and isinstance(capabilities, list)
@@ -783,6 +789,8 @@ def build_panel_app(
             lifecycle_can_download = lifecycle_can_update and bool(
                 getattr(app.state.lifecycle_service, "supports_download", lambda _host: False)(host_id)
             )
+            if package_platform == "windows":
+                lifecycle_can_update = lifecycle_can_update and lifecycle_can_download
         return _TEMPLATES.TemplateResponse(
             request,
             "host_detail.html",
@@ -911,14 +919,28 @@ def build_panel_app(
             or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
         ):
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
-        package = load_packages(agent_download_root).get("linux")
+        package_platform = (
+            "windows"
+            if isinstance(telemetry, dict)
+            and str(telemetry.get("os_name") or "").casefold() == "windows"
+            else "linux"
+        )
+        package = load_packages(agent_download_root).get(package_platform)
         if package is None or package.release_id != release_id:
-            raise HTTPException(status_code=409, detail="published Linux release unavailable")
+            raise HTTPException(status_code=409, detail="published agent release unavailable")
         try:
-            archive_sha256 = await asyncio.to_thread(staged_linux_archive_sha256, package)
+            hash_reader = (
+                staged_windows_bundle_sha256
+                if package_platform == "windows"
+                else staged_linux_archive_sha256
+            )
+            archive_sha256 = await asyncio.to_thread(hash_reader, package)
         except ValueError as exc:
             raise HTTPException(status_code=503, detail="published release integrity failure") from exc
-        if running_release_id() != release_id or load_packages(agent_download_root).get("linux") != package:
+        if (
+            running_release_id() != release_id
+            or load_packages(agent_download_root).get(package_platform) != package
+        ):
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
         try:
             kwargs = {}
@@ -928,6 +950,8 @@ def build_panel_app(
                 raise HTTPException(status_code=400, detail="invalid update source")
             if source == "download" and not can_download:
                 raise HTTPException(status_code=409, detail="agent no longer supports automatic download")
+            if package_platform == "windows" and source != "download":
+                raise HTTPException(status_code=409, detail="Windows OTA requires verified automatic download")
             if source == "download":
                 kwargs["download"] = LifecycleDownloadV1(
                     origin=package.origin, package_sha256=package.sha256, ticket=tickets.issue(package),
