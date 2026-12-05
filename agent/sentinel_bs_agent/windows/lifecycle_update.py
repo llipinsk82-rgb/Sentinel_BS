@@ -157,6 +157,7 @@ def _worker_script(
     installer = trial_root / "install_windows.ps1"
     bundle = trial_root / "agent.zip"
     confirm = trial_root / "confirmed.json"
+    go = trial_root / "go.json"
     pending = data_root / "ota-pending.json"
     result = data_root / "ota-last-result.json"
     return f"""#Requires -Version 5.1
@@ -169,6 +170,7 @@ $Deadline={deadline!r}
 $Installer={_ps(str(installer))}
 $Bundle={_ps(str(bundle))}
 $Confirm={_ps(str(confirm))}
+$Go={_ps(str(go))}
 $Pending={_ps(str(pending))}
 $Result={_ps(str(result))}
 $TaskName={_ps(_TASK_NAME)}
@@ -189,6 +191,22 @@ function Active-Release {{
 $outcome='failed'
 $detail='unknown'
 try {{
+  $goDeadline=[DateTimeOffset]::UtcNow.AddSeconds(60)
+  while (-not (Test-Path -LiteralPath $Go -PathType Leaf)) {{
+    if (-not (Test-Path -LiteralPath $Pending -PathType Leaf)) {{
+      throw 'OTA dispatch state removed before release'
+    }}
+    if ([DateTimeOffset]::UtcNow -ge $goDeadline) {{
+      throw 'OTA dispatch completion marker missing'
+    }}
+    Start-Sleep -Milliseconds 250
+  }}
+  try {{
+    $goState=Get-Content -LiteralPath $Go -Raw | ConvertFrom-Json
+  }} catch {{ throw 'invalid OTA dispatch completion marker' }}
+  if ([string]$goState.trial_id -cne $TrialId -or [string]$goState.target -cne $Target) {{
+    throw 'OTA dispatch completion marker mismatch'
+  }}
   if ((Active-Release) -cne $Previous) {{ throw 'active release changed before OTA' }}
   & $Installer -Action Upgrade -Bundle $Bundle -SHA256 {_ps(raw_sha256)} -ExpectedReleaseId $Target
   if ((Active-Release) -cne $Target) {{ throw 'target release not selected' }}
@@ -337,8 +355,6 @@ async def prepare_windows_update(
     raw = trial_root / "agent.zip"
     installer = trial_root / "install_windows.ps1"
     worker = trial_root / "ota-worker.ps1"
-    started = time.time()
-    deadline = started + _TRIAL_SECONDS
 
     try:
         await _fetch_outer(download, outer)
@@ -360,6 +376,8 @@ async def prepare_windows_update(
         if raw_digest != expected_raw or _sha256(raw) != expected_raw:
             raise WindowsLifecycleError("archive_hash_mismatch")
         _verify_raw_bundle(raw, release)
+        started = time.time()
+        deadline = started + _TRIAL_SECONDS
         worker.write_text(
             _worker_script(
                 trial_id=trial_id,
@@ -387,6 +405,7 @@ async def prepare_windows_update(
         )
         protect_identity_file(pending)
         _create_task(worker)
+        _start_task()
     except Exception:
         _delete_task_best_effort()
         try:
@@ -418,6 +437,36 @@ def _pending_document(data_root: Path) -> dict[str, object] | None:
     _hex(document.get("previous"), 40)
     _hex(document.get("target"), 40)
     return document
+
+
+def release_pending_update(data_root: Path) -> None:
+    document = _pending_document(data_root)
+    if document is None:
+        raise WindowsLifecycleError("windows_ota_state_missing")
+    previous = str(document["previous"])
+    target = str(document["target"])
+    if running_windows_release() != previous:
+        raise WindowsLifecycleError("windows_ota_release_state_changed")
+    trial_root = Path(str(document["trial_root"])).resolve(strict=False)
+    ota_root = (data_root / "ota").resolve(strict=False)
+    if trial_root.parent != ota_root:
+        raise WindowsLifecycleError("windows_ota_state_invalid")
+    go = trial_root / "go.json"
+    expected = {"trial_id": document["trial_id"], "target": target}
+    if go.exists() or go.is_symlink():
+        try:
+            if go.is_symlink() or json.loads(go.read_text(encoding="utf-8")) != expected:
+                raise WindowsLifecycleError("windows_ota_go_conflict")
+            if os.name == "nt":
+                verify_identity_file(go)
+            return
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise WindowsLifecycleError("windows_ota_go_conflict") from exc
+    with go.open("x", encoding="utf-8") as handle:
+        handle.write(json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    protect_identity_file(go)
 
 
 def confirm_pending_update(data_root: Path) -> bool:
@@ -470,7 +519,7 @@ class WindowsLifecycleController:
         )
 
     async def start_pending(self) -> None:
-        await asyncio.to_thread(_start_task)
+        await asyncio.to_thread(release_pending_update, self.data_root)
 
     async def confirm_current(self) -> bool:
         return await asyncio.to_thread(confirm_pending_update, self.data_root)
