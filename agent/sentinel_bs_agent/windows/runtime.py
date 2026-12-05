@@ -26,7 +26,7 @@ from .executor import OperationExecutor, PrivilegedClient
 from .identity import AgentIdentityFile, load_identity, save_identity
 from .job_runner import AgentJobRunner
 from .transport import connect_hub, validate_endpoint
-from .telemetry import collect_host_telemetry
+from .telemetry import collect_host_telemetry, running_windows_release
 
 EnrollFunc = Callable[..., Awaitable[AgentIdentityFile]]
 
@@ -118,6 +118,7 @@ class AgentRuntime:
         )
         self._session_ready = False
         self._job_runner: AgentJobRunner | None = None
+        self._lifecycle_confirmed_release_id: str | None = None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         attempt = 0
@@ -193,11 +194,15 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
 
             windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
+            confirmed = False
             if self.lifecycle_controller is not None:
                 try:
-                    await self.lifecycle_controller.confirm_current()
+                    confirmed = await self.lifecycle_controller.confirm_current()
                 except WindowsLifecycleError as exc:
                     raise RuntimeError("Windows lifecycle confirmation failed") from exc
+            self._lifecycle_confirmed_release_id = (
+                running_windows_release() if confirmed else None
+            )
             self._session_ready = True
             await send_envelope(client.build_capabilities_update(snapshot))
             runner = self._configure_job_runner(snapshot)
@@ -300,7 +305,15 @@ class AgentRuntime:
                         heartbeat = Envelope.new(
                             MessageType.HEARTBEAT,
                             host_id=self.identity.host_id,
-                            payload=HeartbeatPayload(status="ok", telemetry=collect_host_telemetry(snapshot)).model_dump(),
+                            payload=HeartbeatPayload(
+                                status="ok",
+                                telemetry=collect_host_telemetry(
+                                    snapshot,
+                                    lifecycle_confirmed_release_id=(
+                                        self._lifecycle_confirmed_release_id
+                                    ),
+                                ),
+                            ).model_dump(),
                         )
                         await send_envelope(heartbeat)
                         next_heartbeat = now + self.heartbeat_interval
