@@ -9,6 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import stat
@@ -46,6 +48,37 @@ class CommandResult:
 Runner = Callable[[Sequence[str]], CommandResult]
 
 _OTA_TRIAL_RELATIVE = Path("etc/sentinel-bs/.ota-trial.json")
+
+
+@contextmanager
+def _ota_trial_lock(root: Path):
+    path = root / _OTA_TRIAL_RELATIVE
+    lock = path.with_name(".ota-trial.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(lock, flags, 0o600)
+    except OSError as exc:
+        raise BreakGlassError("OTA trial lock failed") from exc
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or (root == Path("/") and info.st_uid != 0)
+        ):
+            raise BreakGlassError("OTA trial lock failed")
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    except OSError as exc:
+        raise BreakGlassError("OTA trial lock failed") from exc
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
 
 _ROLE_UNITS = {
     "hub": ("sentinel-bs-hub.service",),
@@ -250,33 +283,36 @@ def execute(
                         return {"ok": True, "action": action, "pending": False, "confirmed": True}
                     if str(refreshed[1]["trial_id"]) != trial_id:
                         return {"ok": True, "action": action, "pending": False, "superseded": True}
-                refreshed = _read_ota_trial(target_root)
-                if refreshed is None:
-                    response = {"ok": True, "action": action, "pending": False, "confirmed": True}
-                elif str(refreshed[1]["trial_id"]) != trial_id:
-                    response = {"ok": True, "action": action, "pending": False, "superseded": True}
-                else:
-                    trial_path, trial = refreshed
-                    previous = str(trial["previous"])
-                    target = str(trial["target"])
-                    selected = _current_release_name(target_root)
-                    release_id = previous
-                    if selected == previous:
-                        _remove_ota_trial(trial_path)
-                        response = {"ok": True, "action": action, "rolled_back": False, "release_id": previous}
-                    elif selected != target:
-                        raise BreakGlassError("OTA trial conflicts with selected release")
+                # The final read/decision/rollback is serialized with the
+                # privileged helper's authenticated confirmation path.
+                with _ota_trial_lock(target_root):
+                    refreshed = _read_ota_trial(target_root)
+                    if refreshed is None:
+                        response = {"ok": True, "action": action, "pending": False, "confirmed": True}
+                    elif str(refreshed[1]["trial_id"]) != trial_id:
+                        response = {"ok": True, "action": action, "pending": False, "superseded": True}
                     else:
-                        _verify_release(target_root, previous)
-                        try:
-                            rollback_release(
-                                target_root, previous, role="agent",
-                                no_systemctl=target_root != Path("/"),
-                            )
-                        except InstallError as exc:
-                            raise BreakGlassError("automatic OTA rollback failed") from exc
-                        _remove_ota_trial(trial_path)
-                        response = {"ok": True, "action": action, "rolled_back": True, "release_id": previous}
+                        trial_path, trial = refreshed
+                        previous = str(trial["previous"])
+                        target = str(trial["target"])
+                        selected = _current_release_name(target_root)
+                        release_id = previous
+                        if selected == previous:
+                            _remove_ota_trial(trial_path)
+                            response = {"ok": True, "action": action, "rolled_back": False, "release_id": previous}
+                        elif selected != target:
+                            raise BreakGlassError("OTA trial conflicts with selected release")
+                        else:
+                            _verify_release(target_root, previous)
+                            try:
+                                rollback_release(
+                                    target_root, previous, role="agent",
+                                    no_systemctl=target_root != Path("/"),
+                                )
+                            except InstallError as exc:
+                                raise BreakGlassError("automatic OTA rollback failed") from exc
+                            _remove_ota_trial(trial_path)
+                            response = {"ok": True, "action": action, "rolled_back": True, "release_id": previous}
         else:  # argparse makes this unreachable
             raise BreakGlassError("unsupported action")
     except Exception:
