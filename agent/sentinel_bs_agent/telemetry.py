@@ -129,6 +129,7 @@ def collect_host_telemetry(
     config: "AgentConfigSnapshot | None" = None,
     *,
     service_health: HostServiceHealthPayload | None = None,
+    lifecycle_confirmed_release_id: str | None = None,
 ) -> HostTelemetryPayload:
     os_name, os_version = _os_release()
     memory_total, memory_available = _memory()
@@ -163,6 +164,7 @@ def collect_host_telemetry(
         storage_free_bytes=storage_free,
         uptime_seconds=_uptime_seconds(),
         release_id=running_release_id(),
+        lifecycle_confirmed_release_id=lifecycle_confirmed_release_id,
         config=config_summary,
         service_health=service_health,
     )
