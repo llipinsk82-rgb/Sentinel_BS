@@ -41,7 +41,12 @@ class HealthMonitor:
 
     def check(self):
         now = self._now()
-        hosts = self.registry.public_hosts()
+        verification_hosts = getattr(self.registry, "verification_hosts", None)
+        hosts = (
+            verification_hosts()
+            if callable(verification_hosts)
+            else self.registry.public_hosts()
+        )
         updates = {} if self.jobs is None else {
             host["host_id"]: self.jobs.latest_lifecycle_update(host["host_id"])
             for host in hosts
