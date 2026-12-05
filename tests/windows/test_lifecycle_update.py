@@ -119,3 +119,43 @@ def test_confirmation_is_idempotent_for_exact_trial(tmp_path, monkeypatch):
     monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
     assert ota.confirm_pending_update(data) is True
     assert ota.confirm_pending_update(data) is True
+
+
+def test_release_pending_update_writes_exact_go_marker(tmp_path, monkeypatch):
+    data = tmp_path / "SentinelBS"
+    trial = data / "ota" / ("4" * 32)
+    trial.mkdir(parents=True)
+    pending = {
+        "trial_id": "4" * 32,
+        "previous": "a" * 40,
+        "target": "b" * 40,
+        "started": 100.0,
+        "deadline": 250.0,
+        "trial_root": str(trial),
+    }
+    (data / "ota-pending.json").write_text(json.dumps(pending), encoding="utf-8")
+    monkeypatch.setattr(ota, "running_windows_release", lambda: "a" * 40)
+    monkeypatch.setattr(ota, "protect_identity_file", lambda _path: None)
+
+    ota.release_pending_update(data)
+    assert json.loads((trial / "go.json").read_text()) == {
+        "trial_id": "4" * 32,
+        "target": "b" * 40,
+    }
+    ota.release_pending_update(data)
+
+
+def test_worker_waits_for_dispatch_completion_marker(tmp_path):
+    data = tmp_path / "SentinelBS"
+    trial = data / "ota" / ("5" * 32)
+    script = ota._worker_script(
+        trial_id="5" * 32,
+        previous="a" * 40,
+        target="b" * 40,
+        deadline=1234.0,
+        data_root=data,
+        trial_root=trial,
+        raw_sha256="d" * 64,
+    )
+    assert "go.json" in script
+    assert "dispatch completion marker missing" in script
