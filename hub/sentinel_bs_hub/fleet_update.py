@@ -125,6 +125,13 @@ class FleetUpdateCoordinator:
                         if download_provider is not None
                         else item.download
                     )
+                except Exception as exc:
+                    raise FleetUpdateError(
+                        item.host_id,
+                        "download_authorization_failed",
+                        completed=tuple(updated),
+                    ) from exc
+                try:
                     job = await self.lifecycle.update_host(
                         item.host_id,
                         release_id=item.release_id,
