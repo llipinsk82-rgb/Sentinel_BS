@@ -3,8 +3,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import asyncio
+import html
 import os
+import re
+
 import pytest
+from fastapi.testclient import TestClient
 
 from sentinel_bs_agent.progress import LiveJobProgress
 from sentinel_bs_agent.windows.job_runner import AgentJobRunner as WindowsJobRunner
@@ -24,7 +28,9 @@ if os.name != "nt":
     RUNNER_TYPES.append(LinuxJobRunner)
     RUNNER_CASES.append((LinuxJobRunner, LinuxExecutionResult, LinuxExecutionStatus))
 from sentinel_bs_hub.broker import JobBroker
-from sentinel_bs_hub.jobs import JobStatus, JobStore
+from sentinel_bs_hub.jobs import JobRecord, JobStatus, JobStore
+from sentinel_bs_hub.panel.policy_security import PolicyManagerSecuritySettings
+from sentinel_bs_hub.panel.routes import build_panel_app
 from sentinel_bs_hub.mcp_tools import MCPToolService
 from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.protocol import (
@@ -559,3 +565,172 @@ async def test_parallel_jobs_keep_independent_progress_streams(
     gates["a"].set()
     gates["b"].set()
     await asyncio.gather(first, second)
+
+
+class _PanelSubjectMiddleware:
+    def __init__(self, app, subject):
+        self.app = app
+        self.subject = subject
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and self.subject is not None:
+            scope = dict(scope)
+            scope["sentinel_bs.panel_subject"] = self.subject
+        await self.app(scope, receive, send)
+
+
+class _PanelProgressJobs:
+    def __init__(self):
+        now = datetime.now(UTC)
+        self.record = JobRecord(
+            job_id="job-live",
+            host_id="h1",
+            operation="exec",
+            args_summary={},
+            status=JobStatus.RUNNING,
+            created_at=now - timedelta(seconds=3),
+            updated_at=now,
+            timeout_seconds=60,
+            actor="owner",
+            correlation_id="corr-live",
+        )
+        self.cancelled = []
+
+    def list_recent(self, *, host_id=None, limit=50):
+        if host_id not in {None, "h1"}:
+            return []
+        return [self.record][:limit]
+
+    def progress_histories(self, job_ids, *, limit_per_job=32):
+        assert limit_per_job <= 32
+        return {
+            job_id: [
+                {
+                    "sequence": 1,
+                    "recorded_at": datetime.now(UTC).isoformat(),
+                    "stage": "copy",
+                    "percent": 50.0,
+                    "eta_seconds": 8.0,
+                    "speed_bps": 1024.0,
+                    "bytes_done": 1024,
+                    "bytes_total": 2048,
+                    "stdout_tail": "live-output",
+                    "stderr_tail": "",
+                    "execution_ms": 2500,
+                    "suspended": False,
+                }
+            ]
+            for job_id in job_ids
+        }
+
+    async def cancel(self, job_id):
+        if job_id != self.record.job_id:
+            raise KeyError(job_id)
+        self.cancelled.append(job_id)
+        return self.record
+
+
+class _PanelProgressRegistry:
+    def public_hosts(self):
+        return [
+            {
+                "host_id": "h1",
+                "hostname": "fixture-host",
+                "label": "Fixture",
+                "agent_version": "0.1.0",
+                "status": "online",
+                "last_seen_at": datetime.now(UTC),
+                "capabilities": ["exec"],
+                "capabilities_hash": "caps",
+                "config_revision": 1,
+                "telemetry": {},
+                "telemetry_updated_at": None,
+            }
+        ]
+
+
+class _PanelProgressAudit:
+    def recent(self, *, host_id=None, operation=None, limit=100):
+        return []
+
+
+def _progress_panel_client(*, subject="owner-sub", origin=True, jobs=None):
+    jobs = jobs or _PanelProgressJobs()
+    security = PolicyManagerSecuritySettings(
+        mode="enabled",
+        public_origin="https://hub.example",
+        owner_subjects=frozenset({"owner-sub"}),
+        csrf_secret=b"c" * 32,
+        signing_key_file=None,
+    )
+    app = build_panel_app(
+        registry=_PanelProgressRegistry(),
+        jobs=jobs,
+        audit=_PanelProgressAudit(),
+        storage=None,
+        policy_security=security,
+        operations_service=object(),
+    )
+    client = TestClient(
+        _PanelSubjectMiddleware(app, subject),
+        headers={"Origin": "https://hub.example"} if origin else {},
+    )
+    return client, jobs
+
+
+def test_jobs_panel_renders_live_progress_and_owner_safe_cancel():
+    client, jobs = _progress_panel_client()
+    page = client.get("/jobs")
+    assert page.status_code == 200
+    assert "active" in page.text
+    assert "copy" in page.text
+    assert "50.0%" in page.text
+    assert "1.0 KiB / 2.0 KiB" in page.text
+    assert "1.0 KiB/s" in page.text
+    assert "live-output" in page.text
+    match = re.search(r'name="cancel_csrf_token" value="([^"]+)"', page.text)
+    assert match is not None
+    token = html.unescape(match.group(1))
+
+    bad = client.post(
+        "/jobs/job-live/cancel",
+        data={"cancel_csrf_token": "bad"},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 403
+    assert jobs.cancelled == []
+
+    response = client.post(
+        "/jobs/job-live/cancel",
+        data={"cancel_csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/jobs")
+    assert jobs.cancelled == ["job-live"]
+
+
+def test_jobs_panel_cancel_requires_owner_and_origin():
+    owner, _ = _progress_panel_client()
+    page = owner.get("/jobs")
+    token = html.unescape(
+        re.search(r'name="cancel_csrf_token" value="([^"]+)"', page.text).group(1)
+    )
+
+    no_origin, no_origin_jobs = _progress_panel_client(origin=False)
+    rejected = no_origin.post(
+        "/jobs/job-live/cancel",
+        data={"cancel_csrf_token": token},
+        follow_redirects=False,
+    )
+    assert rejected.status_code == 403
+    assert no_origin_jobs.cancelled == []
+
+    reader, reader_jobs = _progress_panel_client(subject="reader-sub")
+    blocked = reader.post(
+        "/jobs/job-live/cancel",
+        data={"cancel_csrf_token": token},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
+    assert reader_jobs.cancelled == []
