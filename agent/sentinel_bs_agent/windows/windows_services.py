@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import ctypes
 import os
+from pathlib import Path
+import subprocess
 import sys
 import time
+import uuid
 from ctypes import wintypes
 
 _STOPPED, _START_PENDING, _STOP_PENDING, _RUNNING = 1, 2, 3, 4
@@ -49,11 +52,97 @@ def _api():
     return api
 
 
+def _queue_self_restart(name: str, *, data_root: Path | None = None) -> None:
+    if name.casefold() != "sentinelbs":
+        raise ValueError("deferred restart is reserved for SentinelBS")
+    root = (
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "SentinelBS"
+        if data_root is None
+        else Path(data_root)
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    task_name = f"SentinelBS-Self-Restart-{token}"
+    script = root / f".self-restart-{token}.ps1"
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    schtasks = system_root / "System32" / "schtasks.exe"
+    powershell = system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    body = f"""#Requires -Version 5.1
+#Requires -RunAsAdministrator
+$ErrorActionPreference='Stop'
+$TaskName='{task_name}'
+$ServiceName='SentinelBS'
+& "$env:SystemRoot\System32\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
+Start-Sleep -Seconds 5
+$service=Get-Service -Name $ServiceName -ErrorAction Stop
+try {{
+  if ($service.Status -ne 'Stopped') {{
+    Stop-Service -Name $ServiceName -Force -ErrorAction Stop
+    $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped,[TimeSpan]::FromSeconds(30))
+  }}
+}} finally {{
+  $service=Get-Service -Name $ServiceName -ErrorAction Stop
+  if ($service.Status -ne 'Running') {{
+    Start-Service -Name $ServiceName -ErrorAction Stop
+    $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(30))
+  }}
+}}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+"""
+    try:
+        with script.open("x", encoding="utf-8") as handle:
+            handle.write(body)
+            handle.flush()
+            os.fsync(handle.fileno())
+        action = (
+            f'"{powershell}" -NoLogo -NoProfile -NonInteractive '
+            f'-ExecutionPolicy Bypass -File "{script}"'
+        )
+        created = subprocess.run(
+            [
+                str(schtasks), "/Create", "/TN", task_name, "/SC", "ONSTART",
+                "/RU", "SYSTEM", "/RL", "HIGHEST", "/TR", action, "/F",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if created.returncode != 0:
+            raise OSError("self-restart task creation failed")
+        started = subprocess.run(
+            [str(schtasks), "/Run", "/TN", task_name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if started.returncode != 0:
+            subprocess.run(
+                [str(schtasks), "/Delete", "/TN", task_name, "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=15,
+            )
+            raise OSError("self-restart task start failed")
+    except Exception:
+        try:
+            script.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def operate(action: str, name: str) -> int:
-    if action not in {"status", "is-active", "start", "stop", "restart"}:
+    if action not in {"status", "is-active", "start", "stop", "restart", "queue-restart"}:
         raise ValueError("unsupported Windows service action")
     if not name or len(name) > 256 or "/" in name or "\\" in name:
         raise ValueError("invalid Windows service name")
+    if action == "queue-restart":
+        _queue_self_restart(name)
+        print("restart_queued")
+        return 0
     api = _api()
     # Least access needed for the requested action. No service configuration rights.
     access = 0x0004  # SERVICE_QUERY_STATUS
