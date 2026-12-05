@@ -149,15 +149,15 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
         release_id = args.get("release_id")
         archive_sha256 = args.get("archive_sha256")
         verification_mode = args.get("verification_mode")
-        return {
+        summary = {
             "release_id": release_id if isinstance(release_id, str) else None,
             "archive_sha256": archive_sha256 if isinstance(archive_sha256, str) else None,
-            "verification_mode": (
-                verification_mode
-                if verification_mode in {None, "local-v1"}
-                else "invalid"
-            ),
         }
+        if verification_mode is not None:
+            summary["verification_mode"] = (
+                verification_mode if verification_mode == "local-v1" else "invalid"
+            )
+        return summary
 
     if operation in {
         "trust_rotate_attestation_stage",
