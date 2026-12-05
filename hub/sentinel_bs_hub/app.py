@@ -1114,6 +1114,14 @@ def create_app(
                         return
                     continue
 
+                if message.message_type is MessageType.JOB_PROGRESS:
+                    try:
+                        app.state.jobs.handle_progress(message)
+                    except JobProtocolError:
+                        await websocket.close(code=1008)
+                        return
+                    continue
+
                 if message.message_type is MessageType.JOB_RESULT:
                     try:
                         app.state.jobs.handle_result(message)
