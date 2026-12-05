@@ -1,6 +1,6 @@
 <div class="table-wrap">
   <table>
-    <thead><tr><th>Created</th><th>Host</th><th>Operation</th><th>Status</th><th>Duration</th><th>Exit/Error</th><th>Job</th><th>Correlation</th></tr></thead>
+    <thead><tr><th>Created</th><th>Host</th><th>Operation</th><th>Status</th><th>Live</th><th>Stage</th><th>Progress</th><th>Transfer</th><th>Queue / Run</th><th>Last activity</th><th>Exit/Error</th><th>Job</th><th>Action</th></tr></thead>
     <tbody>
     {% for row in rows %}
       <tr>
@@ -8,16 +8,28 @@
         <td>{{ row.host_name }}</td>
         <td>{{ row.operation }}</td>
         <td><span class="status-pill {{ row.status_class }}">{{ row.status }}</span></td>
-        <td>{{ row.duration }}</td>
+        <td>{{ row.live_state }}</td>
+        <td>{{ row.stage }}</td>
+        <td>{{ row.percent }}{% if row.eta != '—' %}<br><span class="muted">ETA {{ row.eta }}</span>{% endif %}</td>
+        <td>{{ row.bytes_progress }}{% if row.speed != '—' %}<br><span class="muted">{{ row.speed }}</span>{% endif %}</td>
+        <td><span class="muted">Q</span> {{ row.queue_wait }}<br><span class="muted">R</span> {{ row.execution_time }}</td>
+        <td>{{ row.last_activity }}</td>
         <td>{% if row.exit_code is not none %}{{ row.exit_code }}{% elif row.error_code %}{{ row.error_code }}{% else %}—{% endif %}</td>
         <td class="mono">{{ row.job_id }}</td>
-        <td class="mono">{{ row.correlation_id }}</td>
+        <td>
+          {% if owner_actions and row.live_state in ['waiting','active','suspended'] %}
+          <form method="post" action="{{ panel_base }}/jobs/{{ row.job_id }}/cancel">
+            <input type="hidden" name="cancel_csrf_token" value="{{ cancel_csrf_token }}">
+            <button type="submit">Cancel</button>
+          </form>
+          {% else %}—{% endif %}
+        </td>
       </tr>
       {% if row.stdout or row.stderr %}
-      <tr class="output-row"><td colspan="8"><details><summary>Output{% if row.truncated %} · truncated{% endif %}</summary>{% if row.stdout %}<h3>stdout</h3><pre>{{ row.stdout }}</pre>{% endif %}{% if row.stderr %}<h3>stderr</h3><pre>{{ row.stderr }}</pre>{% endif %}</details></td></tr>
+      <tr class="output-row"><td colspan="13"><details open><summary>Live output{% if row.truncated %} · truncated{% endif %}</summary>{% if row.stdout %}<h3>stdout</h3><pre>{{ row.stdout }}</pre>{% endif %}{% if row.stderr %}<h3>stderr</h3><pre>{{ row.stderr }}</pre>{% endif %}</details></td></tr>
       {% endif %}
     {% else %}
-      <tr><td colspan="8" class="empty">Brak jobów.</td></tr>
+      <tr><td colspan="13" class="empty">Brak jobów.</td></tr>
     {% endfor %}
     </tbody>
   </table>
