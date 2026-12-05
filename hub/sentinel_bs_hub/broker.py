@@ -797,12 +797,26 @@ class JobBroker:
         if job.status in FINAL_JOB_STATUSES:
             return job
         if job.status is JobStatus.QUEUED:
-            return self.store.transition(
+            updated = self.store.transition(
                 job.job_id,
                 JobStatus.CANCELLED,
                 duration_ms=0,
                 error_code="cancelled_before_dispatch",
             )
+            self.audit.append(
+                AuditEvent(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    actor="hub:job-control",
+                    host_id=job.host_id,
+                    operation="job_cancel",
+                    args_summary={},
+                    job_id=job.job_id,
+                    result="cancelled_before_dispatch",
+                    duration_ms=0,
+                    correlation_id=job.correlation_id,
+                )
+            )
+            return updated
         try:
             await self.sessions.send(
                 job.host_id,
