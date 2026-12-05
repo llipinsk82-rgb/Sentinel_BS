@@ -124,6 +124,9 @@ class AgentJobRunner:
         self._after_lifecycle_update = after_lifecycle_update
         self._active: dict[str, asyncio.Task[None]] = {}
         self._progress_enabled = False
+        self._pending_acks: set[str] = set()
+        self._latest_progress: dict[str, JobProgressPayload] = {}
+        self._pending_results: OrderedDict[str, JobResultPayload] = OrderedDict()
 
     def set_progress_enabled(self, enabled: bool) -> None:
         self._progress_enabled = bool(enabled)
@@ -144,7 +147,71 @@ class AgentJobRunner:
         self._admission.resize(max_parallel)
         self._cache_size = cache_size
         while len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
+            evicted_job_id, _ = self._cache.popitem(last=False)
+            self._pending_results.pop(evicted_job_id, None)
+            self._latest_progress.pop(evicted_job_id, None)
+            self._pending_acks.discard(evicted_job_id)
+
+    @staticmethod
+    async def _try_send(send: SendEnvelope, envelope: Envelope) -> bool:
+        try:
+            await send(envelope)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return False
+
+    async def replay_pending(self, host_id: str, send: SendEnvelope) -> None:
+        for job_id in list(self._pending_acks):
+            delivered = await self._try_send(
+                send,
+                Envelope.new(
+                    MessageType.JOB_ACK,
+                    host_id=host_id,
+                    job_id=job_id,
+                    payload=JobAckPayload().model_dump(),
+                ),
+            )
+            if delivered:
+                self._pending_acks.discard(job_id)
+
+        if self._progress_enabled:
+            for job_id, payload in list(self._latest_progress.items()):
+                delivered = await self._try_send(
+                    send,
+                    Envelope.new(
+                        MessageType.JOB_PROGRESS,
+                        host_id=host_id,
+                        job_id=job_id,
+                        payload=payload.model_dump(),
+                    ),
+                )
+                if not delivered:
+                    return
+
+        for job_id, payload in list(self._pending_results.items()):
+            delivered = await self._try_send(
+                send,
+                Envelope.new(
+                    MessageType.JOB_RESULT,
+                    host_id=host_id,
+                    job_id=job_id,
+                    payload=payload.model_dump(),
+                ),
+            )
+            if not delivered:
+                return
+            self._pending_results.pop(job_id, None)
+            self._latest_progress.pop(job_id, None)
+            self._pending_acks.discard(job_id)
+
+    async def cancel_all(self) -> None:
+        tasks = [task for task in self._active.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def handle_cancel(self, message: Envelope) -> bool:
         if message.message_type is not MessageType.JOB_CANCEL or not message.job_id:
@@ -172,7 +239,11 @@ class AgentJobRunner:
         cached = self._cache.get(message.job_id)
         if cached is not None:
             self._cache.move_to_end(message.job_id)
-            await send(self._result_envelope(message, cached))
+            delivered = await self._try_send(
+                send, self._result_envelope(message, cached)
+            )
+            if not delivered:
+                self._pending_results[message.job_id] = cached
             return
 
         current_task = asyncio.current_task()
@@ -200,13 +271,15 @@ class AgentJobRunner:
             snapshot["stdout_tail"] = redact_text(str(snapshot["stdout_tail"]))
             snapshot["stderr_tail"] = redact_text(str(snapshot["stderr_tail"]))
             payload = JobProgressPayload.model_validate(snapshot)
-            await send(
+            self._latest_progress[message.job_id] = payload
+            await self._try_send(
+                send,
                 Envelope.new(
                     MessageType.JOB_PROGRESS,
                     host_id=message.host_id,
                     job_id=message.job_id,
                     payload=payload.model_dump(),
-                )
+                ),
             )
             last_emit = now
 
@@ -233,14 +306,16 @@ class AgentJobRunner:
                 terminal_sent = True
                 return
 
-            await send(
-                Envelope.new(
-                    MessageType.JOB_ACK,
-                    host_id=message.host_id,
-                    job_id=message.job_id,
-                    payload=JobAckPayload().model_dump(),
-                )
+            ack = Envelope.new(
+                MessageType.JOB_ACK,
+                host_id=message.host_id,
+                job_id=message.job_id,
+                payload=JobAckPayload().model_dump(),
             )
+            if not await self._try_send(send, ack):
+                self._pending_acks.add(message.job_id)
+            else:
+                self._pending_acks.discard(message.job_id)
             execution_started = time.monotonic()
             await emit_progress(force=True)
             heartbeat_task = asyncio.create_task(heartbeat())
@@ -265,8 +340,15 @@ class AgentJobRunner:
                 error_code=result.error_code,
             )
             self._remember(message.job_id, payload)
-            await send(self._result_envelope(message, payload))
-            terminal_sent = True
+            self._pending_results[message.job_id] = payload
+            delivered = await self._try_send(
+                send, self._result_envelope(message, payload)
+            )
+            if delivered:
+                self._pending_results.pop(message.job_id, None)
+                self._latest_progress.pop(message.job_id, None)
+                self._pending_acks.discard(message.job_id)
+                terminal_sent = True
             if (
                 dispatch.operation == "lifecycle_update"
                 and result.status is ExecutionStatus.SUCCESS
@@ -297,10 +379,14 @@ class AgentJobRunner:
                 error_code="operator_cancelled",
             )
             self._remember(message.job_id, payload)
-            try:
-                await send(self._result_envelope(message, payload))
-            except Exception:
-                pass
+            self._pending_results[message.job_id] = payload
+            delivered = await self._try_send(
+                send, self._result_envelope(message, payload)
+            )
+            if delivered:
+                self._pending_results.pop(message.job_id, None)
+                self._latest_progress.pop(message.job_id, None)
+                self._pending_acks.discard(message.job_id)
             return
         finally:
             if heartbeat_task is not None:
