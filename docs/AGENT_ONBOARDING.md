@@ -66,8 +66,10 @@ use the explicitly authorized Bash command; host_script_run remains disabled
 in this preset. Custom policies remain separately managed. Do not claim
 Windows signed remote policy support.
 Existing installations are not automatically changed by this selection.
-Windows does not yet support signed remote Policy Manager administration or
-Hub-driven lifecycle updates. Install only on machines you control.
+Windows still does not support signed remote Policy Manager administration.
+A LocalSystem Administrator agent on a lifecycle-capable release can perform
+the verified Hub-driven update flow described below. Install only on machines
+you control.
 
 ## Network release gate
 
@@ -122,42 +124,56 @@ signed/root-attested Policy Manager. Older Windows agents need an upgrade
 before these features appear. The ten public MCP tools stay unchanged.
 
 
-## Staged Linux lifecycle update
+## Verified cross-platform lifecycle update
 
-The existing owner-only Update Agent form binds its submission to the
-displayed current Hub release. The Hub derives the inner raw archive SHA-256
-from the administrator-published Linux package after verifying its outer
-catalog digest. An outdated form, offline host, absent catalog or corrupt
-package must not dispatch an update. The agent requires an explicitly enabled lifecycle_update capability.
-A capable Linux agent that connects over its configured WSS endpoint can
-receive a short-lived package-only download ticket through its authenticated
-session. Its root helper accepts only the HTTPS origin derived from its
-root-owned agent.env, verifies the outer and raw archive SHA-256, stages both
-in a private temporary directory, and invokes the existing verified
-lifecycle installer. The ticket is not saved in the job audit or included
-in the update identity. Downloads have a bounded size and wall-clock timeout;
-redirects and environment proxies are disabled. Older agents, hosts whose
-configured origin does not serve the published package, and network failures
-retain the explicit pre-staged mode. Upgrade Hub first; do not enable
-lifecycle_update on an existing host without an authorized policy change.
-This path does not yet implement Windows OTA, fleet rollout, or automatic
-rollback after a failed reconnect.
+The owner-only Update Agent form binds its submission to the displayed current
+Hub release. The Hub derives the inner raw artifact SHA-256 from the
+administrator-published package after verifying its outer catalog digest.
+An outdated form, offline host, absent catalog or corrupt package must not
+dispatch an update. The target agent must explicitly advertise
+`lifecycle_update`.
+
+A capable Linux agent receives a short-lived package-only download ticket on
+its authenticated session. Its root helper accepts only the HTTPS origin
+derived from the root-owned `agent.env`, verifies the outer and raw archive
+SHA-256, stages the exact release and invokes the verified lifecycle installer.
+Before cutover the installer persists the previous and target release in a
+root-owned trial record. An independent systemd rollback guard survives the
+agent restart. The new agent clears that trial only after an authenticated
+post-cutover Hub handshake. If the exact target is not confirmed before the
+trial deadline, the guard re-verifies and reactivates the exact previous
+release. Confirmation and rollback use the same local lock so the deadline
+cannot race a successful reconnect.
+
+A LocalSystem Windows Administrator agent uses the same catalog and ticket
+model. It verifies the outer package, raw Windows ZIP, manifest and exact
+target release before scheduling the update. A SYSTEM Task Scheduler worker
+runs independently of the SentinelBS service, performs the account-preserving
+upgrade with `-ExpectedReleaseId`, waits for an exact target-release
+confirmation from the reconnected agent, and invokes the installer's verified
+rollback path if confirmation is absent. A previously staged exact release is
+re-used only after its full manifest verifies. This flow does not promote the
+service account or replace configuration.
+
+Download tickets are not written to job audit records or release identity.
+Downloads have bounded size and wall-clock time; redirects and environment
+proxies are disabled. Older agents, hosts whose configured origin does not
+serve the published package, and Linux network failures retain the explicit
+pre-staged fallback. Upgrade the Hub first and do not enable
+`lifecycle_update` on an existing host without an authorized policy change.
 
 
-### Update verification
+### Update verification and fleet rollout
 
-The last lifecycle operation is displayed separately from its verification.
-A successful installer result is provisional until post-install telemetry
-reports the exact target release and the host is online with fresh telemetry.
-After 120 seconds, the health monitor raises an alert if confirmation is
-missing or a different release is reported. A later healthy target release
-clears the alert. Old or stale telemetry, offline agents, and successful
-installer exit alone never authorize a fleet rollout. This is detection,
-not yet automatic rollback.
+Installer success is provisional. Local verification records whether the exact
+target release completed its post-cutover handshake, while Hub telemetry must
+also report that target from an online host with fresh telemetry. Missing,
+stale or mismatched evidence raises/retains the update verification alert.
 
-
-Windows account-preserving upgrades can supply `-ExpectedReleaseId` with the
-exact published release ID in addition to the trusted raw bundle SHA-256.
-A mismatched release is rejected before switching the service; a previously
-staged exact release may be re-used only after its full manifest verifies.
-This mode does not promote the service account or replace configuration.
+The owner-only fleet action selects only online, lifecycle-capable hosts whose
+published package matches the running Hub release. It updates hosts
+sequentially, issuing each download ticket just in time. The next host is not
+touched until the previous host has locally verified the exact target and the
+Hub sees fresh matching telemetry. Any failed, ambiguous or unconfirmed host
+stops the rollout. A host already reporting the target is not blindly skipped
+when its latest local-verification lifecycle record is missing or unverified.
