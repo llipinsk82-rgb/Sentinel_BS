@@ -20,12 +20,12 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 from sentinel_bs_shared.windows_package import read_windows_package
 
 from .telemetry import running_windows_release
-from .windows_acl import is_local_system, protect_identity_file
+from .windows_acl import is_local_system, protect_identity_file, verify_identity_file
 
 _MAX_OUTER_BYTES = 256 * 1024 * 1024
 _DOWNLOAD_SECONDS = 90
 _TRIAL_SECONDS = 150
-_TASK_NAME = r"\SentinelBS\OTA-Guard"
+_TASK_NAME = "SentinelBS-OTA-Guard"
 
 
 class WindowsLifecycleError(RuntimeError):
@@ -172,6 +172,16 @@ $Confirm={_ps(str(confirm))}
 $Pending={_ps(str(pending))}
 $Result={_ps(str(result))}
 $TaskName={_ps(_TASK_NAME)}
+if (-not (Test-Path -LiteralPath $Pending -PathType Leaf)) {{
+  & "$env:SystemRoot\System32\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
+  exit 0
+}}
+try {{
+  $pendingState=Get-Content -LiteralPath $Pending -Raw | ConvertFrom-Json
+}} catch {{ exit 1 }}
+if ([string]$pendingState.trial_id -cne $TrialId -or [string]$pendingState.target -cne $Target) {{
+  exit 1
+}}
 function Active-Release {{
   $s=Get-Content -LiteralPath {_ps(str(data_root / "install-state.json"))} -Raw | ConvertFrom-Json
   return [string]$s.active.id
@@ -181,7 +191,6 @@ $detail='unknown'
 try {{
   if ((Active-Release) -cne $Previous) {{ throw 'active release changed before OTA' }}
   & $Installer -Action Upgrade -Bundle $Bundle -SHA256 {_ps(raw_sha256)} -ExpectedReleaseId $Target
-  if ($LASTEXITCODE -ne 0) {{ throw 'upgrade failed' }}
   if ((Active-Release) -cne $Target) {{ throw 'target release not selected' }}
   $confirmed=$false
   while ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt [int64][Math]::Ceiling($Deadline)) {{
@@ -201,7 +210,7 @@ try {{
     $detail='target release confirmed after reconnect'
   }} else {{
     & $Installer -Action Rollback
-    if ($LASTEXITCODE -ne 0 -or (Active-Release) -cne $Previous) {{
+    if ((Active-Release) -cne $Previous) {{
       throw 'automatic rollback failed'
     }}
     $outcome='rolled_back'
@@ -211,7 +220,7 @@ try {{
   try {{
     if ((Active-Release) -ceq $Target) {{
       & $Installer -Action Rollback
-      if ($LASTEXITCODE -eq 0 -and (Active-Release) -ceq $Previous) {{
+      if ((Active-Release) -ceq $Previous) {{
         $outcome='rolled_back'
         $detail='update failed and previous release was restored'
       }} else {{
@@ -347,6 +356,7 @@ async def prepare_windows_update(
             os.fsync(installer_sink.fileno())
         protect_identity_file(raw)
         protect_identity_file(installer)
+        outer.unlink()
         if raw_digest != expected_raw or _sha256(raw) != expected_raw:
             raise WindowsLifecycleError("archive_hash_mismatch")
         _verify_raw_bundle(raw, release)
@@ -391,6 +401,10 @@ async def prepare_windows_update(
 def _pending_document(data_root: Path) -> dict[str, object] | None:
     pending = data_root / "ota-pending.json"
     try:
+        if pending.is_symlink():
+            raise WindowsLifecycleError("windows_ota_state_invalid")
+        if os.name == "nt":
+            verify_identity_file(pending)
         document = json.loads(pending.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
@@ -419,14 +433,22 @@ def confirm_pending_update(data_root: Path) -> bool:
     if trial_root.parent != ota_root:
         raise WindowsLifecycleError("windows_ota_state_invalid")
     confirm = trial_root / "confirmed.json"
-    confirm.write_text(
-        json.dumps(
-            {"trial_id": document["trial_id"], "release_id": target},
-            sort_keys=True,
-            separators=(",", ":"),
-        ) + "\n",
-        encoding="utf-8",
-    )
+    expected = {"trial_id": document["trial_id"], "release_id": target}
+    if confirm.exists() or confirm.is_symlink():
+        try:
+            if confirm.is_symlink() or json.loads(confirm.read_text(encoding="utf-8")) != expected:
+                raise WindowsLifecycleError("windows_ota_confirmation_conflict")
+            if os.name == "nt":
+                verify_identity_file(confirm)
+            return True
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise WindowsLifecycleError("windows_ota_confirmation_conflict") from exc
+    with confirm.open("x", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n"
+        )
+        handle.flush()
+        os.fsync(handle.fileno())
     protect_identity_file(confirm)
     return True
 
