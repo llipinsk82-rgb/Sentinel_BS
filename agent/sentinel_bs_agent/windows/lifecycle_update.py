@@ -175,7 +175,7 @@ $Pending={_ps(str(pending))}
 $Result={_ps(str(result))}
 $TaskName={_ps(_TASK_NAME)}
 if (-not (Test-Path -LiteralPath $Pending -PathType Leaf)) {{
-  & "$env:SystemRoot\System32\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
+  & "$env:SystemRoot\\System32\\schtasks.exe" /Delete /TN $TaskName /F | Out-Null
   exit 0
 }}
 try {{
