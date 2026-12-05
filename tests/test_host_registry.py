@@ -194,3 +194,41 @@ def test_terminal_host_state_cannot_be_revived_or_marked_reconnecting(tmp_path, 
 
     registry.mark_reconnecting(identity.host_id)
     assert storage.get_host(identity.host_id).status is terminal_status
+
+
+def test_hello_target_telemetry_is_not_locally_confirmed_until_heartbeat(tmp_path) -> None:
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    enrollment = EnrollmentService(storage)
+    identity = enrollment.enroll(enrollment.create_token(), "os1", "0.1.0")
+    registry = HostRegistry(storage)
+    release_id = "a" * 40
+    telemetry = {
+        "os_name": "Debian GNU/Linux",
+        "os_version": "12",
+        "kernel_release": "6.1.0",
+        "architecture": "x86_64",
+        "release_id": release_id,
+    }
+    hello = HelloPayload(
+        hostname="os1",
+        agent_version="0.1.0",
+        capabilities=["heartbeat"],
+        capabilities_hash="caps",
+        config_revision=1,
+        telemetry=telemetry,
+    )
+
+    registry.mark_online(identity.host_id, hello)
+    connected = storage.get_host(identity.host_id)
+    assert connected is not None
+    assert connected.telemetry["release_id"] == release_id
+    assert "_lifecycle_confirmed_release_id" not in connected.telemetry
+
+    registry.heartbeat(
+        identity.host_id,
+        HeartbeatPayload(status="ok", telemetry=telemetry),
+    )
+    refreshed = storage.get_host(identity.host_id)
+    assert refreshed is not None
+    assert refreshed.telemetry["_lifecycle_confirmed_release_id"] == release_id
