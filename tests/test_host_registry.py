@@ -232,3 +232,7 @@ def test_hello_target_telemetry_is_not_locally_confirmed_until_heartbeat(tmp_pat
     refreshed = storage.get_host(identity.host_id)
     assert refreshed is not None
     assert refreshed.telemetry["_lifecycle_confirmed_release_id"] == release_id
+    internal = registry.verification_hosts()[0]
+    public = registry.public_hosts()[0]
+    assert internal["telemetry"]["_lifecycle_confirmed_release_id"] == release_id
+    assert "_lifecycle_confirmed_release_id" not in public["telemetry"]
