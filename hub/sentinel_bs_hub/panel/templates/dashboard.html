@@ -13,5 +13,28 @@
     {% if owner_actions and enrollment_available %}<a class="v6-primary-action" href="{{ panel_base }}/enroll">+ Add host</a>{% endif %}
   </div>
 </header>
+{% if owner_actions and (fleet_can_update or fleet_running or fleet_last) %}
+<section class="stack" id="fleet-update">
+  <div class="notice warning">
+    <strong>Fleet agent rollout</strong>
+    {% if fleet_running %}
+    <p>A verification-gated fleet rollout is running. Hosts are updated sequentially; the next host is untouched until the previous target release is confirmed.</p>
+    {% elif fleet_can_update %}
+    <p>{{ fleet_candidate_count }} host(s) can be updated to <code>{{ fleet_release_id }}</code>. The rollout stops at the first failed or unconfirmed host.</p>
+    <form method="post" action="{{ panel_base }}/fleet/update" novalidate>
+      <input type="hidden" name="fleet_csrf_token" value="{{ fleet_csrf_token }}">
+      <input type="hidden" name="release_id" value="{{ fleet_release_id }}">
+      <label>Type <code>UPDATE FLEET</code> to confirm
+        <input name="confirmation" placeholder="UPDATE FLEET" autocomplete="off" required>
+      </label>
+      <button type="submit">Update eligible fleet</button>
+    </form>
+    {% endif %}
+    {% if fleet_last %}
+    <p>Last rollout: <code>{{ fleet_last.status }}</code>{% if fleet_last.updated is defined %}, updated {{ fleet_last.updated }}, skipped {{ fleet_last.skipped }}{% endif %}{% if fleet_last.host_id is defined %}, stopped at {{ fleet_last.host_id }} ({{ fleet_last.code }}){% endif %}.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 {% include "partials/dashboard.html" %}
 {% endblock %}
