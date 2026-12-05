@@ -31,7 +31,8 @@ def test_worker_is_bound_to_exact_release_hash_and_trial(tmp_path):
         trial_root=trial,
         raw_sha256="d" * 64,
     )
-    assert "-ExpectedReleaseId " + ("b" * 40) in script
+    assert "$Target='" + ("b" * 40) + "'" in script
+    assert "-ExpectedReleaseId $Target" in script
     assert "-SHA256 " + ("d" * 64) in script
     assert "-Action Rollback" in script
     assert "confirmed.json" in script
