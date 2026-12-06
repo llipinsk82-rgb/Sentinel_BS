@@ -66,6 +66,28 @@ class PrivilegedClient(Protocol):
     async def execute(self, request: OperationRequest) -> ExecutionResult: ...
 
 
+def _normalize_windows_command_result(
+    argv: list[str], result: ExecutionResult
+) -> ExecutionResult:
+    """Translate documented non-fatal Windows tool exit codes without hiding failures."""
+    if (
+        argv
+        and result.exit_code is not None
+        and Path(argv[0]).name.casefold() in {"robocopy", "robocopy.exe"}
+        and 0 <= result.exit_code <= 7
+    ):
+        return ExecutionResult(
+            status=ExecutionStatus.SUCCESS,
+            exit_code=result.exit_code,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            truncated=result.truncated,
+            duration_ms=result.duration_ms,
+            error_code=None,
+        )
+    return result
+
+
 class LifecycleClient(Protocol):
     async def stage(
         self, release_id: str, archive_sha256: str, download: LifecycleDownloadV1
@@ -218,11 +240,12 @@ class OperationExecutor:
             if rule.executable_path is None:
                 return self._failure_result("not_found", started, stderr="Windows command requires an approved executable path")
             argv = [rule.executable_path, *argv[1:]]
-        return await self._run_process(
+        result = await self._run_process(
             argv,
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
             progress=request.progress,
         )
+        return _normalize_windows_command_result(argv, result)
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
         if self.execution_context == "privileged":
