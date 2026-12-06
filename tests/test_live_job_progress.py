@@ -778,3 +778,65 @@ def test_live_progress_redacts_secrets_before_mcp_exposure(tmp_path):
     assert "hunter2" not in combined
     assert "keyvalue" not in combined
     assert combined.count("<redacted>") >= 4
+
+
+def test_native_dism_progress_bar_sets_real_percent_without_fake_eta():
+    state = LiveJobProgress()
+    state.feed("stdout", b"[=================          31.0%                          ] \r", now=10.0)
+    snapshot = state.snapshot(execution_ms=1000)
+    assert snapshot["percent"] == pytest.approx(31.0)
+    assert snapshot["bytes_done"] is None
+    assert snapshot["bytes_total"] is None
+    assert snapshot["speed_bps"] is None
+    assert snapshot["eta_seconds"] is None
+
+
+def test_native_robocopy_single_file_derives_bytes_speed_and_eta():
+    state = LiveJobProgress()
+    state.feed(
+        "stdout",
+        (
+            "-------------------------------------------------------------------------------\r\n"
+            "   ROBOCOPY     ::     Robust File Copy for Windows\r\n"
+            "-------------------------------------------------------------------------------\r\n"
+            "    Files : recovery.pup\r\n"
+            "    New File              1000000000    D:\\\\source\\\\recovery.pup\r\n"
+            "  10.0%\r"
+        ).encode(),
+        now=10.0,
+    )
+    first = state.snapshot(execution_ms=1000)
+    assert first["stage"].endswith("recovery.pup")
+    assert first["percent"] == pytest.approx(10.0)
+    assert first["bytes_done"] == 100_000_000
+    assert first["bytes_total"] == 1_000_000_000
+    assert first["speed_bps"] is None
+    assert first["eta_seconds"] is None
+
+    state.feed("stdout", b"  30.0%\r", now=12.0)
+    second = state.snapshot(execution_ms=3000)
+    assert second["percent"] == pytest.approx(30.0)
+    assert second["bytes_done"] == 300_000_000
+    assert second["speed_bps"] == pytest.approx(100_000_000.0)
+    assert second["eta_seconds"] == pytest.approx(7.0)
+
+
+def test_native_robocopy_multifile_does_not_fake_job_percent():
+    state = LiveJobProgress()
+    state.feed(
+        "stdout",
+        (
+            "   ROBOCOPY     ::     Robust File Copy for Windows\r\n"
+            "    Files : *.*\r\n"
+            "    New File              1000000    D:\\\\source\\\\one.bin\r\n"
+            "  50.0%\r"
+        ).encode(),
+        now=10.0,
+    )
+    snapshot = state.snapshot(execution_ms=1000)
+    assert snapshot["stage"].endswith("one.bin")
+    assert snapshot["percent"] is None
+    assert snapshot["bytes_done"] is None
+    assert snapshot["bytes_total"] is None
+    assert snapshot["speed_bps"] is None
+    assert snapshot["eta_seconds"] is None
