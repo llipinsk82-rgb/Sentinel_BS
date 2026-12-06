@@ -1115,6 +1115,18 @@ def create_app(
                     await websocket.close(code=1008)
                     return
 
+                # A Hub-side send failure can fence the session registry before the
+                # peer observes the transport close. Never let that orphaned socket
+                # continue mutating heartbeat, telemetry or job state.
+                if (
+                    session_handle is None
+                    or not app.state.sessions.is_current(
+                        connected_host_id, session_handle
+                    )
+                ):
+                    await websocket.close(code=1008)
+                    return
+
                 if message.host_id != connected_host_id:
                     await websocket.close(code=1008)
                     return
