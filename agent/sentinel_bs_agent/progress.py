@@ -120,6 +120,15 @@ class LiveJobProgress:
                 )
                 return
 
+            match = _ROBOCOPY_FILE_RE.match(line)
+            if match is not None:
+                self._robocopy_files_block = False
+                self._robocopy_current_size = int(match.group("size"))
+                self._robocopy_current_path = match.group("path").strip()
+                name = self._robocopy_current_path.replace("\\", "/").rsplit("/", 1)[-1]
+                self.stage = f"copy:{name}"[:128]
+                return
+
             if self._robocopy_files_block:
                 if lower.startswith(("exc files :", "exc dirs :", "options :", "source ", "dest ")):
                     self._robocopy_files_block = False
@@ -131,14 +140,6 @@ class LiveJobProgress:
                     # convert per-file Robocopy percentages into fake job totals.
                     self._robocopy_single_file = False
                     return
-
-            match = _ROBOCOPY_FILE_RE.match(line)
-            if match is not None:
-                self._robocopy_current_size = int(match.group("size"))
-                self._robocopy_current_path = match.group("path").strip()
-                name = self._robocopy_current_path.replace("\\", "/").rsplit("/", 1)[-1]
-                self.stage = f"copy:{name}"[:128]
-                return
 
             match = _ROBOCOPY_PROGRESS_RE.match(line)
             if match is not None and self._robocopy_single_file and self._robocopy_current_size:
