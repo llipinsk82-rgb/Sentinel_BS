@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -127,6 +128,22 @@ def strip_runtime_bytecode(runtime: Path) -> None:
                 bytecode.unlink()
 
 
+def normalize_runtime_permissions(runtime: Path) -> None:
+    """Make the public portable runtime traversable by non-root service users."""
+    for path in (runtime, *runtime.rglob("*")):
+        if path.is_symlink():
+            continue
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if path.is_dir():
+            desired = 0o755
+        elif path.is_file():
+            desired = 0o755 if mode & 0o111 else 0o644
+        else:
+            continue
+        if mode != desired:
+            path.chmod(desired)
+
+
 def validate_runtime(runtime: Path) -> None:
     python = runtime / "bin/python3.12"
     if not python.is_file():
@@ -163,6 +180,7 @@ def build_release(
         stage = Path(temp) / final_root.name
         shutil.copytree(runtime, stage / "runtime", symlinks=True)
         strip_runtime_bytecode(stage / "runtime")
+        normalize_runtime_permissions(stage / "runtime")
         wheelhouse = stage / "wheelhouse"
         wheelhouse.mkdir(parents=True)
         wheel_env = os.environ.copy()

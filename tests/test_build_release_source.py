@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,6 +146,13 @@ def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_pat
     (cache / "__future__.cpython-312.pyc").write_bytes(b"mutable-bytecode")
     direct_pyc = runtime / "lib/python3.12/direct.pyc"
     direct_pyc.write_bytes(b"mutable-direct-bytecode")
+    runtime_data = runtime / "lib/python3.12/stdlib.txt"
+    runtime_data.write_text("public-runtime-data\n", encoding="utf-8")
+    if os.name != "nt":
+        for directory in (runtime, runtime / "bin", runtime / "lib", runtime / "lib/python3.12"):
+            directory.chmod(0o700)
+        (runtime / "bin/python3.12").chmod(0o700)
+        runtime_data.chmod(0o600)
 
     source = tmp_path / "source"
     (source / "tools").mkdir(parents=True)
@@ -157,7 +166,7 @@ def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_pat
     monkeypatch.setattr(build_release_module, "ensure_source_matches_release", lambda *_args: None)
     monkeypatch.setattr(build_release_module, "validate_runtime", lambda *_args: None)
     monkeypatch.setattr(build_release_module, "export_source_snapshot", lambda *_args: source)
-    monkeypatch.setattr(build_release_module, "wheel_build_command", lambda *_args: ["true"])
+    monkeypatch.setattr(build_release_module, "wheel_build_command", lambda *_args: [sys.executable, "-c", "pass"])
     monkeypatch.setattr(build_release_module, "source_date_epoch", lambda *_args: "0")
     monkeypatch.setattr(build_release_module, "create_archive", lambda *_args: None)
 
@@ -172,6 +181,14 @@ def test_release_builder_strips_mutable_runtime_bytecode_before_manifest(tmp_pat
     built_runtime = output / f"sentinel-bs-{release_id[:12]}-linux-x86_64/runtime"
     assert not list(built_runtime.rglob("*.pyc"))
     assert not list(built_runtime.rglob("__pycache__"))
+    if os.name != "nt":
+        assert built_runtime.stat().st_mode & 0o777 == 0o755
+        assert (built_runtime / "bin").stat().st_mode & 0o777 == 0o755
+        assert (built_runtime / "bin/python3.12").stat().st_mode & 0o777 == 0o755
+        assert (built_runtime / "lib/python3.12/stdlib.txt").stat().st_mode & 0o777 == 0o644
+
+    if os.name == "nt":
+        return
 
     from tools.sentinel_bs_release import verify_manifest
 
