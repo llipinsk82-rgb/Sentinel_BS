@@ -118,6 +118,50 @@ def test_duplicate_authenticated_session_is_rejected_without_evicting_first(tmp_
 
 
 
+def test_invalidated_authenticated_socket_cannot_heartbeat_and_replacement_recovers_online(tmp_path) -> None:
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/agent/ws", headers=headers) as stale:
+            stale.send_text(_hello(host_a.host_id).model_dump_json())
+            assert Envelope.model_validate_json(stale.receive_text()).message_type is MessageType.PONG
+
+            before = storage.get_host(host_a.host_id)
+            assert before is not None and before.status is HostStatus.ONLINE
+            before_seen = before.last_seen_at
+
+            assert app.state.sessions.invalidate(host_a.host_id) is True
+            fenced = storage.get_host(host_a.host_id)
+            assert fenced is not None and fenced.status is HostStatus.RECONNECTING
+
+            stale.send_text(
+                Envelope.new(
+                    MessageType.HEARTBEAT,
+                    host_id=host_a.host_id,
+                    payload=HeartbeatPayload(status="ok").model_dump(),
+                ).model_dump_json()
+            )
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                stale.receive_text()
+            assert exc_info.value.code == 1008
+
+            after_stale = storage.get_host(host_a.host_id)
+            assert after_stale is not None
+            assert after_stale.status is HostStatus.RECONNECTING
+            assert after_stale.last_seen_at == before_seen
+
+        with client.websocket_connect("/agent/ws", headers=headers) as replacement:
+            replacement.send_text(_hello(host_a.host_id).model_dump_json())
+            assert (
+                Envelope.model_validate_json(replacement.receive_text()).message_type
+                is MessageType.PONG
+            )
+            online = storage.get_host(host_a.host_id)
+            assert online is not None and online.status is HostStatus.ONLINE
+            assert app.state.sessions.is_connected(host_a.host_id)
+
+
 def test_job_result_audit_failure_retries_without_dropping_websocket(tmp_path, monkeypatch) -> None:
     app, _storage, host_a, _ = _app_and_two_hosts(tmp_path)
     headers = {"Authorization": f"Bearer {host_a.credential}"}
