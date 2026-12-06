@@ -2516,3 +2516,92 @@ def test_agent_no_systemctl_upgrade_persists_exact_ota_trial(tmp_path) -> None:
     assert document["deadline"] > document["started"]
     assert state.stat().st_mode & 0o777 == 0o600
     assert (root / "etc/systemd/system/sentinel-bs-ota-guard.service").is_file()
+
+
+def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) -> None:
+    first_id = "91" * 20
+    second_id = "92" * 20
+    first = _release(tmp_path, first_id)
+    second = _release(tmp_path, second_id)
+    first_agent_unit = first / "systemd/sentinel-bs-agent.service"
+    second_agent_unit = second / "systemd/sentinel-bs-agent.service"
+    first_agent_unit.write_text(
+        first_agent_unit.read_text(encoding="utf-8") + "\n# cohost-first\n",
+        encoding="utf-8",
+    )
+    second_agent_unit.write_text(
+        second_agent_unit.read_text(encoding="utf-8") + "\n# cohost-second\n",
+        encoding="utf-8",
+    )
+    write_manifest(first, release_id=first_id)
+    write_manifest(second, release_id=second_id)
+
+    root = tmp_path / "root-cohost"
+    config = tmp_path / "cohost-agent.yaml"
+    config.write_text(
+        "agent:\n  label: hub-cohost\nfeatures:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+    install_release(
+        first,
+        target_root=root,
+        role="agent",
+        config_source=config,
+        hub_ws_url="wss://hub.example/agent/ws",
+        defer_enrollment=True,
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    installed_config = root / "etc/sentinel-bs/config.yaml"
+    config_before = installed_config.read_bytes()
+    assert "# cohost-first" in (
+        root / "etc/systemd/system/sentinel-bs-agent.service"
+    ).read_text(encoding="utf-8")
+
+    install_release(
+        second,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == second_id
+    assert installed_config.read_bytes() == config_before
+    agent_unit = root / "etc/systemd/system/sentinel-bs-agent.service"
+    assert "# cohost-second" in agent_unit.read_text(encoding="utf-8")
+
+    rollback_release(
+        root,
+        first_id,
+        role="hub",
+        no_systemctl=True,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve().name == first_id
+    assert installed_config.read_bytes() == config_before
+    assert "# cohost-first" in agent_unit.read_text(encoding="utf-8")
+    assert "# cohost-second" not in agent_unit.read_text(encoding="utf-8")
+
+
+def test_hub_cutover_rejects_incomplete_cohost_agent_state_before_release_change(tmp_path) -> None:
+    release_id = "93" * 20
+    source = _release(tmp_path, release_id)
+    root = tmp_path / "root-incomplete-cohost"
+    etc = root / "etc/sentinel-bs"
+    etc.mkdir(parents=True)
+    (etc / "config.yaml").write_text(
+        "features:\n  heartbeat: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InstallError, match="incomplete cohost agent state"):
+        install_release(
+            source,
+            target_root=root,
+            role="hub",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert not (root / "opt/sentinel-bs/current").exists()
