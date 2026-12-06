@@ -714,6 +714,27 @@ def _unit_names(role: str) -> tuple[str, ...]:
     )
 
 
+def _cohost_agent_state(root: Path) -> tuple[bool, bool]:
+    config_path = _under(root, "/etc/sentinel-bs/config.yaml")
+    env_path = _under(root, "/etc/sentinel-bs/agent.env")
+    identity_path = _under(root, "/etc/sentinel-bs/identity.json")
+    unit_dir = _under(root, "/etc/systemd/system")
+    evidence = (
+        config_path,
+        env_path,
+        identity_path,
+        unit_dir / "sentinel-bs-agent.service",
+        unit_dir / "sentinel-bs-privileged.socket",
+        unit_dir / "sentinel-bs-privileged.service",
+    )
+    if not any(path.exists() or path.is_symlink() for path in evidence):
+        return False, False
+    if not config_path.is_file() or not env_path.is_file():
+        raise InstallError("incomplete cohost agent state")
+    _read_generated_agent_env(env_path)
+    return True, identity_path.is_file()
+
+
 def _snapshot_units(
     root: Path, role: str
 ) -> dict[str, tuple[str, bytes | str | None, int | None]]:
@@ -1019,9 +1040,25 @@ def _prepare_persistent_layout(
             if identity.exists():
                 _chown(identity, "sentinel-bs-agent", "sentinel-bs-agent")
 
-def _activate_services(role: str, *, identity_ready: bool) -> None:
+def _activate_services(
+    role: str,
+    *,
+    identity_ready: bool,
+    cohost_agent: bool = False,
+    cohost_agent_identity_ready: bool = False,
+) -> None:
     _run(["systemctl", "daemon-reload"])
     if role == "hub":
+        if cohost_agent:
+            _run(["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"])
+            # A Hub upgrade moves the shared /opt/sentinel-bs/current symlink.
+            # Refresh a resident helper before the co-hosted Agent can restart
+            # against the new release, otherwise lifecycle_confirm may be sent
+            # to an old helper that does not understand the operation.
+            _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
+            if cohost_agent_identity_ready:
+                _run(["systemctl", "enable", "sentinel-bs-agent.service"])
+                _run(["systemctl", "restart", "sentinel-bs-agent.service"])
         _run(["systemctl", "enable", "sentinel-bs-hub.service"])
         _run(["systemctl", "restart", "sentinel-bs-hub.service"])
         return
@@ -1080,6 +1117,10 @@ def install_release(
         raise InstallError("role must be hub or agent")
     source = Path(source_release).resolve()
     root = Path(target_root).resolve()
+    cohost_agent = False
+    cohost_agent_identity_ready = False
+    if role == "hub":
+        cohost_agent, cohost_agent_identity_ready = _cohost_agent_state(root)
     if role == "hub" and policy_manager_mode == "enabled":
         _validate_panel_public_origin(panel_public_origin)
         _validate_existing_policy_security(root, allow_missing_parent=True)
@@ -1134,15 +1175,22 @@ def install_release(
     cutover_locks = ExitStack()
     try:
         unit_snapshot = _snapshot_units(root, role)
+        if cohost_agent:
+            unit_snapshot.update(_snapshot_units(root, "agent"))
     except Exception:
         if release_dir.exists():
             shutil.rmtree(release_dir)
         raise
     try:
-        if role == "agent" and _under(root, "/etc/sentinel-bs/config.yaml").is_file():
+        agent_config_path = _under(root, "/etc/sentinel-bs/config.yaml")
+        if (role == "agent" or cohost_agent) and agent_config_path.is_file():
             cutover_locks.enter_context(_agent_policy_transaction_lock(root))
+        if cohost_agent:
+            _validate_agent_config(release_dir, agent_config_path, existing=True)
         _install_breakglass_tools(release_dir, root)
         _install_units(release_dir, root, role)
+        if cohost_agent:
+            _install_units(release_dir, root, "agent")
         _prepare_persistent_layout(
             root,
             role,
@@ -1188,7 +1236,12 @@ def install_release(
         _atomic_current(_under(root, "/opt/sentinel-bs/current"), release_dir)
         if _live_root(root) and not no_systemctl:
             identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
-            _activate_services(role, identity_ready=identity_ready)
+            _activate_services(
+                role,
+                identity_ready=identity_ready,
+                cohost_agent=cohost_agent,
+                cohost_agent_identity_ready=cohost_agent_identity_ready,
+            )
     except Exception:
         # If configuration failed before cutover, do not strand an unselected
         # promoted release that would make an exact retry fail as already installed.
@@ -1517,6 +1570,10 @@ def rollback_release(
     except ValueError as exc:
         raise InstallError("invalid release id") from exc
     root = Path(target_root).resolve()
+    cohost_agent = False
+    cohost_agent_identity_ready = False
+    if role == "hub":
+        cohost_agent, cohost_agent_identity_ready = _cohost_agent_state(root)
     release_dir = _under(root, "/opt/sentinel-bs/releases") / release_id
     if not release_dir.is_dir():
         raise InstallError("release does not exist")
@@ -1526,17 +1583,22 @@ def rollback_release(
         raise InstallError("release verification failed") from exc
     current = _under(root, "/opt/sentinel-bs/current")
     unit_snapshot = _snapshot_units(root, role)
+    if cohost_agent:
+        unit_snapshot.update(_snapshot_units(root, "agent"))
 
     def activate_target_units_and_release() -> None:
         _install_units(release_dir, root, role)
+        if cohost_agent:
+            _install_units(release_dir, root, "agent")
         _atomic_current(current, release_dir)
         if _live_root(root) and not no_systemctl:
-            _run(["systemctl", "daemon-reload"])
-            if role == "agent":
-                _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
-                _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
-            else:
-                _run(["systemctl", "restart", "sentinel-bs-hub.service"])
+            identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
+            _activate_services(
+                role,
+                identity_ready=identity_ready,
+                cohost_agent=cohost_agent,
+                cohost_agent_identity_ready=cohost_agent_identity_ready,
+            )
 
     try:
         if role == "agent":
@@ -1550,6 +1612,15 @@ def rollback_release(
                     _validate_agent_rollback_file_paths(current.resolve(), config_path)
                     activate_target_units_and_release()
             else:
+                activate_target_units_and_release()
+        elif cohost_agent:
+            config_path = _under(root, "/etc/sentinel-bs/config.yaml")
+            with _agent_policy_transaction_lock(root):
+                try:
+                    _validate_agent_config(release_dir, config_path, existing=True)
+                except InstallError as exc:
+                    raise InstallError("cohost agent config incompatible with rollback target") from exc
+                _validate_agent_rollback_file_paths(current.resolve(), config_path)
                 activate_target_units_and_release()
         else:
             activate_target_units_and_release()
