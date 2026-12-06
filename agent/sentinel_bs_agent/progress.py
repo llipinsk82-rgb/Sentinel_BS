@@ -2,12 +2,24 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from collections import deque
 from typing import Any
 
 _MARKER = "@@SENTINEL_PROGRESS "
 _TAIL_CHARS = 16384
+_NATIVE_BAR_PERCENT_RE = re.compile(
+    r"^\s*\[[^\r\n]*?(?P<percent>100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%[^\r\n]*\]\s*$"
+)
+_ROBOCOPY_PROGRESS_RE = re.compile(
+    r"^\s*(?P<percent>100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%\s*(?:$|\S.*$)"
+)
+_ROBOCOPY_FILE_RE = re.compile(
+    r"^\s*(?:New File|Newer|Older|Changed|Tweaked)\s+"
+    r"(?P<size>\d+)\s+(?P<path>.+?)\s*$",
+    re.IGNORECASE,
+)
 
 
 class LiveJobProgress:
@@ -26,6 +38,10 @@ class LiveJobProgress:
         self._sequence = 0
         self._last_metric_at: float | None = None
         self._last_metric_bytes: int | None = None
+        self._native_mode: str | None = None
+        self._robocopy_single_file = False
+        self._robocopy_current_size: int | None = None
+        self._robocopy_current_path: str | None = None
 
     @staticmethod
     def _tail(current: str, addition: str) -> str:
@@ -47,17 +63,85 @@ class LiveJobProgress:
             self._buffers[stream] = lines.pop()
         else:
             self._buffers[stream] = ""
+        observed_at = time.monotonic() if now is None else now
         for line in lines:
             stripped = line.strip()
-            if not stripped.startswith(_MARKER):
+            if stripped.startswith(_MARKER):
+                raw = stripped[len(_MARKER):]
+                try:
+                    payload = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(payload, dict):
+                    self._apply_structured(payload, now=observed_at)
                 continue
-            raw = stripped[len(_MARKER):]
-            try:
-                payload = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                continue
-            if isinstance(payload, dict):
-                self._apply_structured(payload, now=time.monotonic() if now is None else now)
+            self._apply_native_output(line, now=observed_at)
+
+    def _set_measured_bytes(self, done: int, total: int, *, now: float) -> None:
+        if done < 0 or total <= 0 or done > total:
+            return
+        self.bytes_done = done
+        self.bytes_total = total
+        self.percent = min(100.0, 100.0 * done / total)
+        if (
+            self._last_metric_at is not None
+            and self._last_metric_bytes is not None
+            and now > self._last_metric_at
+            and done >= self._last_metric_bytes
+        ):
+            delta = done - self._last_metric_bytes
+            elapsed = now - self._last_metric_at
+            if delta > 0 and elapsed > 0:
+                speed = delta / elapsed
+                if math.isfinite(speed) and speed > 0:
+                    self.speed_bps = speed
+                    self.eta_seconds = (total - done) / speed
+        self._last_metric_at = now
+        self._last_metric_bytes = done
+
+    def _apply_native_output(self, line: str, *, now: float) -> None:
+        stripped = line.strip()
+        if not stripped:
+            return
+
+        if "ROBOCOPY" in stripped.upper() and "ROBUST FILE COPY" in stripped.upper():
+            self._native_mode = "robocopy"
+            self.stage = "copy"
+            return
+
+        if self._native_mode == "robocopy":
+            if stripped.lower().startswith("files :"):
+                spec = stripped.split(":", 1)[1].strip()
+                if spec:
+                    parts = [part for part in spec.split() if part]
+                    self._robocopy_single_file = (
+                        len(parts) == 1 and "*" not in parts[0] and "?" not in parts[0]
+                    )
+                return
+
+            match = _ROBOCOPY_FILE_RE.match(line)
+            if match is not None:
+                self._robocopy_current_size = int(match.group("size"))
+                self._robocopy_current_path = match.group("path").strip()
+                name = self._robocopy_current_path.replace("\\", "/").rsplit("/", 1)[-1]
+                self.stage = f"copy:{name}"[:128]
+                return
+
+            match = _ROBOCOPY_PROGRESS_RE.match(line)
+            if match is not None and self._robocopy_single_file and self._robocopy_current_size:
+                percent = float(match.group("percent"))
+                done = min(
+                    self._robocopy_current_size,
+                    max(0, round(self._robocopy_current_size * percent / 100.0)),
+                )
+                self._set_measured_bytes(done, self._robocopy_current_size, now=now)
+                return
+
+        match = _NATIVE_BAR_PERCENT_RE.match(line)
+        if match is not None:
+            percent = float(match.group("percent"))
+            if 0 <= percent <= 100:
+                self.percent = percent
 
     def _apply_structured(self, payload: dict[str, Any], *, now: float) -> None:
         stage = payload.get("stage")
