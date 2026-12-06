@@ -120,6 +120,15 @@ class LiveJobProgress:
                 )
                 return
 
+            if lower.startswith("options :"):
+                self._robocopy_files_block = False
+                # A literal filename can match several directories in recursive mode.
+                # /MT can interleave output; /L is a dry run, not actual copying.
+                switches = {part.upper().split(":", 1)[0] for part in stripped.split() if part.startswith("/")}
+                if switches & {"/S", "/E", "/MIR", "/LEV", "/MT", "/L"}:
+                    self._robocopy_single_file = False
+                return
+
             match = _ROBOCOPY_FILE_RE.match(line)
             if match is not None:
                 self._robocopy_files_block = False

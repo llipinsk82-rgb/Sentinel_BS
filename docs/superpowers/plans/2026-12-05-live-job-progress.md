@@ -106,3 +106,15 @@ print("@@SENTINEL_PROGRESS " + json.dumps({
 8. Parallel jobs retain independent progress streams.
 9. MCP job_get and Web Panel expose the same current telemetry.
 10. Existing regression suite remains green.
+
+## Controlled whole-tree copy (Windows)
+
+For a stable local source tree and a NEW destination directory, use `tools/copy_windows_progress.ps1`:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File tools/copy_windows_progress.ps1 -Source D:\source -Destination E:\new-folder
+```
+
+The helper inventories ordinary files before copying, sums their logical lengths, writes in chunks and emits structured byte counters for the entire planned tree. Empty directories and zero-byte files are copied. Unknown speed/ETA remain null until measured; successful completion reports the full byte count and ETA zero. It refuses existing destinations, overlapping paths, volume roots, and reparse points. Source data must remain stable and the destination parent must be trusted and not concurrently modified. Errors leave partial output for inspection; no automatic deletion or overwrite is performed.
+
+This is a data-copy helper, not a mirror, clone, incremental synchronizer or system backup: it does not preserve ACLs, alternate data streams, sparse allocation or all file attributes. It does not estimate bytes for arbitrary Robocopy jobs. Native Robocopy whole-job byte progress is suppressed for recursive, multithreaded and list-only modes even with a literal file specification. Use a controlled structured operation when copying a full tree with truthful aggregate telemetry.
