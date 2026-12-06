@@ -25,6 +25,19 @@ Supported fields:
 
 No field is guessed. Unknown values remain null.
 
+## Native Windows tools
+
+The agent can parse truthful native console progress without structured markers when the tool exposes it.
+
+For **Robocopy**:
+- do not use `/NP` when live progress is required; it suppresses copy percentages;
+- when `/LOG` or `/UNILOG` is used, add `/TEE` so progress also reaches the agent console stream;
+- add `/BYTES` when exact byte counts are required;
+- `/ETA` may be used for Robocopy's own per-file estimate;
+- the agent reports byte-derived percent/speed/ETA automatically only for an unambiguous single-file Robocopy job. Multi-file Robocopy output is not converted into a fake whole-job percentage.
+
+Native progress bars such as DISM's `[==== 42.0% ====]` are reported as percent only; byte counts, speed and ETA remain null unless the tool exposes enough measured data.
+
 ## Script examples
 
 ### PowerShell
