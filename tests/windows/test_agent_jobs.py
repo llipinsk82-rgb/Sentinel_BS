@@ -7,7 +7,12 @@ import pytest
 from websockets.asyncio.server import serve
 
 from sentinel_bs_agent.windows.config import ConfigManager
-from sentinel_bs_agent.windows.executor import ExecutionResult, ExecutionStatus, OperationExecutor
+from sentinel_bs_agent.windows.executor import (
+    ExecutionResult,
+    ExecutionStatus,
+    OperationExecutor,
+    _normalize_windows_command_result,
+)
 from sentinel_bs_agent.windows.identity import AgentIdentityFile
 from sentinel_bs_agent.windows.job_runner import AgentJobRunner
 from sentinel_bs_agent.windows.runtime import AgentRuntime
@@ -57,6 +62,46 @@ class CountingExecutor:
             )
         finally:
             self.active -= 1
+
+
+@pytest.mark.parametrize("code", range(0, 8))
+def test_robocopy_nonfatal_exit_codes_are_success(code: int) -> None:
+    original = ExecutionResult(
+        status=ExecutionStatus.FAILED if code else ExecutionStatus.SUCCESS,
+        exit_code=code,
+        stdout="robocopy output",
+        stderr="",
+        truncated=False,
+        duration_ms=5,
+        error_code=None if code == 0 else "exit_nonzero",
+    )
+    result = _normalize_windows_command_result(
+        [r"C:\Windows\System32\Robocopy.exe", "src", "dst"],
+        original,
+    )
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.exit_code == code
+    assert result.error_code is None
+
+
+@pytest.mark.parametrize("code", [8, 16])
+def test_robocopy_failure_exit_codes_remain_failed(code: int) -> None:
+    original = ExecutionResult(
+        status=ExecutionStatus.FAILED,
+        exit_code=code,
+        stdout="",
+        stderr="copy error",
+        truncated=False,
+        duration_ms=5,
+        error_code="exit_nonzero",
+    )
+    result = _normalize_windows_command_result(
+        [r"C:\Windows\System32\Robocopy.exe", "src", "dst"],
+        original,
+    )
+    assert result is original
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "exit_nonzero"
 
 
 @pytest.mark.asyncio
