@@ -1592,13 +1592,23 @@ def rollback_release(
             _install_units(release_dir, root, "agent")
         _atomic_current(current, release_dir)
         if _live_root(root) and not no_systemctl:
-            identity_ready = role == "hub" or _under(root, "/etc/sentinel-bs/identity.json").is_file()
-            _activate_services(
-                role,
-                identity_ready=identity_ready,
-                cohost_agent=cohost_agent,
-                cohost_agent_identity_ready=cohost_agent_identity_ready,
-            )
+            if role == "agent":
+                _run(["systemctl", "daemon-reload"])
+                # A resident helper from the release being rolled back can be
+                # incompatible with the target Agent. Stop it before the Agent
+                # handoff so socket activation starts the helper from current.
+                _run(["systemctl", "stop", "sentinel-bs-privileged.service"])
+                _run(["systemctl", "try-restart", "sentinel-bs-agent.service"])
+            elif cohost_agent:
+                _activate_services(
+                    "hub",
+                    identity_ready=True,
+                    cohost_agent=True,
+                    cohost_agent_identity_ready=cohost_agent_identity_ready,
+                )
+            else:
+                _run(["systemctl", "daemon-reload"])
+                _run(["systemctl", "restart", "sentinel-bs-hub.service"])
 
     try:
         if role == "agent":
