@@ -1049,6 +1049,52 @@ async def test_confirm_current_lifecycle_update_uses_exact_selected_release(monk
 
 
 @pytest.mark.asyncio
+async def test_confirm_current_lifecycle_update_tolerates_legacy_helper(monkeypatch) -> None:
+    release_id = "7" * 40
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            assert request.operation == "lifecycle_confirm"
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+                error_code="unsupported_operation",
+            )
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    assert await runtime_module._confirm_current_lifecycle_update(
+        privileged_client=FakePrivilegedClient()
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_confirm_current_lifecycle_update_keeps_other_helper_errors_fatal(monkeypatch) -> None:
+    release_id = "6" * 40
+
+    class FakePrivilegedClient:
+        async def execute(self, _request):
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                truncated=False,
+                duration_ms=1,
+                error_code="policy_denied",
+            )
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    with pytest.raises(RuntimeError, match="policy_denied"):
+        await runtime_module._confirm_current_lifecycle_update(
+            privileged_client=FakePrivilegedClient()
+        )
+
+
+@pytest.mark.asyncio
 async def test_confirm_current_lifecycle_update_is_noop_without_selected_release(monkeypatch) -> None:
     class FakePrivilegedClient:
         async def execute(self, _request):
