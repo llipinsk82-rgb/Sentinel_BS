@@ -42,6 +42,7 @@ class LiveJobProgress:
         self._robocopy_single_file = False
         self._robocopy_current_size: int | None = None
         self._robocopy_current_path: str | None = None
+        self._robocopy_files_block = False
 
     @staticmethod
     def _tail(current: str, addition: str) -> str:
@@ -110,14 +111,26 @@ class LiveJobProgress:
             return
 
         if self._native_mode == "robocopy":
-            if stripped.lower().startswith("files :"):
+            lower = stripped.lower()
+            if lower.startswith("files :"):
                 spec = stripped.split(":", 1)[1].strip()
-                if spec:
-                    parts = [part for part in spec.split() if part]
-                    self._robocopy_single_file = (
-                        len(parts) == 1 and "*" not in parts[0] and "?" not in parts[0]
-                    )
+                self._robocopy_files_block = True
+                self._robocopy_single_file = bool(
+                    spec and "*" not in spec and "?" not in spec
+                )
                 return
+
+            if self._robocopy_files_block:
+                if lower.startswith(("exc files :", "exc dirs :", "options :", "source ", "dest ")):
+                    self._robocopy_files_block = False
+                elif set(stripped) == {"-"}:
+                    self._robocopy_files_block = False
+                else:
+                    # Any additional non-empty line in the Files block means the
+                    # job contains more than one file specification. Do not
+                    # convert per-file Robocopy percentages into fake job totals.
+                    self._robocopy_single_file = False
+                    return
 
             match = _ROBOCOPY_FILE_RE.match(line)
             if match is not None:
