@@ -840,3 +840,24 @@ def test_native_robocopy_multifile_does_not_fake_job_percent():
     assert snapshot["bytes_total"] is None
     assert snapshot["speed_bps"] is None
     assert snapshot["eta_seconds"] is None
+
+
+def test_native_robocopy_multiple_file_specs_never_become_single_file_progress():
+    state = LiveJobProgress()
+    state.feed(
+        "stdout",
+        (
+            "   ROBOCOPY     ::     Robust File Copy for Windows\r\n"
+            "    Files : recovery.pup\r\n"
+            "            second.bin\r\n"
+            "  Options : /BYTES /ETA /TEE\r\n"
+            "    New File              1000000000    D:\\\\source\\\\recovery.pup\r\n"
+            "  50.0%\r"
+        ).encode(),
+        now=10.0,
+    )
+    snapshot = state.snapshot(execution_ms=1000)
+    assert snapshot["stage"].endswith("recovery.pup")
+    assert snapshot["percent"] is None
+    assert snapshot["bytes_done"] is None
+    assert snapshot["bytes_total"] is None
