@@ -2554,6 +2554,9 @@ def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) ->
     )
     installed_config = root / "etc/sentinel-bs/config.yaml"
     config_before = installed_config.read_bytes()
+    # Production co-hosts may predate agent.env.  The Hub cutover must still
+    # refresh Agent/helper units without requiring migration first.
+    (root / "etc/sentinel-bs/agent.env").unlink()
     assert "# cohost-first" in (
         root / "etc/systemd/system/sentinel-bs-agent.service"
     ).read_text(encoding="utf-8")
