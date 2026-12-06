@@ -129,6 +129,13 @@ async def _confirm_current_lifecycle_update(
         )
     )
     if result.status is not ExecutionStatus.SUCCESS:
+        # A co-hosted or legacy Agent may briefly start against a resident
+        # privileged helper from the previous release. Older helpers do not
+        # implement lifecycle_confirm. Treat that one compatibility response
+        # as "not confirmed"; a real OTA trial still remains unconfirmed and
+        # its independent local guard will roll back on deadline.
+        if result.error_code == "unsupported_operation":
+            return False
         raise RuntimeError(result.error_code or "lifecycle confirmation failed")
     try:
         payload = json.loads(result.stdout)
