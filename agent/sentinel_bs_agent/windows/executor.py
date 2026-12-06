@@ -266,7 +266,20 @@ class OperationExecutor:
         if os.name == "nt" and Path(interpreter).name.lower() in {
             "powershell", "powershell.exe", "pwsh", "pwsh.exe",
         }:
-            argv.extend(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"])
+            # Windows PowerShell's "-Command -" consumes stdin as interactive
+            # command input. Multi-line constructs (if/try/functions, here
+            # strings, etc.) can therefore be accepted without ever executing
+            # as one script and may even exit 0 with no output. Read the whole
+            # bounded stdin payload first, compile it once, then invoke it.
+            argv.extend(
+                [
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "& ([scriptblock]::Create([Console]::In.ReadToEnd()))",
+                ]
+            )
         return await self._run_process(
             argv,
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
