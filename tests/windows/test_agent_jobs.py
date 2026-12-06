@@ -11,6 +11,7 @@ from sentinel_bs_agent.windows.executor import (
     ExecutionResult,
     ExecutionStatus,
     OperationExecutor,
+    OperationRequest,
     _normalize_windows_command_result,
 )
 from sentinel_bs_agent.windows.identity import AgentIdentityFile
@@ -102,6 +103,51 @@ def test_robocopy_failure_exit_codes_remain_failed(code: int) -> None:
     assert result is original
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "exit_nonzero"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell regression")
+@pytest.mark.asyncio
+async def test_powershell_script_run_executes_multiline_block_as_one_script(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        """
+allowed_commands:
+  - powershell.exe
+features:
+  script_run: true
+limits:
+  max_timeout_seconds: 10
+  max_output_bytes: 4096
+  max_read_bytes: 4096
+  max_write_bytes: 4096
+  max_parallel_jobs: 1
+  job_cache_size: 8
+""",
+        encoding="utf-8",
+    )
+    policy = ConfigManager(config).load().policy
+    result = await OperationExecutor(policy).execute(
+        OperationRequest(
+            "script_run",
+            {
+                "interpreter": "powershell.exe",
+                "content": (
+                    "$x=1\n"
+                    "if($x -eq 1){\n"
+                    "  Write-Output 'BLOCK_OK'\n"
+                    "}\n"
+                    "Write-Output 'DONE'\n"
+                    "exit 7\n"
+                ),
+            },
+            timeout_seconds=5,
+        )
+    )
+    assert result.status is ExecutionStatus.FAILED
+    assert result.exit_code == 7
+    assert result.error_code == "exit_nonzero"
+    assert "BLOCK_OK" in result.stdout
+    assert "DONE" in result.stdout
 
 
 @pytest.mark.asyncio
