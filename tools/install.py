@@ -719,19 +719,23 @@ def _cohost_agent_state(root: Path) -> tuple[bool, bool]:
     env_path = _under(root, "/etc/sentinel-bs/agent.env")
     identity_path = _under(root, "/etc/sentinel-bs/identity.json")
     unit_dir = _under(root, "/etc/systemd/system")
-    evidence = (
-        config_path,
-        env_path,
-        identity_path,
+    required_units = (
         unit_dir / "sentinel-bs-agent.service",
         unit_dir / "sentinel-bs-privileged.socket",
         unit_dir / "sentinel-bs-privileged.service",
     )
+    evidence = (config_path, env_path, identity_path, *required_units)
     if not any(path.exists() or path.is_symlink() for path in evidence):
         return False, False
-    if not config_path.is_file() or not env_path.is_file():
+    if not config_path.is_file() or not all(path.is_file() for path in required_units):
         raise InstallError("incomplete cohost agent state")
-    _read_generated_agent_env(env_path)
+    # Older co-host installations predate agent.env.  If it exists, validate
+    # it strictly; if it does not, preserve the already-working legacy unit
+    # semantics rather than making a Hub cutover impossible.
+    if env_path.exists() or env_path.is_symlink():
+        if not env_path.is_file():
+            raise InstallError("incomplete cohost agent state")
+        _read_generated_agent_env(env_path)
     return True, identity_path.is_file()
 
 
