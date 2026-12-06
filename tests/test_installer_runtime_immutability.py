@@ -61,6 +61,48 @@ def test_activate_services_restarts_hub_after_current_switch(monkeypatch) -> Non
     ]
 
 
+def test_activate_services_refreshes_cohosted_agent_before_hub(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
+
+    installer._activate_services(
+        "hub",
+        identity_ready=True,
+        cohost_agent=True,
+        cohost_agent_identity_ready=True,
+    )
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "stop", "sentinel-bs-privileged.service"],
+        ["systemctl", "enable", "sentinel-bs-agent.service"],
+        ["systemctl", "restart", "sentinel-bs-agent.service"],
+        ["systemctl", "enable", "sentinel-bs-hub.service"],
+        ["systemctl", "restart", "sentinel-bs-hub.service"],
+    ]
+
+
+def test_activate_services_refreshes_cohost_helper_without_unenrolled_agent(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
+
+    installer._activate_services(
+        "hub",
+        identity_ready=True,
+        cohost_agent=True,
+        cohost_agent_identity_ready=False,
+    )
+
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
+        ["systemctl", "stop", "sentinel-bs-privileged.service"],
+        ["systemctl", "enable", "sentinel-bs-hub.service"],
+        ["systemctl", "restart", "sentinel-bs-hub.service"],
+    ]
+
+
 def test_activate_services_defers_agent_until_identity_exists(monkeypatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.setattr(installer, "_run", lambda command, *, env=None: calls.append(list(command)))
