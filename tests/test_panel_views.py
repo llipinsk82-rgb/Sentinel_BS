@@ -687,3 +687,45 @@ def test_activity_does_not_pair_ambiguous_correlation_only_evidence() -> None:
     assert len(rows) == 3
     assert sum(row.source == "job" for row in rows) == 1
     assert sum(row.source == "audit" for row in rows) == 2
+
+
+def test_windows_config_status_distinguishes_runtime_editor_from_linux_policy():
+    h = host("h1", "DELL", "online")
+    h["telemetry"] = {
+        "os_name": "Windows",
+        "config": {"policy_manager_compatible": False},
+    }
+    assert build_host_view(h, [], []).control.policy_manager == "Windows YAML unavailable"
+    assert build_host_view(h, [], [], windows_config_mode="read").control.policy_manager == "Windows YAML (read-only)"
+    assert build_host_view(h, [], [], windows_config_mode="write").control.policy_manager == "Windows YAML (write supported)"
+    h["status"] = "offline"
+    assert build_host_view(h, [], [], windows_config_mode="write").control.policy_manager == "Windows YAML unavailable"
+
+
+def test_non_windows_policy_status_unchanged():
+    h = host("h1", "linux", "online")
+    h["telemetry"] = {"os_name": "Linux", "config": {"policy_manager_compatible": True}}
+    assert build_host_view(h, [], []).control.policy_manager == "compatible"
+    assert build_host_view(h, [], [], windows_config_mode="write").control.policy_manager == "compatible"
+    h["telemetry"]["config"]["policy_manager_compatible"] = False
+    assert build_host_view(h, [], []).control.policy_manager == "incompatible"
+
+
+def test_windows_config_mode_requires_negotiated_windows_read_and_save():
+    from types import SimpleNamespace
+    from sentinel_bs_hub.panel.routes import _windows_config_mode
+    class Sessions:
+        features = set()
+        def supports(self, host_id, feature):
+            return host_id == "h1" and feature in self.features
+    sessions = Sessions()
+    backend = SimpleNamespace(service=SimpleNamespace(sessions=sessions))
+    assert _windows_config_mode(None, "h1") is None
+    assert _windows_config_mode(backend, "h1") is None
+    sessions.features = {"runtime_config_save_v1"}
+    assert _windows_config_mode(backend, "h1") is None
+    sessions.features = {"windows_runtime_config_v1"}
+    assert _windows_config_mode(backend, "h1") == "read"
+    sessions.features.add("runtime_config_save_v1")
+    assert _windows_config_mode(backend, "h1") == "write"
+    assert _windows_config_mode(backend, "another-host") is None

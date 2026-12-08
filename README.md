@@ -192,3 +192,7 @@ checkout or removable drive is not a trusted executable location. Do not
 grant broader permissions to work around a denial. This is executable
 path protection, not a sandbox for arbitrary authorized programs.
 Linux agent policy is unchanged; no new YAML fields are required.
+
+### Windows runtime configuration status
+
+The host panel reports Windows YAML support from the live negotiated session: unavailable, read-only, or write supported. This is not a grant of permission to save: the existing owner checks, CSRF protection, digest conflict checks and agent-side YAML validation still apply. The Linux root-attested policy compatibility flag remains separate and is not changed by the Windows runtime editor.

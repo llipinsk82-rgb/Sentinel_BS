@@ -935,3 +935,35 @@ def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
                         invalid.send_text(hello(identities[1], "spoofed").model_dump_json())
                         invalid.receive_text()
                 assert failure.value.code == 1008
+
+
+def test_windows_policy_status_tracks_negotiated_session_in_host_views(panel_fixture):
+    from types import SimpleNamespace
+
+    client, host_id = panel_fixture
+    client.app.state.storage.update_host_telemetry(
+        host_id,
+        telemetry={"os_name": "Windows", "config": {"policy_manager_compatible": False}},
+        updated_at=datetime.now(UTC),
+    )
+
+    class Sessions:
+        features = set()
+        def supports(self, requested_host_id, feature):
+            return requested_host_id == host_id and feature in self.features
+
+    sessions = Sessions()
+    client.app.state.policy_backend = SimpleNamespace(service=SimpleNamespace(sessions=sessions))
+    urls = [f"/hosts/{host_id}", f"/fragments/hosts/{host_id}"]
+    for features, expected in [
+        (set(), "Windows YAML unavailable"),
+        ({"windows_runtime_config_v1"}, "Windows YAML (read-only)"),
+        ({"windows_runtime_config_v1", "runtime_config_save_v1"}, "Windows YAML (write supported)"),
+    ]:
+        sessions.features = features
+        for url in urls:
+            page = client.get(url)
+            assert page.status_code == 200
+            assert expected in page.text
+    client.app.state.storage.set_host_status(host_id, HostStatus.OFFLINE)
+    assert "Windows YAML unavailable" in client.get(urls[1]).text

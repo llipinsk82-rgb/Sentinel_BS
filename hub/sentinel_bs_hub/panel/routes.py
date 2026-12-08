@@ -388,6 +388,15 @@ def _host_capabilities(host: dict[str, object]) -> frozenset[str]:
     return frozenset(value for value in raw if isinstance(value, str))
 
 
+def _windows_config_mode(backend, host_id: str) -> str | None:
+    """Display live, negotiated runtime config support; never grant access."""
+    sessions = getattr(getattr(backend, "service", None), "sessions", None)
+    supports = getattr(sessions, "supports", None)
+    if not callable(supports) or not supports(host_id, "windows_runtime_config_v1"):
+        return None
+    return "write" if supports(host_id, "runtime_config_save_v1") else "read"
+
+
 def _nav_policy_features(snapshot: PolicyPanelSnapshot | None) -> frozenset[str]:
     if snapshot is None or snapshot.policy is None:
         return frozenset()
@@ -641,6 +650,7 @@ def build_panel_app(
                 raw_focus,
                 jobs.list_recent(host_id=focus.host_id, limit=20),
                 audit.recent(host_id=focus.host_id, limit=20),
+                windows_config_mode=_windows_config_mode(app.state.policy_backend, focus.host_id),
             ) if raw_focus is not None and focus is not None and focus.telemetry_state == "fresh" else None
         )
         fleet_target = running_release_id()
@@ -929,6 +939,7 @@ def build_panel_app(
             host,
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
+            windows_config_mode=_windows_config_mode(app.state.policy_backend, host_id),
         )
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
@@ -2018,6 +2029,7 @@ def build_panel_app(
             host,
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
+            windows_config_mode=_windows_config_mode(app.state.policy_backend, host_id),
         )
         return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {
             "view": view, "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),

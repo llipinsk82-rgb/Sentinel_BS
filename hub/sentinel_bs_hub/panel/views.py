@@ -304,6 +304,7 @@ def _control_view(
     host: Mapping[str, object],
     expected_agent_version: str,
     expected_release_id: str | None,
+    windows_config_mode: str | None = None,
 ) -> HostControlView:
     config = _config_mapping(host)
     digest = config.get("config_digest")
@@ -318,6 +319,15 @@ def _control_view(
     compatible = config.get("policy_manager_compatible")
     policy_manager = "compatible" if compatible is True else ("incompatible" if compatible is False else "—")
     telemetry = _telemetry_mapping(host)
+    if str(telemetry.get("os_name") or "").casefold() == "windows":
+        # The Linux root-attested policy flag is not the Windows runtime
+        # editor. Report negotiated support, not authorization to save.
+        policy_manager = "Windows YAML unavailable"
+        if host.get("status") == "online":
+            if windows_config_mode == "write":
+                policy_manager = "Windows YAML (write supported)"
+            elif windows_config_mode == "read":
+                policy_manager = "Windows YAML (read-only)"
     agent_release_id = telemetry.get("release_id")
     if isinstance(agent_release_id, str) and expected_release_id:
         state = "aligned" if agent_release_id == expected_release_id else "update available"
@@ -872,6 +882,7 @@ def build_host_view(
     now: datetime | None = None,
     expected_agent_version: str = HUB_VERSION,
     expected_release_id: str | None = HUB_RELEASE_ID,
+    windows_config_mode: str | None = None,
 ) -> HostDetailView:
     current = now or datetime.now(UTC)
     row = _host_row(
@@ -886,7 +897,7 @@ def build_host_view(
     return HostDetailView(
         host=row,
         telemetry=_telemetry_view(host),
-        control=_control_view(host, expected_agent_version, expected_release_id),
+        control=_control_view(host, expected_agent_version, expected_release_id, windows_config_mode),
         services=_service_views(host),
         warnings=_host_warnings(
             host,
