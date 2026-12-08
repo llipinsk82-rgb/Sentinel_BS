@@ -12,7 +12,7 @@ POWERSHELL = SYSTEM / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 def policy(*rules):
     return LocalPolicy(capabilities=frozenset({"exec", "script_run"}), command_rules=rules)
 
-@pytest.mark.parametrize("name", ["hostname", "hostname.exe", "HOSTNAME.EXE", str(HOSTNAME)])
+@pytest.mark.parametrize("name", ["hostname", "hostname.exe", "HOSTNAME.EXE", str(HOSTNAME), str(HOSTNAME.with_suffix(""))])
 @pytest.mark.asyncio
 async def test_exec_alias_is_pinned(name):
     p = policy(CommandRule("hostname.exe", executable_path=str(HOSTNAME)))
@@ -138,7 +138,7 @@ async def test_real_git_aliases():
             assert result.exit_code == 0, result
             assert "git version" in result.stdout
 
-@pytest.mark.parametrize("name", ["powershell", "PowerShell.EXE", str(POWERSHELL)])
+@pytest.mark.parametrize("name", ["powershell", "PowerShell.EXE", str(POWERSHELL), str(POWERSHELL.with_suffix(""))])
 @pytest.mark.asyncio
 async def test_script_variants_same_binary(name):
     p = policy(CommandRule("powershell.exe", executable_path=str(POWERSHELL)))
@@ -160,3 +160,9 @@ def test_com_rule_is_not_an_exe_alias():
         with pytest.raises(PolicyDenied):
             p.resolve_exec_rule([value])
     assert p.resolve_exec_rule(["SAMPLE.COM"]).command == "sample.com"
+
+def test_extensionless_full_path_never_authorizes_foreign_binary(tmp_path):
+    p = policy(CommandRule("hostname.exe", executable_path=str(HOSTNAME)))
+    for value in (str(tmp_path / "hostname"), str(tmp_path / "hostname.cmd"), str(tmp_path / "hostname.exe"), str(SYSTEM / "subdir" / ".." / "hostname")):
+        with pytest.raises(PolicyDenied):
+            p.resolve_exec_rule([value])

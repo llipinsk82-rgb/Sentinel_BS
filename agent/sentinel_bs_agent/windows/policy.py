@@ -220,7 +220,14 @@ class LocalPolicy:
         if candidate.is_absolute():
             if any(part in {".", ".."} for part in re.split(r"[/\\\\]", value)):
                 raise PolicyDenied("command path denied")
+            # Only an exact authorized .exe may be selected by an extensionless
+            # absolute request. Never search PATH, PATHEXT or the filesystem for
+            # alternate extensions. Validate the original spelling before adding
+            # the suffix, then validate the actual executable path as well.
             validate_local_windows_path(candidate, deny_hardlinks=False)
+            if not candidate.suffix:
+                candidate = candidate.with_name(candidate.name + ".exe")
+                validate_local_windows_path(candidate, deny_hardlinks=False)
             try:
                 resolved = candidate.resolve(strict=True)
             except OSError as exc:
