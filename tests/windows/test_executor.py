@@ -9,6 +9,8 @@ from sentinel_bs_agent.windows.config import ConfigManager
 from sentinel_bs_agent.windows.executor import ExecutionStatus, OperationExecutor, OperationRequest
 
 
+pytestmark = pytest.mark.usefixtures("developer_python_acl")
+
 def _policy(tmp_path: Path, *, output: int = 4096, timeout: int = 10):
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)

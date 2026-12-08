@@ -204,3 +204,52 @@ def copy_file_security(source: Path, destination: Path) -> None:
         kernel.LocalFree(descriptor)
     if file_security(destination) != expected:
         raise PermissionError("candidate security differs from original")
+
+# These are the principals trusted to replace executable code for a service.
+_EXECUTABLE_TRUSTED = {
+    "S-1-5-18", "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+}
+_EXECUTABLE_WRITE_MASK = 0x500D0156
+
+
+def _sid_from_bytes(data: bytes) -> str:
+    if len(data) < 8 or data[0] != 1 or len(data) != 8 + 4 * data[1]:
+        raise PermissionError("invalid executable ACL SID")
+    authority = int.from_bytes(data[2:8], "big")
+    parts = [str(int.from_bytes(data[i:i+4], "little")) for i in range(8, len(data), 4)]
+    return "-".join(["S", "1", str(authority), *parts])
+
+
+def verify_executable_security(path: Path) -> None:
+    """Fail closed for untrusted ownership or writable executable ancestors.
+
+    The drive root may allow creating a *new* directory (FILE_ADD_SUBDIRECTORY),
+    but never deleting/replacing an existing child or changing its security.
+    """
+    for component in [*reversed(path.parents), path]:
+        owner, _, _, acl = file_security(component)
+        if owner not in _EXECUTABLE_TRUSTED or len(acl) < 8:
+            raise PermissionError("Windows executable owner is not trusted")
+        count = int.from_bytes(acl[4:6], "little")
+        offset = 8
+        write_mask = _EXECUTABLE_WRITE_MASK
+        if component == Path(component.anchor):
+            write_mask &= ~0x4
+        for _ in range(count):
+            ace = acl[offset:]
+            if len(ace) < 4:
+                raise PermissionError("invalid executable ACL")
+            size = int.from_bytes(ace[2:4], "little")
+            if size < 4 or size > len(ace):
+                raise PermissionError("invalid executable ACL")
+            offset += size
+            if ace[1] & 0x8:  # INHERIT_ONLY_ACE: not applied to this object
+                continue
+            if ace[0] == 1:  # Denials cannot grant write access.
+                continue
+            if ace[0] != 0 or size < 16:
+                raise PermissionError("unsupported executable ACL entry")
+            mask = int.from_bytes(ace[4:8], "little")
+            if mask & write_mask and _sid_from_bytes(ace[8:size]) not in _EXECUTABLE_TRUSTED:
+                raise PermissionError("Windows executable path writable by untrusted principal")

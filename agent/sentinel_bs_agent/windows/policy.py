@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import re
 import stat
 
@@ -10,44 +9,50 @@ from pathlib import Path
 from typing import Iterable
 
 
-def trusted_windows_executable(command: str) -> str | None:
-    """Resolve a bare Windows name only within system/admin-owned install roots.
+def windows_command_alias(name: str) -> str:
+    name = name.casefold()
+    if name.endswith(".exe"):
+        return "exe:" + name[:-4]
+    if not Path(name).suffix:
+        return "exe:" + name
+    return "exact:" + name
 
-    Explicit absolute allowlist entries are handled by ConfigManager.
-    The installer must ensure these roots and its PATH are admin-controlled.
-    """
+
+def trusted_windows_executable(command: str) -> str | None:
+    """Pin native executables without searching CWD or user-controlled PATH."""
     if os.name != "nt" or Path(command).name != command:
         return None
+    filename = command if Path(command).suffix else command + ".exe"
+    if Path(filename).suffix.casefold() not in {".exe", ".com"}:
+        return None
     system_root = os.environ.get("SystemRoot")
-    windows = Path(system_root).resolve(strict=False) if system_root else None
+    windows = Path(system_root) if system_root else None
     roots = [
-        Path(value).resolve(strict=False)
-        for value in (
-            os.environ.get("ProgramFiles"),
-            os.environ.get("ProgramFiles(x86)"),
-        )
-        if value and Path(value).is_absolute()
+        Path(value) for value in (
+            os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")
+        ) if value and Path(value).is_absolute()
     ]
-    if windows is not None:
-        roots.extend((windows / "System32", windows / "SysWOW64"))
-
-    def trusted_directory(directory: Path) -> bool:
-        return directory == windows or any(directory.is_relative_to(root) for root in roots)
-
-    entries = [
-        entry for entry in os.environ.get("PATH", "").split(os.pathsep)
-        if entry and Path(entry).is_absolute()
-        and trusted_directory(Path(entry).resolve(strict=False))
-    ]
-    found = shutil.which(command, path=os.pathsep.join(entries))
-    if found is None:
+    if windows is not None and windows.is_absolute():
+        # Prefer the native system binary, not a same-name PATH entry.
+        for directory in (windows / "System32", windows / "System32" / "WindowsPowerShell" / "v1.0", windows):
+            candidate = directory / filename
+            if candidate.is_file():
+                validate_local_windows_path(candidate, deny_hardlinks=False)
+                return str(candidate.resolve(strict=True))
+    candidates = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        directory = Path(entry)
+        if not directory.is_absolute() or not any(directory.is_relative_to(root) for root in roots):
+            continue
+        candidate = directory / filename
+        if candidate.is_file():
+            validate_local_windows_path(candidate, deny_hardlinks=False)
+            candidates.add(candidate.resolve(strict=True))
+    if len(candidates) != 1:
         return None
-    resolved = Path(found).resolve(strict=False)
-    if not trusted_directory(resolved.parent):
-        return None
-    if resolved.suffix.lower() not in {".exe", ".com"}:
-        return None
-    return str(resolved)
+    return str(candidates.pop())
 
 
 class PolicyDenied(PermissionError):
@@ -177,9 +182,7 @@ class LocalPolicy:
         values = list(argv)
         if not values or not values[0].strip():
             raise PolicyDenied("empty command")
-        for rule in self.command_rules:
-            if not self._matches_command(rule, values[0]):
-                continue
+        for rule in self._command_candidates(values[0]):
             if rule.allowed_argv is not None:
                 if tuple(values[1:]) not in rule.allowed_argv:
                     raise PolicyDenied("argument vector denied")
@@ -196,33 +199,41 @@ class LocalPolicy:
 
     def authorize_script(self, interpreter: str) -> CommandRule:
         self.require_capability("script_run")
-        for rule in self.command_rules:
-            if not self._matches_command(rule, interpreter) or rule.allowed_subcommands is not None or rule.allowed_argv is not None:
+        for rule in self._command_candidates(interpreter):
+            if rule.allowed_subcommands is not None or rule.allowed_argv is not None:
                 continue
             if rule.privileged:
                 raise PolicyDenied("privileged script_run denied")
             return rule
         raise PolicyDenied("interpreter denied")
 
-    @staticmethod
-    def _matches_command(rule: CommandRule, value: str) -> bool:
+    def _command_candidates(self, value: str) -> tuple[CommandRule, ...]:
         candidate = Path(value)
         if os.name != "nt":
-            return candidate.name == rule.command
-        if candidate.name.casefold() != rule.command.casefold():
-            return False
+            return tuple(rule for rule in self.command_rules if candidate.name == rule.command)
+        matching = tuple(
+            rule for rule in self.command_rules
+            if windows_command_alias(candidate.name) == windows_command_alias(rule.command)
+        )
+        if not matching:
+            return ()
         if candidate.is_absolute():
-            if rule.executable_path is None:
+            if any(part in {".", ".."} for part in re.split(r"[/\\\\]", value)):
                 raise PolicyDenied("command path denied")
+            validate_local_windows_path(candidate, deny_hardlinks=False)
             try:
-                resolved = candidate.resolve(strict=False)
+                resolved = candidate.resolve(strict=True)
             except OSError as exc:
-                raise PolicyDenied("command path resolution failed") from exc
-            if resolved != Path(rule.executable_path):
+                raise PolicyDenied("command path denied") from exc
+            matching = tuple(rule for rule in matching if rule.executable_path is not None and resolved == Path(rule.executable_path))
+            if not matching:
                 raise PolicyDenied("command path denied")
-        elif value != candidate.name:
+        elif value != candidate.name or candidate.drive:
             raise PolicyDenied("relative command path denied")
-        return True
+        if len(matching) > 1:
+            # Never widen permissions when aliases or policy rules collide.
+            raise PolicyDenied("ambiguous Windows command")
+        return matching
 
     def authorize_read(self, path: str | Path) -> Path:
         self.require_capability("files")

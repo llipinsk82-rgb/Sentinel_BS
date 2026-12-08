@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
-from .windows_files import locked_parents, locked_directory, read_verified, rename_verified
+from .windows_files import locked_parents, locked_directory, read_verified, rename_verified, locked_executable
 
 
 def _windows_service_helper_action(action: str, unit: str) -> str:
@@ -240,11 +240,12 @@ class OperationExecutor:
             if rule.executable_path is None:
                 return self._failure_result("not_found", started, stderr="Windows command requires an approved executable path")
             argv = [rule.executable_path, *argv[1:]]
-        result = await self._run_process(
-            argv,
-            timeout_seconds=self._effective_timeout(request.timeout_seconds),
-            progress=request.progress,
-        )
+        with locked_executable(Path(argv[0])):
+            result = await self._run_process(
+                argv,
+                timeout_seconds=self._effective_timeout(request.timeout_seconds),
+                progress=request.progress,
+            )
         return _normalize_windows_command_result(argv, result)
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
@@ -280,12 +281,13 @@ class OperationExecutor:
                     "& ([scriptblock]::Create([Console]::In.ReadToEnd()))",
                 ]
             )
-        return await self._run_process(
-            argv,
-            timeout_seconds=self._effective_timeout(request.timeout_seconds),
-            stdin=encoded,
-            progress=request.progress,
-        )
+        with locked_executable(Path(argv[0])):
+            return await self._run_process(
+                argv,
+                timeout_seconds=self._effective_timeout(request.timeout_seconds),
+                stdin=encoded,
+                progress=request.progress,
+            )
 
     async def _read(self, request: OperationRequest, started: float) -> ExecutionResult:
         if self.execution_context == "privileged":

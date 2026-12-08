@@ -12,6 +12,9 @@ from sentinel_bs_agent.windows.runtime import AgentRuntime, ensure_identity
 from sentinel_bs_shared.protocol import Envelope, MessageType
 
 
+pytestmark = pytest.mark.usefixtures("developer_python_acl")
+
+
 @pytest.mark.asyncio
 async def test_existing_identity_is_reused_without_enrollment(tmp_path) -> None:
     path = tmp_path / "identity.json"

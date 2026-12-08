@@ -61,7 +61,7 @@ def _open(k, path: Path, *, directory: bool):
     return handle
 
 
-def _verify(k, handle, path: Path, *, directory: bool):
+def _verify(k, handle, path: Path, *, directory: bool, deny_hardlinks: bool = True):
     info = _FileInformation()
     if not k.GetFileInformationByHandle(handle, ctypes.byref(info)):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -69,7 +69,7 @@ def _verify(k, handle, path: Path, *, directory: bool):
         raise PolicyDenied("non-disk or reparse handle denied")
     if bool(info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY) != directory:
         raise PolicyDenied("unexpected Windows file type")
-    if not directory and info.links != 1:
+    if not directory and deny_hardlinks and info.links != 1:
         raise PolicyDenied("Windows hard-linked file denied")
     buffer = ctypes.create_unicode_buffer(32768)
     size = k.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
@@ -165,3 +165,26 @@ def rename_verified(source: Path, target: Path) -> None:
         _verify(k, handle, target, directory=False)
     finally:
         k.CloseHandle(handle)
+
+@contextmanager
+def locked_executable(path: Path):
+    """Keep the checked native executable and its ancestors stable while running."""
+    if os.name != "nt":
+        yield
+        return
+    from .policy import validate_local_windows_path
+    from .windows_acl import verify_executable_security
+    validate_local_windows_path(path, deny_hardlinks=False)
+    with locked_parents(path):
+        k = _api()
+        handle = _open(k, path, directory=False)
+        try:
+            # Servicing hardlinks are normal for protected Windows system binaries.
+            _verify(k, handle, path, directory=False, deny_hardlinks=False)
+            try:
+                verify_executable_security(path)
+            except PermissionError as exc:
+                raise PolicyDenied(str(exc)) from exc
+            yield
+        finally:
+            k.CloseHandle(handle)

@@ -25,6 +25,9 @@ from sentinel_bs_shared.protocol import (
 )
 
 
+pytestmark = pytest.mark.usefixtures("developer_python_acl")
+
+
 def _dispatch(job_id: str, operation: str = "exec", args=None, timeout: float = 5.0) -> Envelope:
     payload = JobDispatchPayload(
         operation=operation,

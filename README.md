@@ -170,3 +170,25 @@ Kluczowe integracje:
 - `tests/test_build_release_source.py` — clean Git source gate.
 
 `.dev/`, identity, enrollment values, lokalne DB, release binaria i klucze prywatne nie trafiają do Git.
+
+### Windows: command resolution
+
+Windows allowed_commands rules authorize one pinned native executable.
+For example powershell.exe, PowerShell and its authorized full path
+refer to the same binary. An explicit C:\Program Files\Git\cmd\git.exe
+rule also accepts git and git.exe when unambiguous. Bare system names
+resolve from system directories first; other bare names require a unique
+candidate in the administrator-controlled Program Files PATH. Prefer
+absolute paths for third-party tools. Relative, UNC, device and reparse
+paths are refused. Existing explicit .com rules remain exact; aliases do
+not add support for scripts or other executable extensions.
+
+Both exec and script_run use the same approved absolute binary, preserve
+argument-vector restrictions and refuse ambiguous aliases. Before launch,
+Windows checks executable and ancestor ownership and write permissions,
+and holds verified handles to prevent replacement. Install tools in a
+protected directory (for example Program Files); a writable developer
+checkout or removable drive is not a trusted executable location. Do not
+grant broader permissions to work around a denial. This is executable
+path protection, not a sandbox for arbitrary authorized programs.
+Linux agent policy is unchanged; no new YAML fields are required.

@@ -17,6 +17,7 @@ from .policy import (
     ServiceRule,
     trusted_windows_executable,
     validate_local_windows_path,
+    windows_command_alias,
 )
 
 
@@ -189,9 +190,12 @@ class ConfigManager:
                 command = candidate.name.casefold()
             else:
                 command = candidate.name
-            if command in seen:
+            key = command
+            if os.name == "nt":
+                key = executable_path.casefold() if executable_path is not None else windows_command_alias(command)
+            if key in seen:
                 raise ConfigError("duplicate command rule")
-            seen.add(command)
+            seen.add(key)
             rules.append(
                 CommandRule(
                     command=command,

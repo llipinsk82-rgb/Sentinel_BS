@@ -3,6 +3,9 @@
 # provide unrestricted local administration; use only on hosts you fully control.
 agent: {}
 
+# Names are case-insensitive; .exe can be omitted when the target is unique.
+# Third-party tools: use an exact absolute path in a trusted installation.
+# Both the executable and parent directories must be protected from untrusted writes.
 allowed_commands:
   - powershell.exe
   - cmd.exe

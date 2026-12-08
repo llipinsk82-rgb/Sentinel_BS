@@ -16,6 +16,9 @@ from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.protocol import Envelope, JobDispatchPayload, MessageType
 
 
+pytestmark = pytest.mark.usefixtures("developer_python_acl")
+
+
 def _free_tcp_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
