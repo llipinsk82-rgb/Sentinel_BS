@@ -13,6 +13,8 @@ from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, Lifec
 
 from .audit import AuditEvent, AuditLog
 from .models import HostStatus
+from .jobs import JobStatus
+from .update_verification import verify_update
 from .sessions import AgentSessionRegistry
 from .storage import SQLiteStorage
 
@@ -100,7 +102,8 @@ class HostLifecycleService:
             raise ValueError("invalid release id")
         if re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
             raise ValueError("invalid archive sha256")
-        if self.storage.get_host(host_id) is None:
+        host = self.storage.get_host(host_id)
+        if host is None:
             raise KeyError(host_id)
         args = {
             "release_id": release_id,
@@ -113,6 +116,24 @@ class HostLifecycleService:
                 raise ValueError("host download unavailable")
             args["download"] = download.model_dump()
             key += "-download-" + download.package_sha256[:12]
+        retry_success_job_id = None
+        latest_reader = getattr(self.jobs, "latest_lifecycle_update", None)
+        latest = latest_reader(host_id) if callable(latest_reader) else None
+        if latest is not None and latest.actor == actor and latest.status is JobStatus.SUCCESS:
+            if (latest.args_summary.get("release_id") == release_id
+                    and latest.args_summary.get("archive_sha256") == archive_sha256):
+                verification = verify_update(
+                    {"host_id": host_id, "status": host.status.value,
+                     "telemetry": host.telemetry,
+                     "telemetry_updated_at": host.telemetry_updated_at},
+                    latest, now=self._now(),
+                )
+                if verification.state == "mismatch":
+                    retry_success_job_id = latest.job_id
+        retry_kwargs = (
+            {"retry_success_job_id": retry_success_job_id}
+            if retry_success_job_id is not None else {}
+        )
         return await self.jobs.submit(
             host_id,
             "lifecycle_update",
@@ -121,4 +142,5 @@ class HostLifecycleService:
             timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             idempotency_key=key,
             retry_terminal_failures=True,
+            **retry_kwargs,
         )

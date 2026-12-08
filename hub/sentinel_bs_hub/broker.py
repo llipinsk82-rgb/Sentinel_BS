@@ -617,7 +617,13 @@ class JobBroker:
         correlation_id: str | None = None,
         idempotency_key: str | None = None,
         retry_terminal_failures: bool = False,
+        retry_success_job_id: str | None = None,
     ) -> JobRecord:
+        if retry_success_job_id is not None and (
+            operation != "lifecycle_update" or idempotency_key is None
+            or args.get("verification_mode") != "local-v1"
+        ):
+            raise JobDispatchError("invalid_request")
         if (
             operation == "lifecycle_update"
             and args.get("verification_mode") not in {None, "local-v1"}
@@ -640,8 +646,8 @@ class JobBroker:
             except JobIdempotencyConflict as exc:
                 raise JobDispatchError("idempotency_conflict") from exc
             if existing is not None and not (
-                retry_terminal_failures
-                and existing.status in RETRYABLE_FINAL_JOB_STATUSES
+                (retry_terminal_failures and existing.status in RETRYABLE_FINAL_JOB_STATUSES)
+                or (existing.status is JobStatus.SUCCESS and existing.job_id == retry_success_job_id)
             ):
                 return existing
 
@@ -671,6 +677,7 @@ class JobBroker:
                     timeout_seconds=timeout_seconds, correlation_id=correlation_id,
                     idempotency_key=idempotency_key, request_digest=request_digest,
                     retry_terminal_failures=retry_terminal_failures,
+                    retry_success_job_id=retry_success_job_id,
                 )
             except JobIdempotencyConflict as exc:
                 raise JobDispatchError("idempotency_conflict") from exc

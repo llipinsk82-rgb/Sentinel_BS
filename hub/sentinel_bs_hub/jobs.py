@@ -244,6 +244,7 @@ class JobStore:
         request_digest: str,
         correlation_id: str | None = None,
         retry_terminal_failures: bool = False,
+        retry_success_job_id: str | None = None,
     ) -> tuple[JobRecord, bool]:
         if not idempotency_key or not request_digest:
             raise ValueError("idempotency_key and request_digest are required")
@@ -265,8 +266,9 @@ class JobStore:
                     raise JobIdempotencyConflict("idempotency_conflict")
                 existing = self._row_to_record(row)
                 if not (
-                    retry_terminal_failures
-                    and existing.status in RETRYABLE_FINAL_JOB_STATUSES
+                    (retry_terminal_failures and existing.status in RETRYABLE_FINAL_JOB_STATUSES)
+                    or (operation == "lifecycle_update" and existing.status is JobStatus.SUCCESS
+                        and existing.job_id == retry_success_job_id)
                 ):
                     return existing, False
                 # Preserve the terminal attempt as a separate historical row while

@@ -1815,3 +1815,95 @@ async def test_lifecycle_verification_metadata_stays_hub_only(tmp_path) -> None:
     args = dispatch.payload["args"]
     assert "verification_mode" not in args
     assert args["download"]["ticket"].startswith("123.")
+
+
+@pytest.mark.asyncio
+async def test_ota_owner_retry_after_success_then_confirmed_rollback(tmp_path):
+    from sentinel_bs_hub.lifecycle import HostLifecycleService
+    storage, identity, sessions, broker = _setup(tmp_path)
+    host_id = identity.host_id
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    sessions.connected.add(host_id)
+    now = datetime.now(UTC)
+    service = HostLifecycleService(storage, sessions, broker.audit, jobs=broker,
+                                   now_fn=lambda: now)
+    kwargs = dict(release_id="a"*40, archive_sha256="b"*64, actor="owner")
+    first = await service.update_host(host_id, **kwargs)
+    broker.store.transition(first.job_id, JobStatus.SUCCESS)
+    finished = broker.store.get(first.job_id)
+    now = finished.updated_at + timedelta(seconds=130)
+    storage.update_host_telemetry(host_id, telemetry={"release_id":"c"*40},
+                                  updated_at=now)
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    second = await service.update_host(host_id, **kwargs)
+    assert second.job_id != first.job_id
+    assert len(sessions.sent) == 2
+    again = await service.update_host(host_id, **kwargs)
+    assert again.job_id == second.job_id and len(sessions.sent) == 2
+    broker.store.transition(second.job_id, JobStatus.FAILED, error_code="download_failed")
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    third = await service.update_host(host_id, **kwargs)
+    assert third.job_id not in {first.job_id, second.job_id}
+    assert len(sessions.sent) == 3
+    assert (await service.update_host(host_id, **kwargs)).job_id == third.job_id
+    assert len(sessions.sent) == 3
+
+
+@pytest.mark.asyncio
+async def test_ota_success_not_retried_without_fresh_post_grace_mismatch(tmp_path):
+    from sentinel_bs_hub.lifecycle import HostLifecycleService
+    storage, identity, sessions, broker = _setup(tmp_path)
+    host_id = identity.host_id
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    sessions.connected.add(host_id)
+    now = datetime.now(UTC)
+    service = HostLifecycleService(storage, sessions, broker.audit, jobs=broker,
+                                   now_fn=lambda: now)
+    kwargs = dict(release_id="a"*40, archive_sha256="b"*64, actor="owner")
+    first = await service.update_host(host_id, **kwargs)
+    broker.store.transition(first.job_id, JobStatus.SUCCESS)
+    finished = broker.store.get(first.job_id)
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    for offset, observed, age in [(30,"c"*40,0), (130,"c"*40,70),
+                                  (130,"a"*40,0)]:
+        now = finished.updated_at + timedelta(seconds=offset)
+        storage.update_host_telemetry(host_id, telemetry={"release_id":observed},
+                                      updated_at=now-timedelta(seconds=age))
+        assert (await service.update_host(host_id, **kwargs)).job_id == first.job_id
+        assert len(sessions.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_ota_rollback_retry_keeps_exact_pinned_digest_and_rejects_stale_success(tmp_path):
+    from sentinel_bs_hub.lifecycle import HostLifecycleService
+    from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
+    storage, identity, sessions, broker = _setup(tmp_path)
+    host_id = identity.host_id
+    sessions.supports = lambda h,f: True
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    sessions.connected.add(host_id)
+    now = datetime.now(UTC)
+    service = HostLifecycleService(storage, sessions, broker.audit, jobs=broker,
+                                   now_fn=lambda: now)
+    download = LifecycleDownloadV1(origin="https://agents.example",package_sha256="c"*64,
+                                   ticket="123."+"d"*64)
+    kwargs = dict(release_id="a"*40, archive_sha256="b"*64, actor="owner", download=download)
+    first = await service.update_host(host_id, **kwargs)
+    broker.store.transition(first.job_id, JobStatus.SUCCESS)
+    finished = broker.store.get(first.job_id)
+    now = finished.updated_at + timedelta(seconds=130)
+    storage.update_host_telemetry(host_id, telemetry={"release_id":"e"*40},updated_at=now)
+    storage.set_host_status(host_id, HostStatus.ONLINE)
+    changed = download.model_copy(update={"origin":"https://different.example"})
+    with pytest.raises(JobDispatchError,match="idempotency_conflict"):
+        await service.update_host(host_id, **{**kwargs,"download":changed})
+    second = await service.update_host(host_id, **kwargs)
+    assert second.job_id != first.job_id
+    broker.store.transition(second.job_id, JobStatus.SUCCESS)
+    key="lifecycle-update-"+"a"*12+"-"+"b"*12+"-local-v1-download-"+"c"*12
+    repeated = await broker.submit(host_id,"lifecycle_update",
+        {"release_id":"a"*40,"archive_sha256":"b"*64,"verification_mode":"local-v1",
+         "download":download.model_dump()},actor="owner",timeout_seconds=420,
+        idempotency_key=key,retry_terminal_failures=True,retry_success_job_id=first.job_id)
+    assert repeated.job_id == second.job_id
+    assert len(sessions.sent) == 2
