@@ -190,3 +190,13 @@ def test_rendering_empty_lists_stays_valid_yaml() -> None:
     assert "  paths: []" in shown
     assert "services: {}" in shown
     assert parse_config_yaml(shown) == config
+
+
+def test_sudo_rule_is_visible_once_and_duplicate_has_clear_error() -> None:
+    config = parse_config_yaml("allowed_commands: [sudo, 'sudo cp']\n")
+    rendered = render_annotated_config(config)
+    assert sum(line.startswith("  - sudo  #") for line in rendered.splitlines()) == 1
+    assert parse_config_yaml(rendered) == config
+    with pytest.raises(ConfigEditorError, match="Duplicate command rule: remove the repeated entry") as error:
+        parse_config_yaml("allowed_commands: [sudo, sudo]\n")
+    assert error.value.path == "allowed_commands"
