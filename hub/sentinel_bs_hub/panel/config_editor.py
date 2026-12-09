@@ -83,7 +83,12 @@ def parse_config_yaml(raw: str) -> AgentConfigV1:
     try:
         return AgentConfigV1.model_validate({} if decoded is None else decoded)
     except ValidationError as exc:
-        raise ConfigEditorError("Invalid config", path=_validation_path(exc)) from exc
+        path = _validation_path(exc)
+        # Report the specific common operator error without exposing input or secrets.
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        if path == "allowed_commands" and errors and errors[0].get("msg") == "Value error, duplicate command rule":
+            raise ConfigEditorError("Duplicate command rule: remove the repeated entry", path=path) from exc
+        raise ConfigEditorError("Invalid config", path=path) from exc
     except (ValueError, TypeError) as exc:
         raise ConfigEditorError("Invalid config") from exc
 
@@ -168,6 +173,7 @@ _COMMAND_MENU = (
         ("rsync", "synchronizacja"), ("docker", "kontenery"), ("apt", "pakiety"),
     )),
     ("SUDO / ODDZIELNE ZEZWOLENIA", (
+        ("sudo", "UWAGA: szerokie uprawnienie; nie dodawaj ponownie, jesli juz aktywne"),
         ("sudo cp", "tylko cp, NIE dowolne sudo"),
         ("sudo mkdir", "root tworzy katalog"), ("sudo mv", "root przenosi"),
         ("sudo rm", "root USUWA"), ("sudo chown", "root zmienia wlasciciela"),
