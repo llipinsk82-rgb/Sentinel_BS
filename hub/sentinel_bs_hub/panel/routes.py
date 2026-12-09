@@ -28,7 +28,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, PROFILES, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, staged_windows_bundle_sha256, verified
+from .agent_downloads import DEFAULT_ROOT, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, staged_windows_bundle_sha256, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -887,10 +887,12 @@ def build_panel_app(
             raise HTTPException(status_code=400, detail="agent package unavailable")
         if platform == "legacy" and packages:
             raise HTTPException(status_code=400, detail="choose an agent platform")
-        profile = _one_field(fields, "profile") if "profile" in fields else "standard"
-        if platform in packages and profile not in PROFILES[platform]:
-            raise HTTPException(status_code=400, detail="unsupported installation profile")
-        if platform in packages and profile == "administrator" and fields.get("confirm_admin") != ["yes"]:
+        # New panel-managed installations use the single administrator workflow.
+        # Never silently upgrade a legacy form or an existing limited agent.
+        profile = _one_field(fields, "profile") if "profile" in fields else "administrator"
+        if platform in packages and profile != "administrator":
+            raise HTTPException(status_code=400, detail="new installations require the Administrator workflow; reload Add host")
+        if platform in packages and fields.get("confirm_admin") != ["yes"]:
             raise HTTPException(status_code=400, detail="explicit administrator confirmation required")
         if platform in packages and not await asyncio.to_thread(verified, packages[platform]):
             raise HTTPException(status_code=503, detail="agent package integrity failure")
