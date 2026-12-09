@@ -137,3 +137,15 @@ def test_linux_presets_use_signed_policy_schema(name):
     assert snap.policy_manager_compatible and snap.config_digest
     assert not config.features.script_run
     assert all(rule.access == "r" for rule in config.file_ops.paths)
+
+
+def test_explicit_linux_admin_preset_has_online_policy_and_verified_lifecycle():
+    from sentinel_bs_agent.config import ConfigManager
+    repo = Path(__file__).resolve().parents[1]
+    snapshot = ConfigManager(repo / "config/examples/linux-admin.yaml").load()
+    assert snapshot.policy_manager_compatible and snapshot.config_digest
+    assert {"heartbeat", "exec", "files", "services", "lifecycle_update"} <= set(snapshot.capabilities)
+    assert snapshot.managed_config.features.lifecycle_update
+    for name in ("linux-onboarding.yaml", "linux-standard.yaml"):
+        restricted = ConfigManager(repo / "config/examples" / name).load()
+        assert "lifecycle_update" not in restricted.capabilities
