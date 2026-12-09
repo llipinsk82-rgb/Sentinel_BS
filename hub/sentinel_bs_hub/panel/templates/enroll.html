@@ -10,7 +10,7 @@
 </header>
 {% if packages %}
 <section class="enroll-card">
-  <h2>1. Choose the operating system and permissions</h2>
+  <h2>1. Choose the operating system</h2>
   <p>Generate an installation command and a one-time enrollment token. Both expire in 10 minutes.</p>
   {% if enrollment_token and platform in packages %}
   <h2>2. Install the agent</h2>
@@ -30,18 +30,15 @@
       <option value="windows"{% if platform == "windows" %} selected{% endif %}>Windows x64</option>
       <option value="linux"{% if platform == "linux" %} selected{% endif %}>Linux x64</option>
     </select>
-    <label for="profile">Permission profile</label>
-    <select id="profile" name="profile" required>
-      <option value="standard"{% if profile == "standard" %} selected{% endif %}>Standard — bounded operations (recommended)</option>
-      <option value="monitoring"{% if profile == "monitoring" %} selected{% endif %}>Monitoring — diagnostics only</option>
-      <option value="administrator"{% if profile == "administrator" %} selected{% endif %}>Administrator — full system administration</option>
-    </select>
-    <label><input type="checkbox" name="confirm_admin" value="yes"> I explicitly approve full root (Linux) or LocalSystem (Windows) administration if Administrator is selected.</label>
-    <p class="muted">Linux Administrator uses the policy-checked root helper. Standard and Monitoring do not grant unrestricted administration.</p>
+    <input type="hidden" name="profile" value="administrator">
+    <p><strong>Administrator agent</strong> — remote administration, configuration and lifecycle management.</p>
+    <label><input type="checkbox" name="confirm_admin" value="yes" required> I explicitly authorize root administration (Linux) or LocalSystem administration (Windows) on this computer.</label>
+    <p class="muted">Install only on a computer you are authorized to administer. Existing restricted agents keep their current permissions. Linux uses the policy-checked root helper.</p>
     <button type="submit" class="button-primary">Generate install command</button>
   </form>
   <details>
     <summary>Manual downloads (fallback)</summary>
+    <p>For Windows, use Install-SentinelBS-Administrator.cmd. For Linux, use <code>sudo bash install-linux.sh administrator</code>. The installer requires local administrator approval. Other launchers are retained for legacy compatibility only.</p>
     {% for os, package in packages.items() %}
     <p><a class="button-link" href="{{ panel_base }}/enroll/download/{{ os }}">Download {{ "Windows" if os == "windows" else "Linux" }} x64</a></p>
     <p class="muted">Release {{ package.release_id[:12] }} · SHA-256 <code>{{ package.sha256 }}</code></p>
