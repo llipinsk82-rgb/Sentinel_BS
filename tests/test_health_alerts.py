@@ -100,3 +100,23 @@ def test_alerts_panel_uses_existing_hub_app(tmp_path):
         assert "/panel/alerts" in response.text
         assert "Recent unsuccessful agent updates" in response.text
         assert "fixture-job" in response.text
+
+def test_monitor_reconciles_jobs_without_suppressing_health_alerts(tmp_path, monkeypatch):
+    storage = SQLiteStorage(tmp_path / "hub.db")
+    storage.initialize()
+    audit = AuditLog(storage)
+    audit.initialize()
+    now = datetime(2026, 12, 9, tzinfo=UTC)
+    seen = []
+    def reconcile(*, now):
+        seen.append(now)
+        raise OSError("fixture failure")
+    monitor = HealthMonitor(
+        storage, audit, Registry([{
+            "host_id": "fixture", "status": "offline",
+            "last_seen_at": now - timedelta(minutes=2)
+        }]), now_fn=lambda: now, reconcile_jobs=reconcile,
+    )
+    monitor.check()
+    assert seen == [now]
+    assert [a["alert_key"] for a in monitor.active()] == ["unreachable"]

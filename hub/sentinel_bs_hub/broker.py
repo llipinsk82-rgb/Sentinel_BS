@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
@@ -26,6 +26,7 @@ from .jobs import (
     RETRYABLE_FINAL_JOB_STATUSES,
     JobIdempotencyConflict,
     JobRecord,
+    JobTransitionError,
     JobStatus,
     JobStore,
 )
@@ -452,6 +453,72 @@ class JobBroker:
                 )
                 recovered += 1
         return recovered
+
+    def reconcile_orphaned_jobs(self, *, now: datetime | None = None) -> int:
+        """Finalize lost ordinary job results conservatively, without redispatch.
+
+        Allow the execution timeout plus a reconnect/result-delivery grace.
+        Never claim that an unknown remote operation was cancelled or failed
+        remotely. Fresh progress, pending terminal writes, and legitimate
+        admission queues take precedence over age. Lifecycle/idempotent
+        jobs retain their dedicated reconciliation and verification paths.
+        """
+        now = now or datetime.now(UTC)
+        grace = timedelta(seconds=120)
+        finalized = 0
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT j.*, EXISTS(
+                    SELECT 1 FROM job_terminal_intents i
+                    WHERE i.job_id = j.job_id
+                ) AS terminal_pending,
+                (SELECT MAX(p.recorded_at) FROM job_progress p
+                 WHERE p.job_id = j.job_id) AS progress_at
+                FROM jobs j WHERE j.status IN ('queued','dispatched','running')
+                ORDER BY j.created_at, j.job_id
+                """
+            ).fetchall()
+            expired = []
+            busy_hosts = set()
+            for row in rows:
+                job = self.store._row_to_record(row)
+                task = self._terminal_retry_tasks.get(job.job_id)
+                progress_at = (
+                    datetime.fromisoformat(row["progress_at"])
+                    if row["progress_at"] else job.updated_at
+                )
+                # ACK sets updated_at when execution begins; progress can
+                # continue while a long-running operation is completing.
+                deadline = max(
+                    job.updated_at + timedelta(seconds=job.timeout_seconds),
+                    progress_at,
+                ) + grace
+                if (
+                    row["terminal_pending"] or (task is not None and not task.done())
+                    or job.operation == "lifecycle_update" or row["idempotency_key"] is not None
+                    or now < deadline
+                ):
+                    busy_hosts.add(job.host_id)
+                    continue
+                expired.append(job)
+            for job in expired:
+                if job.status in {JobStatus.QUEUED, JobStatus.DISPATCHED}:
+                    # An agent may ACK only after its execution admission
+                    # queue opens. Do not finalize waiting work while the
+                    # host has another credible in-flight operation.
+                    if job.host_id in busy_hosts:
+                        continue
+                updated, changed = self.store.transition_in_transaction(
+                    connection, job.job_id, JobStatus.FAILED,
+                    error_code="job_result_missing_outcome_unknown",
+                    duration_ms=job.duration_ms,
+                )
+                if changed:
+                    self.audit.append_in_transaction(connection, self._audit_event(updated))
+                    finalized += 1
+        return finalized
 
     def _active_disconnect_job_ids(
         self, host_id: str, *, include_idempotent: bool

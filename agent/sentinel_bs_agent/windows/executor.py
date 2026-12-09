@@ -17,7 +17,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Awaitable, Callable, Protocol
 
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
@@ -73,7 +73,9 @@ def _normalize_windows_command_result(
     if (
         argv
         and result.exit_code is not None
-        and Path(argv[0]).name.casefold() in {"robocopy", "robocopy.exe"}
+        and PureWindowsPath(argv[0]).name.casefold() in {"robocopy", "robocopy.exe"}
+        and (result.status is ExecutionStatus.SUCCESS
+             or (result.status is ExecutionStatus.FAILED and result.error_code == "exit_nonzero"))
         and 0 <= result.exit_code <= 7
     ):
         return ExecutionResult(

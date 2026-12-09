@@ -289,3 +289,16 @@ limits:
     assert MessageType.HEARTBEAT in observed
     assert MessageType.JOB_RESULT in observed
     assert observed.index(MessageType.HEARTBEAT) < observed.index(MessageType.JOB_RESULT)
+
+@pytest.mark.parametrize("status,error_code", [
+    (ExecutionStatus.TIMED_OUT, "timeout"),
+    (ExecutionStatus.FAILED, "execution_error"),
+])
+def test_robocopy_cannot_hide_non_exit_failure(status, error_code):
+    original = ExecutionResult(
+        status=status, exit_code=1, stdout="", stderr="", truncated=False,
+        duration_ms=10, error_code=error_code,
+    )
+    assert _normalize_windows_command_result(
+        [r"C:\Windows\System32\Robocopy.exe"], original
+    ) is original

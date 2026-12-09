@@ -1907,3 +1907,75 @@ async def test_ota_rollback_retry_keeps_exact_pinned_digest_and_rejects_stale_su
         idempotency_key=key,retry_terminal_failures=True,retry_success_job_id=first.job_id)
     assert repeated.job_id == second.job_id
     assert len(sessions.sent) == 2
+
+def test_reconcile_orphaned_jobs_preserves_queue_progress_and_terminal_intents(tmp_path):
+    storage, identity, sessions, broker = _setup(tmp_path)
+    now = datetime.now(UTC)
+    old = (now - timedelta(hours=3)).isoformat()
+
+    def create(status, operation="exec", key=None, stale=True):
+        job = broker.store.create(
+            host_id=identity.host_id, operation=operation,
+            args_summary={}, actor="operator:test", timeout_seconds=30,
+        )
+        with storage.connect() as connection:
+            connection.execute(
+                "UPDATE jobs SET status=?,created_at=?,updated_at=?,idempotency_key=? WHERE job_id=?",
+                (status.value, old if stale else now.isoformat(),
+                 old if stale else now.isoformat(), key, job.job_id),
+            )
+        return job.job_id
+
+    lost = create(JobStatus.RUNNING)
+    queued = create(JobStatus.DISPATCHED)
+    progress = create(JobStatus.RUNNING)
+    broker.store.append_progress(progress, sequence=1, payload={"stage":"running"}, recorded_at=now)
+    recent = create(JobStatus.RUNNING, stale=False)
+    pending = create(JobStatus.RUNNING)
+    broker._persist_terminal_intent(pending, JobStatus.SUCCESS, exit_code=0)
+    lifecycle = create(JobStatus.RUNNING, operation="lifecycle_update")
+    idempotent = create(JobStatus.RUNNING, key="stable-key")
+    assert broker.reconcile_orphaned_jobs(now=now) == 1
+    assert broker.get(lost).status is JobStatus.FAILED
+    assert broker.get(lost).error_code == "job_result_missing_outcome_unknown"
+    for jid in (queued, progress, recent, pending, lifecycle, idempotent):
+        assert broker.get(jid).status not in {JobStatus.FAILED, JobStatus.TIMED_OUT}
+    assert broker.reconcile_orphaned_jobs(now=now) == 0
+    assert len([e for e in broker.audit.recent() if e.job_id == lost]) == 1
+    assert sessions.sent == []
+    # Once the credible admission blockers complete, the old dispatched
+    # job is reconciled too. No automatic retry or cancellation is sent.
+    broker._apply_terminal_intent(pending)
+    for jid in (progress, recent, lifecycle, idempotent):
+        broker.store.transition(jid, JobStatus.SUCCESS)
+    assert broker.reconcile_orphaned_jobs(now=now) == 1
+    assert broker.get(queued).error_code == "job_result_missing_outcome_unknown"
+    assert sessions.sent == []
+
+
+def test_reconcile_orphaned_jobs_atomic_audit_and_late_result(tmp_path, monkeypatch):
+    storage, identity, sessions, broker = _setup(tmp_path)
+    now = datetime.now(UTC)
+    job = broker.store.create(
+        host_id=identity.host_id, operation="exec",
+        args_summary={}, actor="operator:test", timeout_seconds=10,
+    )
+    broker.store.transition(job.job_id, JobStatus.DISPATCHED)
+    broker.store.transition(job.job_id, JobStatus.RUNNING)
+    with storage.connect() as connection:
+        connection.execute("UPDATE jobs SET updated_at=? WHERE job_id=?",
+                           ((now-timedelta(hours=1)).isoformat(),job.job_id))
+    original = broker.audit.append_in_transaction
+    def broken(*args):
+        raise sqlite3.OperationalError("fixture audit failure")
+    monkeypatch.setattr(broker.audit,"append_in_transaction",broken)
+    with pytest.raises(sqlite3.OperationalError):
+        broker.reconcile_orphaned_jobs(now=now)
+    assert broker.get(job.job_id).status is JobStatus.RUNNING
+    monkeypatch.setattr(broker.audit,"append_in_transaction",original)
+    assert broker.reconcile_orphaned_jobs(now=now)==1
+    result=Envelope.new(MessageType.JOB_RESULT,host_id=identity.host_id,job_id=job.job_id,
+        payload=JobResultPayload(status="success",exit_code=0,stdout="late",stderr="",
+                                 truncated=False,duration_ms=10).model_dump())
+    assert broker.handle_result(result).status is JobStatus.FAILED
+    assert len([e for e in broker.audit.recent() if e.job_id==job.job_id])==1

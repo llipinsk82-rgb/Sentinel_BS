@@ -14,11 +14,12 @@ _STALE = timedelta(seconds=60)
 
 
 class HealthMonitor:
-    def __init__(self, storage, audit, registry, *, jobs=None, now_fn=None):
+    def __init__(self, storage, audit, registry, *, jobs=None, now_fn=None, reconcile_jobs=None):
         self.storage = storage
         self.audit = audit
         self.registry = registry
         self.jobs = jobs
+        self._reconcile_jobs = reconcile_jobs
         self._now = now_fn or (lambda: datetime.now(UTC))
         with storage.connect() as connection:
             connection.execute("""
@@ -41,6 +42,11 @@ class HealthMonitor:
 
     def check(self):
         now = self._now()
+        if self._reconcile_jobs is not None:
+            try:
+                self._reconcile_jobs(now=now)
+            except Exception as exc:
+                _LOG.warning("Job reconciliation failed: %s", type(exc).__name__)
         verification_hosts = getattr(self.registry, "verification_hosts", None)
         hosts = (
             verification_hosts()

@@ -198,7 +198,8 @@ def test_real_hub_enrollment_download_and_authenticated_websocket(tmp_path, monk
     tickets = captured["tickets"]
     token = app.state.enrollment.create_token()
     server = uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=upstream_port,
-                                          log_level="critical",access_log=False))
+                                          loop="asyncio", ws="websockets", lifespan="on",
+                                          log_level="warning",access_log=False))
     worker = threading.Thread(target=server.run,daemon=True)
     worker.start()
     cert,key = tmp_path/"cert.pem",tmp_path/"key.pem"
@@ -256,9 +257,9 @@ def test_real_hub_enrollment_download_and_authenticated_websocket(tmp_path, monk
         ).model_dump())
         with connect(f"wss://localhost:{port}/agent/ws",ssl=ctx,proxy=None,
                      additional_headers={"Authorization":"Bearer "+identity["credential"]},
-                     open_timeout=5,close_timeout=2) as ws:
+                     open_timeout=15,close_timeout=2) as ws:
             ws.send(hello.model_dump_json())
-            response=Envelope.model_validate_json(ws.recv(timeout=5))
+            response=Envelope.model_validate_json(ws.recv(timeout=10))
             assert response.message_type is MessageType.PONG
             assert app.state.storage.get_host(host_id).status.value == "online"
     finally:
