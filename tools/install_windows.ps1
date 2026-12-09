@@ -451,10 +451,6 @@ try {
     Start-Agent
     $previous = if ($next.id -ceq $state.active.id) { $state.previous } else { $state.active }
     Save-State ([pscustomobject]@{ active=$next; previous=$previous; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
-    if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
-        Remove-Item -LiteralPath $configBackup -Force
-    }
-    Write-Output "$Action complete: $($next.id); SCM running"
 } catch {
     try {
         Stop-Agent
@@ -485,3 +481,9 @@ try {
     } catch { throw 'Upgrade/rollback failed AND restoration failed; inspect SCM before proceeding' }
     throw
 }
+# State is committed. A failure to remove the protected backup must not roll back SCM.
+if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
+    try { Remove-Item -LiteralPath $configBackup -Force }
+    catch { Write-Warning 'Upgrade committed; protected configuration backup retained' }
+}
+Write-Output "$Action complete: $($next.id); SCM running"
