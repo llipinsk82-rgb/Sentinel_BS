@@ -150,6 +150,42 @@ try {
     Test-Agent $adminHostId -Admin
     & $installer -Action Uninstall
     if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Admin uninstall did not remove SCM registration' }
+    # Disposable Standard enrollment; exercise a profile change without changing release.
+    Remove-Item -LiteralPath (Join-Path $env:ProgramFiles 'SentinelBS') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $env:ProgramData 'SentinelBS') -Recurse -Force
+    & python (Join-Path $PSScriptRoot 'smoke_windows_enrollment.py') $db $installer $Bundle $base
+    if ($LASTEXITCODE -ne 0) { throw 'Same-release migration fixture enrollment failed' }
+    $sameBefore = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    $sameHost = (Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json).host_id
+    $sameIdentityHash = (Get-FileHash -LiteralPath $identityPath).Hash
+    $sameStateHash = (Get-FileHash -LiteralPath $statePath).Hash
+    $sameBundleHash = (Get-FileHash -LiteralPath $Bundle).Hash
+    Test-Agent $sameHost
+    $duplicateRejected = $false
+    try {
+        & $installer -Action Upgrade -Bundle $Bundle -SHA256 $sameBundleHash
+    } catch {
+        if ($_.Exception.Message -notmatch 'Release already installed') { throw }
+        $duplicateRejected = $true
+    }
+    if (-not $duplicateRejected -or (Get-FileHash -LiteralPath $statePath).Hash -ne $sameStateHash) {
+        throw 'Ordinary duplicate upgrade was not rejected safely'
+    }
+    & $installer -Action Upgrade -Admin -Bundle $Bundle -SHA256 $sameBundleHash
+    $sameAfter = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+    if ($sameAfter.active.id -ne $sameBefore.active.id -or
+        $sameAfter.active.manifest -ne $sameBefore.active.manifest -or
+        $null -ne $sameAfter.previous -or
+        -not $sameAfter.admin -or $sameAfter.account -ne 'LocalSystem' -or
+        $service.StartName -ne 'LocalSystem' -or
+        (Get-FileHash -LiteralPath $identityPath).Hash -ne $sameIdentityHash) {
+        throw 'Same-release Admin migration changed release history or identity'
+    }
+    Test-Agent $sameHost -Admin
+    Write-Output 'Same-release local Admin migration and duplicate rejection: PASS'
+    & $installer -Action Uninstall
+    if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { throw 'Same-release migration uninstall failed' }
     # Monitoring must never run as LocalSystem or advertise mutating capabilities.
     Remove-Item -LiteralPath (Join-Path $env:ProgramFiles 'SentinelBS') -Recurse -Force
     Remove-Item -LiteralPath (Join-Path $env:ProgramData 'SentinelBS') -Recurse -Force
