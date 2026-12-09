@@ -230,7 +230,13 @@ function Stage-Release {
         }
         $target = Join-Path $Releases $record.id
         if (Test-Path -LiteralPath $target) {
-            if (-not $ExpectedReleaseId -or $Action -ne 'Upgrade' -or $record.id -eq $state.active.id) {
+            # Explicit local administrator migration may reuse only the exact active bundle.
+            # Ordinary upgrades, including OTA, must still reject the active release.
+            $sameReleasePromotion = ($Action -eq 'Upgrade' -and $Admin -and
+                $ExistingAccount -eq $VirtualAccount -and $record.id -ceq $state.active.id -and
+                $record.manifest -eq $state.active.manifest)
+            if (-not $sameReleasePromotion -and
+                (-not $ExpectedReleaseId -or $Action -ne 'Upgrade' -or $record.id -eq $state.active.id)) {
                 throw 'Release already installed; use Rollback where applicable'
             }
             # Retry a previously staged exact bundle, never overwrite another release.
@@ -443,7 +449,8 @@ try {
     }
     Set-AgentRecovery
     Start-Agent
-    Save-State ([pscustomobject]@{ active=$next; previous=$state.active; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
+    $previous = if ($next.id -ceq $state.active.id) { $state.previous } else { $state.active }
+    Save-State ([pscustomobject]@{ active=$next; previous=$previous; ws=$state.ws; sid=$sid; account=$Account; admin=($Account -eq 'LocalSystem') })
     if ($configBackup -and (Test-Path -LiteralPath $configBackup)) {
         Remove-Item -LiteralPath $configBackup -Force
     }
@@ -464,6 +471,7 @@ try {
             Copy-Item -LiteralPath $configBackup -Destination $ConfigPath -Force
             Set-PrivateAcl $ConfigPath $ExistingSid 'Read'
             Set-PrivateAcl $App $ExistingSid
+            Set-PrivateAcl (Join-Path $Releases $state.active.id) $ExistingSid
             Set-PrivateAcl $Data $ExistingSid
             foreach ($dir in @('logs','workspace')) {
                 Set-PrivateAcl (Join-Path $Data $dir) $ExistingSid 'Modify'
