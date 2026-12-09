@@ -145,3 +145,125 @@ def test_real_direct_tls_and_authenticated_routes(tmp_path):
         upstream.shutdown()
         upstream.server_close()
         worker.join(timeout=3)
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("nginx") or not shutil.which("openssl"),
+                    reason="requires Linux Nginx and OpenSSL")
+def test_real_hub_enrollment_download_and_authenticated_websocket(tmp_path, monkeypatch):
+    """No production services, credentials or database; real Hub and TLS proxy."""
+    import hashlib
+    import json
+    import time
+    import urllib.request
+    import urllib.error
+    import uvicorn
+    from websockets.sync.client import connect
+    import sentinel_bs_hub.app as hub_app
+    from sentinel_bs_hub.panel.auth import PanelAuthSettings
+    from sentinel_bs_hub.storage import SQLiteStorage
+    from sentinel_bs_hub.panel.agent_downloads import (
+        build_download_router, load_packages, PLATFORMS,
+    )
+    from sentinel_bs_shared.protocol import Envelope, HelloPayload, MessageType
+
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            return sock.getsockname()[1]
+    port, upstream_port = free_port(), free_port()
+    while upstream_port == port:
+        upstream_port = free_port()
+    root = tmp_path/"catalog"
+    root.mkdir()
+    release = "a"*40
+    hashes = {}
+    for platform,suffix in PLATFORMS.items():
+        payload = ("isolated package "+platform).encode()
+        (root/f"sentinel-bs-{release[:12]}-{suffix}").write_bytes(payload)
+        hashes[platform] = hashlib.sha256(payload).hexdigest()
+    (root/"catalog.json").write_text(json.dumps({
+        "release_id":release,"origin":f"https://localhost:{port}","sha256":hashes,
+    }))
+    packages = load_packages(root)
+    assert set(packages) == {"linux","windows"}
+    captured = {}
+    def isolated_router(tickets):
+        captured["tickets"] = tickets
+        return build_download_router(tickets, root=root)
+    monkeypatch.setattr(hub_app,"build_download_router",isolated_router)
+    app = hub_app.create_app(storage=SQLiteStorage(tmp_path/"test-hub.db"),
+        panel_auth_settings=PanelAuthSettings.from_values(
+            mode="cloudflare-access",trusted_proxy_cidrs="127.0.0.1/32",
+            team_domain="https://fixture.cloudflareaccess.com",audience="fixture"))
+    tickets = captured["tickets"]
+    token = app.state.enrollment.create_token()
+    server = uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=upstream_port,
+                                          log_level="critical",access_log=False))
+    worker = threading.Thread(target=server.run,daemon=True)
+    worker.start()
+    cert,key = tmp_path/"cert.pem",tmp_path/"key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                    "-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost",
+                    "-keyout",str(key),"-out",str(cert)],check=True,capture_output=True)
+    config = tmp_path/"nginx.conf"
+    fragment = render(**options(hostname="localhost",upstream="127.0.0.1",
+        upstream_port=upstream_port,cert=str(cert),key=str(key),test_port=port))
+    config.write_text("worker_processes 1;\n" + f"pid {tmp_path}/nginx.pid;\nerror_log {tmp_path}/error.log;\n"
+        + "events { worker_connections 128; }\nhttp {\n"
+        + f"client_body_temp_path {tmp_path}/body; proxy_temp_path {tmp_path}/proxy;\n"
+        + fragment + "\n}\n")
+    command = ["nginx","-p",str(tmp_path),"-c",str(config)]
+    running = False
+    try:
+        deadline = time.monotonic()+10
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert server.started
+        subprocess.run(command+["-t"],check=True,capture_output=True)
+        subprocess.run(command,check=True,capture_output=True)
+        running = True
+        ctx = ssl.create_default_context(cafile=str(cert))
+        def request(path,body=None,headers=None):
+            req=urllib.request.Request(f"https://localhost:{port}"+path,
+                data=body,headers=headers or {})
+            try:
+                with urllib.request.urlopen(req,context=ctx,timeout=5) as resp:
+                    return resp.status,resp.read()
+            except urllib.error.HTTPError as err:
+                return err.code,err.read()
+        for platform,package in packages.items():
+            path="/api/agent-download/"+platform
+            assert request(path)[0]==401
+            assert request(path,headers={"Authorization":"Bearer 1."+"0"*64})[0]==403
+            status,payload=request(path,headers={"Authorization":"Bearer "+tickets.issue(package)})
+            assert status==200
+            assert hashlib.sha256(payload).hexdigest()==package.sha256
+        assert request("/panel/")[0]==404
+        assert request("/api/hosts")[0]==404
+        assert request("/mcp")[0]==404
+        assert request("/api/enroll",json.dumps({
+            "token":"invalid","hostname":"fixture","agent_version":"0.1.0",
+        }).encode(),{"Content-Type":"application/json"})[0]==401
+        data=json.dumps({"token":token,"hostname":"fixture","agent_version":"0.1.0"}).encode()
+        status,body=request("/api/enroll",data,{"Content-Type":"application/json"})
+        assert status==201
+        identity=json.loads(body)
+        assert request("/api/enroll",data,{"Content-Type":"application/json"})[0]==401
+        host_id=identity["host_id"]
+        hello=Envelope.new(MessageType.HELLO,host_id=host_id,payload=HelloPayload(
+            hostname="fixture",agent_version="0.1.0",capabilities=["heartbeat"],
+            capabilities_hash="fixture",config_revision=1,
+        ).model_dump())
+        with connect(f"wss://localhost:{port}/agent/ws",ssl=ctx,proxy=None,
+                     additional_headers={"Authorization":"Bearer "+identity["credential"]},
+                     open_timeout=5,close_timeout=2) as ws:
+            ws.send(hello.model_dump_json())
+            response=Envelope.model_validate_json(ws.recv(timeout=5))
+            assert response.message_type is MessageType.PONG
+            assert app.state.storage.get_host(host_id).status.value == "online"
+    finally:
+        if running:
+            subprocess.run(command+["-s","quit"],check=True,capture_output=True)
+        server.should_exit=True
+        worker.join(timeout=10)
+        assert not worker.is_alive()
