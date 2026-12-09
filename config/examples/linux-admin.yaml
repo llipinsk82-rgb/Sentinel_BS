@@ -32,6 +32,7 @@ features:
   services: true
   git: false
   script_run: false
+  lifecycle_update: true  # Verified, policy-checked OTA for explicitly authorized new installations.
 limits:
   max_timeout_seconds: 600
   max_parallel_jobs: 1
