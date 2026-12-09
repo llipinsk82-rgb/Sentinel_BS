@@ -555,7 +555,7 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     assert packages[platform].name in download.headers["content-disposition"]
     assert issuer.ttls == []
     result = client.post("/enroll", data={
-        "platform": platform, "enrollment_csrf_token": _enrollment_csrf(page.text),
+        "platform": platform, "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
     })
     assert result.status_code == 200
     assert result.text.count(issuer.token) == 1
@@ -575,29 +575,30 @@ def test_universal_enrollment_and_owner_download(agent_catalog, platform):
     if platform == "linux":
         assert command.index("curl ") < command.index("sha256sum -c -") < command.index("tar -xzf") < command.index("install-linux.sh")
     else:
-        assert command.index("Invoke-WebRequest") < command.index("ComputeHash") < command.index("ExtractToDirectory") < command.index("Install-SentinelBS.cmd")
+        assert command.index("Invoke-WebRequest") < command.index("ComputeHash") < command.index("ExtractToDirectory") < command.index("Install-SentinelBS-Administrator.cmd")
     assert result.headers["cache-control"] == "no-store"
     assert issuer.ttls == [600]
 
 
-@pytest.mark.parametrize("platform,profile,expected", [
-    ("linux","monitoring","install-linux.sh\" monitoring"),
-    ("linux","standard","install-linux.sh\" standard"),
-    ("linux","administrator",'install-linux.sh" administrator'),
-    ("windows","monitoring","Install-SentinelBS-Monitoring.cmd"),
-    ("windows","standard","Install-SentinelBS.cmd"),
-    ("windows","administrator","Install-SentinelBS-Administrator.cmd"),
+@pytest.mark.parametrize("platform,expected", [
+    ("linux", 'install-linux.sh" administrator'),
+    ("windows", "Install-SentinelBS-Administrator.cmd"),
 ])
-def test_install_profile_selection(agent_catalog, platform, profile, expected):
+def test_single_admin_installation_requires_confirmation(agent_catalog, platform, expected):
     root, _ = agent_catalog
     client, issuer = _enroll_client(agent_download_root=root)
     page = client.get("/enroll")
-    data = {"platform": platform, "profile": profile,
+    assert 'name="profile" value="administrator"' in page.text
+    assert '<select id="profile"' not in page.text
+    assert 'name="confirm_admin" value="yes" required' in page.text
+    data = {"platform": platform, "profile": "administrator",
             "enrollment_csrf_token": _enrollment_csrf(page.text)}
-    if profile == "administrator":
-        assert client.post("/enroll", data=data).status_code == 400
-        assert issuer.ttls == []
-        data["confirm_admin"] = "yes"
+    assert client.post("/enroll", data=data).status_code == 400
+    assert issuer.ttls == []
+    data["confirm_admin"] = "yes"
+    for profile in ("monitoring", "standard"):
+        assert client.post("/enroll", data=data | {"profile": profile}).status_code == 400
+    assert issuer.ttls == []
     response = client.post("/enroll", data=data)
     assert response.status_code == 200
     assert expected in html.unescape(response.text)
@@ -627,7 +628,7 @@ def test_download_ticket_owner_to_machine_endpoint(agent_catalog, monkeypatch):
     panel, issuer = _enroll_client(agent_download_root=root, download_tickets=tickets)
     page = panel.get("/enroll")
     result = panel.post("/enroll", data={
-        "platform": "linux", "enrollment_csrf_token": _enrollment_csrf(page.text),
+        "platform": "linux", "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
     })
     assert result.status_code == 200
     command = html.unescape(re.search(
@@ -689,7 +690,7 @@ def test_linux_copy_command_rejects_tampered_package_before_extraction(agent_cat
     client, issuer = _enroll_client(agent_download_root=root)
     page = client.get("/enroll")
     result = client.post("/enroll", data={
-        "platform": "linux", "enrollment_csrf_token": _enrollment_csrf(page.text),
+        "platform": "linux", "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
     })
     assert result.status_code == 200
     command = html.unescape(re.search(
@@ -737,7 +738,7 @@ def test_windows_copy_command_download_verify_extract_and_cleanup(agent_catalog)
     root, packages = agent_catalog
     package = packages["windows"]
     with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("Install-SentinelBS.cmd", '@echo off\r\n> "%FIXTURE_MARKER%" echo called\r\nexit /b 0\r\n')
+        archive.writestr("Install-SentinelBS-Administrator.cmd", '@echo off\r\n> "%FIXTURE_MARKER%" echo called\r\nexit /b 0\r\n')
     catalog = root / "catalog.json"
     doc = json.loads(catalog.read_text(encoding="utf-8"))
     doc["sha256"]["windows"] = hashlib.sha256(package.read_bytes()).hexdigest()
@@ -745,7 +746,7 @@ def test_windows_copy_command_download_verify_extract_and_cleanup(agent_catalog)
     panel, issuer = _enroll_client(agent_download_root=root)
     page = panel.get("/enroll")
     result = panel.post("/enroll", data={
-        "platform": "windows", "enrollment_csrf_token": _enrollment_csrf(page.text),
+        "platform": "windows", "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
     })
     assert result.status_code == 200
     command = html.unescape(re.search(
@@ -796,7 +797,7 @@ def test_invalid_platform_never_mints_token(agent_catalog, platform):
     client, issuer = _enroll_client(agent_download_root=root)
     csrf = _enrollment_csrf(client.get("/enroll").text)
     result = client.post("/enroll", data={
-        "platform": platform, "enrollment_csrf_token": csrf,
+        "platform": platform, "confirm_admin": "yes", "enrollment_csrf_token": csrf,
     })
     assert result.status_code == 400
     assert issuer.ttls == []
@@ -814,7 +815,7 @@ def test_agent_download_access_and_integrity(agent_catalog):
     assert owner.get("/enroll/download/nope").status_code == 404
     csrf = _enrollment_csrf(owner.get("/enroll").text)
     assert owner.post("/enroll", data={
-        "platform": "windows", "enrollment_csrf_token": csrf,
+        "platform": "windows", "confirm_admin": "yes", "enrollment_csrf_token": csrf,
     }).status_code == 503
     assert issuer.ttls == []
 
@@ -825,7 +826,7 @@ def test_unpublished_package_fails_closed(tmp_path):
     assert "Agent downloads unavailable" in page.text
     assert owner.get("/enroll/download/windows").status_code == 404
     assert owner.post("/enroll", data={
-        "platform": "windows", "enrollment_csrf_token": _enrollment_csrf(page.text),
+        "platform": "windows", "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
     }).status_code == 400
     assert issuer.ttls == []
 
@@ -868,7 +869,7 @@ def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
         for platform in ("windows", "linux"):
             page = client.get("/fixture-owner-panel/enroll")
             issued = client.post("/fixture-owner-panel/enroll", data={
-                "platform": platform, "enrollment_csrf_token": _enrollment_csrf(page.text),
+                "platform": platform, "confirm_admin": "yes", "enrollment_csrf_token": _enrollment_csrf(page.text),
             }, headers={"Origin": "https://hub.example"})
             assert issued.status_code == 200
             match = re.search(r'<pre class="enroll-token"><code>([^<]+)</code></pre>', issued.text)
