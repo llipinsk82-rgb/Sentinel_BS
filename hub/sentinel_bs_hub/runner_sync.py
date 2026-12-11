@@ -25,6 +25,87 @@ PAGE_SIZE = 48
 CONFIG = Path("/etc/sentinel-bs/project-runners.json")
 
 
+
+def _read_runner_file(path, limit):
+    """Read a bounded regular file through a non-following native handle."""
+    import os
+    import stat
+
+    def read_fd(fd):
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise ValueError("invalid runner file")
+            data = f.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("runner file too large")
+        return data
+
+    if os.name != "nt":
+        # Protect intermediate directories as well as the last component.
+        from pathlib import PurePosixPath
+        parts = PurePosixPath(path).parts
+        if not parts or parts[0] != "/" or ".." in parts or len(parts) < 2:
+            raise ValueError("invalid runner path")
+        directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in parts[1:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        return read_fd(fd)
+
+    # OPEN_REPARSE_POINT prevents following a leaf reparse point. Check the
+    # actual opened handle, including the normalized final path, before reading.
+    # Share delete permits the producer's atomic state-file replacement.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    import ntpath
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.GetFileType.argtypes = [wintypes.HANDLE]
+    k.GetFileType.restype = wintypes.DWORD
+    k.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    k.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    k.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.CloseHandle.restype = wintypes.BOOL
+
+    class AttributeTag(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+
+    wanted = ntpath.normcase(ntpath.normpath(os.fspath(path)))
+    handle = k.CreateFileW(os.fspath(path), 0x80000000, 7, None, 3, 0x00200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise OSError("runner file open failed")
+    try:
+        tag = AttributeTag()
+        if k.GetFileType(handle) != 1 or not k.GetFileInformationByHandleEx(handle, 9, ctypes.byref(tag), ctypes.sizeof(tag)):
+            raise OSError("runner file metadata unavailable")
+        if tag.attributes & (0x400 | 0x10):
+            raise OSError("runner file is reparse point or directory")
+        buf = ctypes.create_unicode_buffer(32768)
+        n = k.GetFinalPathNameByHandleW(handle, buf, len(buf), 0)
+        if not 0 < n < len(buf):
+            raise OSError("runner file path unavailable")
+        final = buf.value
+        if not final.startswith("\\\\?\\") or ntpath.normcase(ntpath.normpath(final[4:])) != wanted:
+            raise OSError("runner file path changed")
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        handle = None
+        return read_fd(fd)
+    finally:
+        if handle is not None:
+            k.CloseHandle(handle)
+
+
 def collect_snapshot(path, plan_digest, mapping, adapter):
     """This function executes on the registered host; output is structural only."""
     import json
@@ -36,16 +117,7 @@ def collect_snapshot(path, plan_digest, mapping, adapter):
     errors_allowed = {"model_replacement_transport_error", "model_output_token_limit", "budget_exhausted", "diagnostics_unavailable", "test_failed", "build_failed", "timeout", "transport_error", "coding_failed", "unknown"}
     def fail():
         raise ValueError("invalid runner snapshot")
-    # Never read a symlink/device or an oversized file. One open gives a coherent
-    # snapshot of an atomically replaced runner file.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as f:
-        info = os.fstat(f.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
-            fail()
-        raw = f.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        fail()
+    raw = _read_runner_file(path, 1024 * 1024)
     state = json.loads(raw)
     if not isinstance(state, dict) or state.get("plan_sha256") != plan_digest:
         fail()
@@ -126,13 +198,8 @@ def collect_snapshot(path, plan_digest, mapping, adapter):
             for trace in traces:
                 if not re.fullmatch(r"trace-[a-f0-9]{32}\.jsonl", trace.name):
                     fail()
-                fd = os.open(trace, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as f:
-                    st = os.fstat(f.fileno())
-                    if not stat.S_ISREG(st.st_mode) or st.st_size > 2 * 1024 * 1024:
-                        fail()
-                    # Only fully written lines in an append-only trace.
-                    data = f.read(2 * 1024 * 1024 + 1)
+                # Only fully written lines in an append-only trace.
+                data = _read_runner_file(trace, 2 * 1024 * 1024)
                 total_bytes += len(data)
                 if len(data) > 2 * 1024 * 1024 or total_bytes > 16 * 1024 * 1024:
                     fail()
@@ -206,13 +273,27 @@ def _snapshot_digest(snapshot):
 
 
 def validate_source(source):
-    if not isinstance(source, dict) or set(source) != {"project_id", "runner_id", "host_id", "path", "plan_sha256", "tasks", "adapter"}:
+    required = {"project_id", "runner_id", "host_id", "path", "plan_sha256", "tasks", "adapter"}
+    if not isinstance(source, dict) or not required <= set(source) or set(source) - required - {"collector_python"}:
         raise ValueError("invalid runner source")
     for key in ("project_id", "runner_id", "host_id"):
         if validate_id(source[key]) == "UNKNOWN":
             raise ValueError("known source required")
+    from pathlib import PurePosixPath, PureWindowsPath
     path = source["path"]
-    if not isinstance(path, str) or not path.startswith("/") or len(path) > 512 or ".." in Path(path).parts or not re.fullmatch(r"/[A-Za-z0-9_./-]+", path):
+    def windows_path(value):
+        if not isinstance(value, str) or not 3 < len(value) <= 512:
+            return False
+        if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_. \\\\-]+", value):
+            return False
+        parts = PureWindowsPath(value).parts
+        return all(p not in {".", ".."} and not p.endswith((" ", ".")) and not PureWindowsPath(p).is_reserved()
+                   for p in parts[1:])
+    if "collector_python" in source:
+        exe = source["collector_python"]
+        if not windows_path(path) or not windows_path(exe) or PureWindowsPath(exe).name.lower() != "python.exe":
+            raise ValueError("invalid Windows runner source or interpreter")
+    elif not isinstance(path, str) or not path.startswith("/") or len(path) > 512 or ".." in PurePosixPath(path).parts or not re.fullmatch(r"/[A-Za-z0-9_./-]+", path):
         raise ValueError("invalid source path")
     if not isinstance(source["plan_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", source["plan_sha256"]):
         raise ValueError("invalid pinned plan")
@@ -486,8 +567,15 @@ class RunnerSync:
             # Fixed collector code. Existing agent policy and broker govern dispatch.
             # No raw runner file or arbitrary source strings enter Hub job results.
             args = [source[k] for k in ("path", "plan_sha256", "tasks", "adapter")] + [known, offset, digest]
-            script = inspect.getsource(collect_snapshot) + "\n" + inspect.getsource(collect_page) + "\nimport json\ntry:\n print(json.dumps(collect_page(" + ", ".join(repr(v) for v in args) + "), separators=(',', ':')))\nexcept Exception:\n raise SystemExit(2)\n"
-            job = await self.tools.host_exec(source["host_id"], ["sudo", "-n", "python3", "-B", "-c", script], timeout_seconds=20)
+            script = inspect.getsource(_read_runner_file) + "\n" + inspect.getsource(collect_snapshot) + "\n" + inspect.getsource(collect_page) + "\nimport json\ntry:\n print(json.dumps(collect_page(" + ", ".join(repr(v) for v in args) + "), separators=(',', ':')))\nexcept Exception:\n raise SystemExit(2)\n"
+            if "collector_python" in source:
+                import subprocess
+                argv = [source["collector_python"], "-I", "-B", "-c", script]
+                if len(subprocess.list2cmdline(argv)) >= 32000:
+                    raise ValueError("Windows collector command too long")
+            else:
+                argv = ["sudo", "-n", "python3", "-B", "-c", script]
+            job = await self.tools.host_exec(source["host_id"], argv, timeout_seconds=20)
             for _ in range(40):
                 result = self.tools.job_get(job["job_id"])
                 if result["status"] not in {"queued", "dispatched", "running"}:

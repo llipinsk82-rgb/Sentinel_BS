@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,9 +32,12 @@ def memory(tmp_path):
 
 @pytest.fixture
 def source(tmp_path):
-    return {"project_id": "FRANEK", "runner_id": "STAGE-G", "host_id": "host-franek",
-            "path": str(tmp_path / "state.json"), "plan_sha256": "a"*64,
-            "tasks": {TASK1: "FR-121", TASK2: "FR-122"}, "adapter": "franek_state_v1"}
+    result = {"project_id": "FRANEK", "runner_id": "STAGE-G", "host_id": "host-franek",
+              "path": str(tmp_path.resolve() / "state.json"), "plan_sha256": "a"*64,
+              "tasks": {TASK1: "FR-121", TASK2: "FR-122"}, "adapter": "franek_state_v1"}
+    if os.name == "nt":
+        result["collector_python"] = sys.executable
+    return result
 
 
 def write_state(source):
@@ -142,9 +147,23 @@ def test_invalid_source_plan_and_untrusted_rows(memory,source):
     p.unlink()
     target=p.with_name("target")
     target.write_text("{}")
-    p.symlink_to(target)
-    with pytest.raises(OSError):
-        capture(source)
+    try:
+        p.symlink_to(target)
+    except OSError:
+        if os.name != "nt":
+            raise
+        import subprocess
+        original_dir = p.parent / "real-directory"
+        original_dir.mkdir()
+        (original_dir / "state.json").write_text("{}")
+        junction = p.parent / "junction"
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(junction), str(original_dir)],
+                       capture_output=True, check=True)
+        with pytest.raises(OSError):
+            capture({**source, "path": str(junction / "state.json")})
+    else:
+        with pytest.raises(OSError):
+            capture(source)
     with pytest.raises(ValueError):
         validate_source({**source,"path":"/tmp/../secret"})
 
@@ -155,10 +174,14 @@ def test_generic_project_and_poll_integration(memory,source):
     p.write_text(json.dumps({"version":1,"plan_sha256":source["plan_sha256"],"operations":[{"task_id":"capture","runner_status":"completed","checks":["test"],"reason":SECRET}]}))
     class FakeTool:
         async def host_exec(self,host_id,argv,timeout_seconds):
-            assert host_id==generic["host_id"] and argv[:5]==["sudo","-n","python3","-B","-c"]
+            assert host_id==generic["host_id"]
+            if os.name == "nt":
+                assert argv[:4]==[generic["collector_python"],"-I","-B","-c"]
+            else:
+                assert argv[:5]==["sudo","-n","python3","-B","-c"]
             import subprocess
             import sys
-            result=subprocess.run([sys.executable,"-B","-c",argv[5]],capture_output=True,text=True,check=True)
+            result=subprocess.run([sys.executable,"-B","-c",argv[-1]],capture_output=True,text=True,check=True)
             self.result={"job_id":"job","status":"success","exit_code":0,"stdout":result.stdout,"truncated":False}
             return self.result
         def job_get(self,job_id):
@@ -235,3 +258,35 @@ def test_unregistered_task_with_null_stage_rejected(memory,source):
     with pytest.raises(ValueError):
         record_snapshot(memory.storage,source,snap)
     assert runner_history(memory.storage,"FRANEK")["runner_operations"]==[]
+
+
+def test_windows_source_validation():
+    source = {"project_id":"RESCUE", "runner_id":"WIN-RUNNER", "host_id":"DELL",
+              "path":r"D:\BlackServ Rescue\state.json", "collector_python":r"C:\Program Files\SentinelBS\runtime\python.exe",
+              "plan_sha256":"a"*64,"tasks":{"task":"USB-01"},"adapter":"snapshot_v1"}
+    assert validate_source(source) == source
+    for path in (r"\\server\share\state.json", r"D:\..\secret", r"D:\state.json:stream",
+                 r"D:\NUL", r"D:\folder.\file.json", r"D:relative.json"):
+        with pytest.raises(ValueError):
+            validate_source({**source,"path":path})
+    with pytest.raises(ValueError):
+        validate_source({**source,"collector_python":r"D:\cmd.exe"})
+
+
+def test_read_runner_file_rejects_parent_link_and_oversize(tmp_path):
+    from sentinel_bs_hub.runner_sync import _read_runner_file
+    directory=tmp_path.resolve()/"real"
+    directory.mkdir()
+    data=directory/"state.json"
+    data.write_bytes(b"{}")
+    assert _read_runner_file(data, 2)==b"{}"
+    with pytest.raises(ValueError):
+        _read_runner_file(data, 1)
+    link=tmp_path.resolve()/"linked"
+    if os.name == "nt":
+        import subprocess
+        subprocess.run(["cmd.exe","/c","mklink","/J",str(link),str(directory)],check=True,capture_output=True)
+    else:
+        link.symlink_to(directory,target_is_directory=True)
+    with pytest.raises(OSError):
+        _read_runner_file(link/"state.json", 100)
