@@ -655,6 +655,7 @@ def build_panel_app(
         )
         fleet_target = running_release_id()
         fleet_candidates = 0
+        fleet_blocked_hosts: list[tuple[str, str]] = []
         if (
             owner
             and fleet_target is not None
@@ -673,15 +674,22 @@ def build_panel_app(
                 package = packages.get(platform)
                 capabilities = raw_host.get("capabilities")
                 observed = telemetry.get("release_id") if isinstance(telemetry, dict) else None
-                if (
-                    raw_host.get("status") == "online"
-                    and isinstance(capabilities, list)
-                    and "lifecycle_update" in capabilities
-                    and observed != fleet_target
-                    and package is not None
-                    and package.release_id == fleet_target
-                    and app.state.lifecycle_service.supports_download(raw_host["host_id"])
-                ):
+                status = raw_host.get("status")
+                if status in {"disabled", "revoked"}:
+                    continue
+                reason = None
+                if status != "online":
+                    reason = "Agent offline"
+                elif not isinstance(capabilities, list) or "lifecycle_update" not in capabilities:
+                    reason = "Agent does not advertise OTA support"
+                elif package is None or package.release_id != fleet_target:
+                    reason = "Matching release package unavailable"
+                elif not app.state.lifecycle_service.supports_download(raw_host["host_id"]):
+                    reason = "Verified download unavailable"
+                if reason is not None:
+                    name = str(raw_host.get("label") or raw_host.get("hostname") or raw_host["host_id"])
+                    fleet_blocked_hosts.append((name, reason))
+                elif observed != fleet_target:
                     fleet_candidates += 1
         fleet_running = any(
             not task.done() for task in app.state.fleet_update_tasks
@@ -694,6 +702,7 @@ def build_panel_app(
             "nav_policy_features": trusted_features,
             "fleet_can_update": fleet_candidates > 0 and not fleet_running,
             "fleet_candidate_count": fleet_candidates,
+            "fleet_blocked_hosts": fleet_blocked_hosts,
             "fleet_running": fleet_running,
             "fleet_release_id": fleet_target,
             "fleet_csrf_token": (
