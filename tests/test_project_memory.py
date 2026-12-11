@@ -6,6 +6,7 @@ import pytest
 
 from sentinel_bs_hub.project_memory import ProjectMemory, normalize_context
 from sentinel_bs_hub.jobs import JobStore, JobStatus
+from sentinel_bs_hub.audit import AuditLog
 from sentinel_bs_hub.storage import SQLiteStorage
 
 
@@ -15,6 +16,7 @@ def store(tmp_path):
     storage.initialize()
     jobs = JobStore(storage)
     jobs.initialize()
+    AuditLog(storage).initialize()
     return jobs
 
 
@@ -85,3 +87,36 @@ def test_unknown_outcome_and_filter_validation(store):
         memory.history("FRANEK", since="2026-12-11")
     with pytest.raises(ValueError):
         memory.history("FRANEK", cursor=True)
+
+
+def test_stage_verification_requires_explicit_complete_evidence(store):
+    memory = ProjectMemory(store.storage)
+    ok = add(store, "FRANEK", "FR-120")
+    fail = add(store, "FRANEK", "FR-120", JobStatus.FAILED, "policy_denied")
+    other = add(store, "OTHER", "FR-120")
+    def review(results):
+        return memory.record_verification(
+            project_id="FRANEK", stage_id="FR-120", plan_revision="a" * 40,
+            expected_criteria=["TEST-1", "TEST-2"], results=results, actor="test-verifier"
+        )
+    one = {"criterion_id": "TEST-1", "outcome": "PASS", "operation_ids": [ok]}
+    assert review([one])["stage_status"] == "UNKNOWN"
+    with pytest.raises(ValueError, match="different project"):
+        review([{"criterion_id": "TEST-1", "outcome": "PASS", "operation_ids": [other]}])
+    with pytest.raises(ValueError, match="unknown evidence"):
+        review([{"criterion_id": "TEST-1", "outcome": "PASS", "operation_ids": ["not-found"]}])
+    bad = {"criterion_id": "TEST-2", "outcome": "PASS", "operation_ids": [fail]}
+    assert review([one, bad])["stage_status"] == "UNKNOWN"
+    confirmed_fail = {**bad, "outcome": "FAIL"}
+    assert review([one, confirmed_fail])["stage_status"] == "FAIL"
+    second = add(store, "FRANEK", "FR-120")
+    verified = review([one, {"criterion_id": "TEST-2", "outcome": "PASS", "operation_ids": [second]}])
+    assert verified["stage_status"] == "PASS"
+    cp = ProjectMemory(SQLiteStorage(store.storage.path)).checkpoint("FRANEK")
+    assert cp["last_verified_stage"] == "FR-120"
+    assert cp["stage_status"] == "PASS"
+    assert cp["last_verified_stage_record"]["verification_id"] == verified["verification_id"]
+    assert len(memory.verifications("FRANEK", stage_id="FR-120")["verifications"]) == 4
+    add(store, "FRANEK", "FR-120")
+    assert memory.checkpoint("FRANEK")["stage_status"] == "UNKNOWN"
+    assert memory.checkpoint("FRANEK")["last_verified_stage"] == "FR-120"
