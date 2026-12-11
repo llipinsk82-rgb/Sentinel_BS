@@ -5,7 +5,7 @@ from typing import Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import StrictInt
+from pydantic import BaseModel, ConfigDict, StrictInt
 
 from .mcp_tools import MCPToolService
 
@@ -16,6 +16,13 @@ DEFAULT_MCP_ALLOWED_ORIGINS = [
     "http://localhost:*",
     "http://[::1]:*",
 ]
+
+
+class ProjectCriterionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    criterion_id: str
+    outcome: Literal["PASS", "FAIL", "UNKNOWN"]
+    operation_ids: list[str]
 
 
 def build_mcp_server(
@@ -234,7 +241,7 @@ def build_mcp_server(
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def project_memory(
-        action: Literal["checkpoint", "history", "operation"] = "checkpoint",
+        action: Literal["checkpoint", "history", "operation", "verifications"] = "checkpoint",
         project_id: str | None = None,
         operation_id: str | None = None,
         stage_id: str | None = None,
@@ -257,6 +264,25 @@ def build_mcp_server(
             stage_id=stage_id, task_id=task_id, host_id=host_id,
             since=since, until=until, execution_status=execution_status,
             failures_only=failures_only, cursor=cursor, limit=limit,
+        )
+
+    @mcp.tool()
+    def project_verify_stage(
+        project_id: str,
+        stage_id: str,
+        plan_revision: str,
+        expected_criteria: list[str],
+        results: list[ProjectCriterionResult],
+    ) -> dict[str, object]:
+        """Requires sentinel:write. Record a verifier review of canonical stage criteria.
+
+        Caller must check the complete criterion set against the approved Git
+        revision. Evidence IDs must refer to actual jobs in this project/stage.
+        Exit code 0 alone never verifies the stage.
+        """
+        return service.project_verify_stage(
+            project_id, stage_id, plan_revision, expected_criteria,
+            [item.model_dump() for item in results],
         )
 
     return mcp
