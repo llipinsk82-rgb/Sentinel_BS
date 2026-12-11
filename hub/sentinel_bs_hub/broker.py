@@ -21,7 +21,7 @@ from sentinel_bs_shared.protocol import (
 from sentinel_bs_shared.redaction import redact_text
 
 from .audit import AuditEvent, AuditLog, safe_args_summary
-from .project_memory import normalize_context
+from .project_memory import capture_project_payload, normalize_context
 from .jobs import (
     FINAL_JOB_STATUSES,
     RETRYABLE_FINAL_JOB_STATUSES,
@@ -692,6 +692,7 @@ class JobBroker:
         summary = safe_args_summary(operation, args)
         if context is not None:
             summary["project_context"] = context
+            summary["project_payload"] = capture_project_payload(operation, args)
         if retry_success_job_id is not None and (
             operation != "lifecycle_update" or idempotency_key is None
             or args.get("verification_mode") != "local-v1"
