@@ -14,6 +14,7 @@ EXPECTED_TOOLS = {
     "host_git",
     "job_get",
     "audit_recent",
+    "project_memory",
 }
 
 
@@ -121,7 +122,7 @@ async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
     tools = await server.list_tools()
 
     names = {tool.name for tool in tools}
-    assert len(tools) == 10
+    assert len(tools) == 11
     assert names == EXPECTED_TOOLS
     assert not any(
         "trust" in name
@@ -455,7 +456,7 @@ async def test_mutation_tool_accepts_optional_operation_key() -> None:
 @pytest.mark.asyncio
 async def test_read_only_tool_annotations_are_exposed_by_mcp_schema() -> None:
     tools = {tool.name: tool for tool in await build_mcp_server(DummyService()).list_tools()}
-    read_only = {"hosts_list", "host_capabilities", "host_read", "audit_recent"}
+    read_only = {"hosts_list", "host_capabilities", "host_read", "audit_recent", "project_memory"}
     assert set(tools) == EXPECTED_TOOLS
     for name in read_only:
         assert tools[name].annotations is not None
