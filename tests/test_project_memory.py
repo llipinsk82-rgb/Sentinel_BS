@@ -1,10 +1,10 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import sqlite3
 
 import pytest
 
-from sentinel_bs_hub.project_memory import ProjectMemory, normalize_context
+from sentinel_bs_hub.project_memory import ProjectMemory, normalize_context, capture_project_payload
 from sentinel_bs_hub.jobs import JobStore, JobStatus
 from sentinel_bs_hub.audit import AuditLog
 from sentinel_bs_hub.storage import SQLiteStorage
@@ -119,4 +119,53 @@ def test_stage_verification_requires_explicit_complete_evidence(store):
     assert len(memory.verifications("FRANEK", stage_id="FR-120")["verifications"]) == 4
     add(store, "FRANEK", "FR-120")
     assert memory.checkpoint("FRANEK")["stage_status"] == "UNKNOWN"
+    assert memory.checkpoint("FRANEK")["last_verified_stage"] == "FR-120"
+
+
+def test_payload_previews_do_not_copy_unclassified_operands_or_scripts():
+    secret = "a-synthetic-value-with-no-secret-marker"
+    preview = capture_project_payload("exec", {"argv": ["git", "status", secret]})
+    assert preview["argv"] == ["git", "status", "<withheld>"]
+    assert secret not in json.dumps(preview)
+    preview = capture_project_payload("script_run", {"content": f"print('{secret}')"})
+    assert preview["capture_state"] == "SOURCE_WITHHELD"
+    assert secret not in json.dumps(preview)
+
+
+def test_rejected_attempt_survives_restart_and_cannot_pass_stage(store):
+    memory = ProjectMemory(store.storage)
+    add(store, "FRANEK", "FR-120")
+    oid = memory.record_rejection(
+        actor="test", host_id="host-test", operation="exec", code="host_offline",
+        context=normalize_context({"project_id": "FRANEK", "stage_id": "FR-120"}),
+    )
+    reopened = ProjectMemory(SQLiteStorage(store.storage.path))
+    cp = reopened.checkpoint("FRANEK")
+    assert cp["latest_operation"]["operation_id"] == oid
+    assert cp["latest_operation"]["execution_status"] == "rejected"
+    assert cp["stage_status"] == "UNKNOWN"
+    assert reopened.rejections("FRANEK", stage_id="FR-120")["operations"][0]["operation_id"] == oid
+    assert not reopened.rejections("OTHER")["operations"]
+
+
+def test_retention_preserves_evidence_and_legacy_jobs(store):
+    memory = ProjectMemory(store.storage)
+    evidence = add(store, "FRANEK", "FR-120")
+    expired = add(store, "FRANEK", "FR-121")
+    legacy = add(store)
+    review = memory.record_verification(
+        project_id="FRANEK", stage_id="FR-120", plan_revision="a" * 40,
+        expected_criteria=["T1"], results=[
+            {"criterion_id": "T1", "outcome": "PASS", "operation_ids": [evidence]}
+        ], actor="test",
+    )
+    assert review["stage_status"] == "PASS"
+    now = datetime.now(UTC) + timedelta(days=100)
+    assert memory.retire_details(90, now=now) == 1
+    assert memory.retire_details(90, now=now) == 0
+    assert store.get(expired).stdout == ""
+    assert memory.operation(expired)["details_retired_at"] is not None
+    assert store.get(evidence).stdout == "synthetic output"
+    assert store.get(legacy).stdout == "synthetic output"
+    assert len(memory.history("FRANEK", outcome="PASS")["operations"]) == 2
     assert memory.checkpoint("FRANEK")["last_verified_stage"] == "FR-120"
