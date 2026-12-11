@@ -527,6 +527,8 @@ class MCPToolService:
                 raise ValueError("project_id required")
             if action == "checkpoint":
                 return memory.checkpoint(project_id)
+            if action == "verifications":
+                return memory.verifications(project_id, stage_id=stage_id, cursor=cursor, limit=limit)
             if action == "history":
                 return memory.history(
                     project_id, stage_id=stage_id, task_id=task_id, host_id=host_id,
@@ -534,6 +536,19 @@ class MCPToolService:
                     failures_only=failures_only, cursor=cursor, limit=limit,
                 )
             raise ValueError("invalid project memory action")
+        except ValueError as exc:
+            raise MCPToolError(str(exc)) from exc
+
+    def project_verify_stage(
+        self, project_id: str, stage_id: str, plan_revision: str,
+        expected_criteria: list[str], results: list[dict[str, Any]],
+    ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
+        try:
+            return ProjectMemory(self.storage).record_verification(
+                project_id=project_id, stage_id=stage_id, plan_revision=plan_revision,
+                expected_criteria=expected_criteria, results=results, actor=self._actor(),
+            )
         except ValueError as exc:
             raise MCPToolError(str(exc)) from exc
 
