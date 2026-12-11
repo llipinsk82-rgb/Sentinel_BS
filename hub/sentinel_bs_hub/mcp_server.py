@@ -241,7 +241,7 @@ def build_mcp_server(
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def project_memory(
-        action: Literal["checkpoint", "history", "operation", "verifications"] = "checkpoint",
+        action: Literal["checkpoint", "history", "operation", "verifications", "rejections"] = "checkpoint",
         project_id: str | None = None,
         operation_id: str | None = None,
         stage_id: str | None = None,
@@ -250,6 +250,7 @@ def build_mcp_server(
         since: str | None = None,
         until: str | None = None,
         execution_status: str | None = None,
+        outcome: Literal["PASS", "FAIL", "UNKNOWN"] | None = None,
         failures_only: bool = False,
         cursor: StrictInt | None = None,
         limit: StrictInt = 20,
@@ -263,7 +264,7 @@ def build_mcp_server(
             action, project_id=project_id, operation_id=operation_id,
             stage_id=stage_id, task_id=task_id, host_id=host_id,
             since=since, until=until, execution_status=execution_status,
-            failures_only=failures_only, cursor=cursor, limit=limit,
+            failures_only=failures_only, outcome=outcome, cursor=cursor, limit=limit,
         )
 
     @mcp.tool()
