@@ -1,0 +1,18 @@
+# Runner synchronization — Project Memory
+
+The Hub periodically reads opt-in runner state using existing policy-checked agent execution and persists only structured observations in the existing audit database. No new service, database, agent installation or runner restart. The source registry is root-owned /etc/sentinel-bs/project-runners.json; the Hub rereads it every five minutes. Missing configuration means disabled. Only registered project/host/task/stage/plan combinations are accepted.
+
+Supported adapters:
+- franek_state_v1: atomically replaced self-development state (version 1), exact plan SHA-256, ordered task mapping, bounded diagnostic trace projection.
+- snapshot_v1: generic version-1 JSON with plan_sha256, operations (task_id, runner_status, optional commit_sha, checks, error_code, retry_count), optional trace events. A project can export this format using its own existing runner. The initial collector runs on Linux via the existing allowlisted sudo/python3 command; Windows is not yet a collector target.
+
+MCP project_memory(action="runner_history", project_id="...") returns paged runner observations and trace events; stage_id/task_id/host_id filters. The checkpoint contains current_stage_id, latest_runner_observation and recent_runner_observations, runner_checkpoints (actual current heads) and runner_sources (latest successful or failed sync attempt). Operation IDs can be retrieved through action="operation". Runner results are explicitly runner_reported, never stage PASS. Existing project_verify_stage accepts independently reviewed Sentinel job evidence, not runner observation IDs. A new runner observation or trace after review invalidates the current verdict; the last historical verified stage remains separate.
+
+Only fixed categories, known check IDs, validated Git SHA, task IDs from root-owned registry and bounded numeric values are retained. Raw prompts, code, diffs, stdout/stderr, arbitrary reasons and session IDs are not exported. Source observations are idempotent; append-only traces use trace ID and line position. A conflicting rewrite is rejected transactionally. Partial trailing lines are ignored until complete. Missing or invalid sources do not fabricate a completion. This first revision bounds snapshots to 256 task rows and 512 trace events, 64 traces up to 2 MiB each and 16 MiB aggregate; larger sources fail closed. Collection sends stable 48-record pages and verifies a digest before atomic import. Unchanged snapshots emit only a digest and a lightweight poll result. Configured queue rotation is required before exceeding bounds.
+
+FRANEK Stage G sample (operator must confirm plan digest/path from deployment before enabling):
+```json
+[{"project_id":"FRANEK","runner_id":"STAGE-G-V23","host_id":"7d92df56-dcda-4fd6-ad16-4d9f38bc4e13","path":"/var/lib/franek-workbench/selfdev/fr-stage-g-chain-20261211-fr121-fr125/auto-v23.state.json","plan_sha256":"a9d025072ead548f4a40adf79c2910268433e5a97c79969c36e63ff1b8c0cbbc","adapter":"franek_state_v1","tasks":{"FR-121-LOCAL-DECISION":"FR-121","FR-122-SOURCE-PRIORITY":"FR-122","FR-123-UNKNOWN-PROBLEM":"FR-123","FR-124-SOURCE-CREDIBILITY":"FR-124","FR-125-VERIFIED-RECIPE":"FR-125"}}]
+```
+
+Queue rotation requires updating the explicit source registry (new runner_id, approved plan SHA and mapping). Never silently trust an unapproved queue. No automatic remote installation/restart is part of this change. Before rollout verify output bounds, service permissions, full regression, and read-only live collector against actual runner. Production deploy requires a separate safe Hub cutover without active jobs.

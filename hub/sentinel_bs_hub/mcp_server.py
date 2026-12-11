@@ -241,7 +241,7 @@ def build_mcp_server(
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def project_memory(
-        action: Literal["checkpoint", "history", "operation", "verifications", "rejections"] = "checkpoint",
+        action: Literal["checkpoint", "history", "operation", "verifications", "rejections", "runner_history"] = "checkpoint",
         project_id: str | None = None,
         operation_id: str | None = None,
         stage_id: str | None = None,

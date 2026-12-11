@@ -532,6 +532,11 @@ class MCPToolService:
                 return memory.rejections(project_id, stage_id=stage_id, host_id=host_id, cursor=cursor, limit=limit)
             if action == "verifications":
                 return memory.verifications(project_id, stage_id=stage_id, cursor=cursor, limit=limit)
+            if action == "runner_history":
+                from .runner_sync import runner_history
+                if any(v is not None for v in (since, until, execution_status, outcome)) or failures_only:
+                    raise ValueError("runner_history supports stage, task, host and cursor filters")
+                return runner_history(self.storage, project_id, stage_id=stage_id, task_id=task_id, host_id=host_id, cursor=cursor, limit=limit)
             if action == "history":
                 return memory.history(
                     project_id, stage_id=stage_id, task_id=task_id, host_id=host_id,
