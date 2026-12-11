@@ -306,6 +306,47 @@ def test_fleet_update_owner_gate_csrf_and_candidate_dispatch(monkeypatch) -> Non
     assert blocked.status_code == 403
 
 
+@pytest.mark.parametrize(
+    "status,capabilities,download_capable,reason",
+    [
+        ("online", ["heartbeat"], True, "Agent does not advertise OTA support"),
+        ("offline", ["heartbeat", "lifecycle_update"], True, "Agent offline"),
+        ("online", ["heartbeat", "lifecycle_update"], False, "Verified download unavailable"),
+    ],
+)
+def test_fleet_dashboard_explains_ineligible_hosts(
+    monkeypatch, status, capabilities, download_capable, reason,
+) -> None:
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    fleet = _Fleet()
+    client, _ = _client(
+        status=status,
+        capabilities=capabilities,
+        fleet_update_service=fleet,
+        lifecycle_download_capable=download_capable,
+    )
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "1 host(s) cannot receive verified fleet updates now." in page.text
+    assert reason in page.text
+    assert "Update eligible fleet" not in page.text
+    assert fleet.calls == []
+
+
+def test_fleet_dashboard_excludes_revoked_hosts_and_hides_owner_warning_from_reader(monkeypatch) -> None:
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    for status, subject in (("revoked", "owner-sub"), ("online", "reader-sub")):
+        client, _ = _client(
+            status=status,
+            subject=subject,
+            capabilities=["heartbeat"],
+            fleet_update_service=_Fleet(),
+        )
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "cannot receive verified fleet updates now" not in page.text
+
+
 def test_owner_active_host_gets_explicit_revoke_form() -> None:
     client, _ = _client()
     page = client.get(f"/hosts/{HOST_ID}")
