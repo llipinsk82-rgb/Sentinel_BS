@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 _FIELDS = ("project_id", "stage_id", "task_id")
@@ -37,6 +37,41 @@ def normalize_context(value: dict[str, str] | None) -> dict[str, str] | None:
     if context["project_id"] == _UNKNOWN:
         context["stage_id"] = context["task_id"] = _UNKNOWN
     return context
+
+
+# Fixed vocabulary only. Never persist arbitrary operands, literals,
+# comments, filenames or encoded payloads in the new memory preview.
+_SAFE_ARG_TOKENS = frozenset({
+    "git", "gh", "python", "python3", "python3.12", "python3.13", "pytest",
+    "powershell", "powershell.exe", "pwsh", "bash", "sh", "systemctl",
+    "status", "is-active", "is-enabled", "rev-parse", "diff", "log", "show",
+    "fetch", "commit", "add", "push", "pull", "restart", "start", "stop",
+    "test", "build", "install", "verify", "--version", "--short", "--branch",
+    "--help", "--check", "--dry-run", "--no-tags", "--porcelain", "-q", "-m", "-c",
+    "-B", "HEAD",
+})
+
+
+def capture_project_payload(operation: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Diagnostic projection, not a replayable script or a DLP guarantee."""
+    if operation == "exec":
+        argv = args.get("argv")
+        if isinstance(argv, list):
+            return {
+                "capture_state": "STRUCTURAL_PREVIEW",
+                "argv": [item if isinstance(item, str) and item in _SAFE_ARG_TOKENS
+                         else "<withheld>" for item in argv[:128]],
+                "omitted_arguments": max(0, len(argv) - 128),
+                "unclassified_withheld": True,
+            }
+    if operation == "script_run" and isinstance(args.get("content"), str):
+        content = args["content"]
+        return {
+            "capture_state": "SOURCE_WITHHELD",
+            "lines": content.count("\n") + 1,
+            "unclassified_withheld": True,
+        }
+    return {"capture_state": "METADATA_ONLY", "unclassified_withheld": True}
 
 
 def _timestamp(value: str) -> str:
@@ -76,6 +111,7 @@ def _compact(row: Any) -> dict[str, Any]:
         "exit_code": row["exit_code"],
         "error_code": row["error_code"],
         "truncated": bool(row["truncated"]),
+        "details_retired_at": summary.get("details_retired_at"),
     }
 
 
@@ -88,6 +124,7 @@ class ProjectMemory:
         task_id: str | None = None, host_id: str | None = None,
         since: str | None = None, until: str | None = None,
         execution_status: str | None = None, failures_only: bool = False,
+        outcome: str | None = None,
         cursor: int | None = None, limit: int = 20,
     ) -> dict[str, Any]:
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -110,6 +147,17 @@ class ProjectMemory:
                 raise ValueError("invalid execution status")
             clauses.append("status = ?")
             params.append(execution_status)
+        if outcome is not None:
+            if outcome not in {"PASS", "FAIL", "UNKNOWN"}:
+                raise ValueError("invalid operation outcome")
+            clauses.append(
+                "(CASE WHEN status = 'success' THEN 'PASS' "
+                "WHEN status = 'failed' AND COALESCE(error_code, '') NOT LIKE '%unknown%' "
+                "AND COALESCE(error_code, '') NOT LIKE '%disconnect%' "
+                "AND COALESCE(error_code, '') NOT LIKE '%restart%' THEN 'FAIL' "
+                "ELSE 'UNKNOWN' END) = ?"
+            )
+            params.append(outcome)
         if failures_only:
             clauses.append("status IN (?, ?, ?)")
             params.extend(_FAILURES)
@@ -137,7 +185,101 @@ class ProjectMemory:
             return {"found": False, "operation_id": operation_id}
         # Existing job_get is the explicit detailed-result endpoint. Do not
         # duplicate historical stdout/stderr or expose unclassified payloads.
-        return {"found": True, **_compact(row), "detail_source": "job_get"}
+        return {"found": True, **_compact(row), "detail_source": "job_get",
+                "payload_preview": json.loads(row["args_summary_json"]).get("project_payload")}
+
+    def record_rejection(self, *, actor: str, host_id: str, operation: str,
+                         code: str, context: dict[str, str] | None) -> str:
+        from uuid import uuid4
+        from .audit import AuditEvent, AuditLog
+
+        oid = str(uuid4())
+        AuditLog(self.storage).append(AuditEvent(
+            timestamp=datetime.now(UTC).isoformat(), actor=actor,
+            host_id=host_id, operation="project_request_rejected",
+            args_summary={"project_context": context or dict.fromkeys(_FIELDS, _UNKNOWN),
+                          "attempted_operation": operation, "error_code": code},
+            job_id=oid, result="failed", duration_ms=0, correlation_id=oid,
+        ))
+        return oid
+
+    def rejections(self, project_id: str, *, stage_id: str | None = None,
+                   host_id: str | None = None, cursor: int | None = None,
+                   limit: int = 20) -> dict[str, Any]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be 1..100")
+        if cursor is not None and (type(cursor) is not int or cursor < 1):
+            raise ValueError("invalid cursor")
+        clauses = ["operation='project_request_rejected'", f"{_PROJECT} = ?"]
+        params: list[Any] = [validate_id(project_id)]
+        if stage_id is not None:
+            clauses.append(f"{_STAGE} = ?")
+            params.append(validate_id(stage_id))
+        if host_id is not None:
+            clauses.append("host_id = ?")
+            params.append(host_id)
+        if cursor is not None:
+            clauses.append("id < ?")
+            params.append(cursor)
+        params.append(limit + 1)
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, timestamp, host_id, job_id, args_summary_json FROM audit_events "
+                f"WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?", params
+            ).fetchall()
+        operations = []
+        for row in rows[:limit]:
+            summary = json.loads(row["args_summary_json"])
+            operations.append({
+                **summary["project_context"], "operation_id": row["job_id"],
+                "host_id": row["host_id"], "operation": summary["attempted_operation"],
+                "created_at": row["timestamp"], "updated_at": row["timestamp"],
+                "execution_status": "rejected", "operation_outcome": "FAIL",
+                "stage_status": "UNKNOWN", "error_code": summary["error_code"],
+            })
+        return {"project_id": project_id, "operations": operations,
+                "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+    def retire_details(self, days: int, *, now: datetime | None = None) -> int:
+        """Expire bounded job details, preserve immutable IDs and verifier evidence."""
+        if type(days) is not int or not 1 <= days <= 3650:
+            raise ValueError("retention days must be 1..3650")
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None:
+            raise ValueError("timezone required")
+        cutoff = (current.astimezone(UTC) - timedelta(days=days)).isoformat()
+        retired_at = current.astimezone(UTC).isoformat()
+        with self.storage.connect() as connection:
+            connection.execute("PRAGMA secure_delete=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT job_id, args_summary_json FROM jobs "
+                "WHERE status IN ('success','failed','timed_out','cancelled') "
+                "AND updated_at < ? "
+                "AND json_type(args_summary_json, '$.project_context') = 'object' "
+                "AND json_extract(args_summary_json, '$.details_retired_at') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM audit_events a, "
+                "json_each(a.args_summary_json, '$.criteria') criterion, "
+                "json_each(criterion.value, '$.operation_ids') evidence "
+                "WHERE a.operation='project_stage_verification' AND evidence.value=jobs.job_id) "
+                "ORDER BY rowid LIMIT 1000", (cutoff,)
+            ).fetchall()
+            for row in rows:
+                summary = json.loads(row["args_summary_json"])
+                summary.pop("project_payload", None)
+                summary["details_retired_at"] = retired_at
+                connection.execute(
+                    "UPDATE jobs SET stdout='', stderr='', truncated=1, args_summary_json=? WHERE job_id=?",
+                    (json.dumps(summary, sort_keys=True), row["job_id"])
+                )
+                connection.execute("DELETE FROM job_progress WHERE job_id=?", (row["job_id"],))
+                connection.execute(
+                    "UPDATE audit_events SET args_summary_json = "
+                    "json_set(json_remove(args_summary_json, '$.project_payload'), '$.details_retired_at', ?) "
+                    "WHERE job_id=? AND json_type(args_summary_json, '$.project_payload') IS NOT NULL",
+                    (retired_at, row["job_id"])
+                )
+        return len(rows)
 
     def record_verification(
         self, *, project_id: str, stage_id: str, plan_revision: str,
@@ -267,7 +409,10 @@ class ProjectMemory:
         # that stage's current status UNKNOWN until it is reviewed again.
         latest = self.history(project_id, limit=1)["operations"]
         failures = self.history(project_id, failures_only=True, limit=10)
+        rejected = self.rejections(project_id, limit=10)
         last = latest[0] if latest else None
+        if rejected["operations"] and (last is None or rejected["operations"][0]["created_at"] > last["created_at"]):
+            last = rejected["operations"][0]
         verified = None
         current = None
         # Stream only latest verification per stage, not a large history.
@@ -299,6 +444,8 @@ class ProjectMemory:
             "last_verified_deployed_revision": None,
             "recent_failed_attempts": failures["operations"],
             "failure_history_cursor": failures["next_cursor"],
+            "recent_rejected_attempts": rejected["operations"],
+            "rejection_history_cursor": rejected["next_cursor"],
             "verification_evidence": current["criteria"] if current else [],
             "verification_state": "VERIFIER_REVIEW_AVAILABLE" if current else "NO_VERIFIED_STAGE_RECORD",
         }
