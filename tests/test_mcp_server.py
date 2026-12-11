@@ -15,6 +15,7 @@ EXPECTED_TOOLS = {
     "job_get",
     "audit_recent",
     "project_memory",
+    "project_verify_stage",
 }
 
 
@@ -122,7 +123,7 @@ async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
     tools = await server.list_tools()
 
     names = {tool.name for tool in tools}
-    assert len(tools) == 11
+    assert len(tools) == 12
     assert names == EXPECTED_TOOLS
     assert not any(
         "trust" in name
