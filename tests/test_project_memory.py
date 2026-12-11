@@ -169,3 +169,29 @@ def test_retention_preserves_evidence_and_legacy_jobs(store):
     assert store.get(legacy).stdout == "synthetic output"
     assert len(memory.history("FRANEK", outcome="PASS")["operations"]) == 2
     assert memory.checkpoint("FRANEK")["last_verified_stage"] == "FR-120"
+
+
+def test_pending_stage_cannot_be_accepted_and_historical_pass_survives(store):
+    memory = ProjectMemory(store.storage)
+    ok = add(store, "FRANEK", "FR-120")
+    result = {"criterion_id": "T1", "outcome": "PASS", "operation_ids": [ok]}
+    def review(item):
+        return memory.record_verification(
+            project_id="FRANEK", stage_id="FR-120", plan_revision="a" * 40,
+            expected_criteria=["T1"], results=[item], actor="test"
+        )
+    assert review(result)["stage_status"] == "PASS"
+    pending = store.create(
+        host_id="host-test", operation="exec", actor="test", timeout_seconds=30,
+        args_summary={"project_context": normalize_context(
+            {"project_id": "FRANEK", "stage_id": "FR-120"})},
+    )
+    assert review(result)["stage_status"] == "UNKNOWN"
+    assert memory.checkpoint("FRANEK")["stage_status"] == "UNKNOWN"
+    assert memory.checkpoint("FRANEK")["last_verified_stage"] == "FR-120"
+    store.transition(pending.job_id, JobStatus.FAILED, error_code="policy_denied")
+    bad = {"criterion_id": "T1", "outcome": "FAIL", "operation_ids": [pending.job_id]}
+    assert review(bad)["stage_status"] == "FAIL"
+    checkpoint = memory.checkpoint("FRANEK")
+    assert checkpoint["stage_status"] == "FAIL"
+    assert checkpoint["last_verified_stage"] == "FR-120"
