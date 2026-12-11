@@ -268,6 +268,7 @@ def create_app(
     panel_access_verifier: CloudflareAccessVerifier | None = None,
     policy_authority_public_key: bytes | None = None,
     policy_security: PolicyManagerSecuritySettings | None = None,
+    project_memory_retention_days: int = 0,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -337,6 +338,7 @@ def create_app(
     health_monitor = HealthMonitor(
         storage, jobs.audit, registry, jobs=jobs.store,
         reconcile_jobs=jobs.reconcile_orphaned_jobs,
+        project_retention_days=project_memory_retention_days,
     )
     lifecycle_disconnect_tasks: set[asyncio.Task[object]] = set()
 
