@@ -139,20 +139,166 @@ class ProjectMemory:
         # duplicate historical stdout/stderr or expose unclassified payloads.
         return {"found": True, **_compact(row), "detail_source": "job_get"}
 
-    def checkpoint(self, project_id: str) -> dict[str, Any]:
-        # The latest accepted operation and error history are a durable
-        # projection over the same committed rows, even across Hub restarts.
-        # No claim of completed stage without a verified criteria/evidence record.
-        latest = self.history(project_id, limit=1)["operations"]
-        failures = self.history(project_id, failures_only=True, limit=10)
+    def record_verification(
+        self, *, project_id: str, stage_id: str, plan_revision: str,
+        expected_criteria: list[str], results: list[dict[str, Any]], actor: str,
+    ) -> dict[str, Any]:
+        """Persist an authenticated verifier's review and independently check job evidence.
+
+        The caller must compare expected_criteria with the approved plan at
+        plan_revision. Sentinel checks evidence ownership and outcome, not
+        the semantic coverage of arbitrary test scripts.
+        """
+        from uuid import uuid4
+        from .audit import AuditEvent, AuditLog
+
+        project_id, stage_id = validate_id(project_id), validate_id(stage_id)
+        if "UNKNOWN" in (project_id, stage_id):
+            raise ValueError("known project and stage required")
+        if not isinstance(plan_revision, str) or not re.fullmatch(r"[0-9a-f]{40}", plan_revision):
+            raise ValueError("full Git plan revision required")
+        if not 1 <= len(expected_criteria) <= 64:
+            raise ValueError("expected criteria must contain 1..64 IDs")
+        expected = [validate_id(item) for item in expected_criteria]
+        if len(set(expected)) != len(expected) or "UNKNOWN" in expected:
+            raise ValueError("invalid expected criteria")
+        if not isinstance(results, list) or len(results) > 64:
+            raise ValueError("invalid criterion results")
+        reviewed = {}
+        for item in results:
+            if not isinstance(item, dict) or set(item) != {"criterion_id", "outcome", "operation_ids"}:
+                raise ValueError("invalid criterion result")
+            cid = validate_id(item["criterion_id"])
+            ids = item["operation_ids"]
+            if cid not in expected or cid in reviewed or item["outcome"] not in {"PASS", "FAIL", "UNKNOWN"}:
+                raise ValueError("invalid criterion or outcome")
+            if not isinstance(ids, list) or not 1 <= len(ids) <= 16:
+                raise ValueError("criterion requires 1..16 evidence IDs")
+            for oid in ids:
+                validate_id(oid)
+            if len(set(ids)) != len(ids):
+                raise ValueError("duplicate evidence ID")
+            reviewed[cid] = item
+        with self.storage.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            evidence = []
+            for cid in expected:
+                item = reviewed.get(cid)
+                outcome, ids = "UNKNOWN", []
+                if item is not None:
+                    ids = item["operation_ids"]
+                    rows = [
+                        connection.execute(
+                            f"SELECT {_COLUMNS} FROM jobs WHERE job_id = ?", (oid,)
+                        ).fetchone()
+                        for oid in ids
+                    ]
+                    if any(row is None for row in rows):
+                        raise ValueError("unknown evidence operation")
+                    facts = [_compact(row) for row in rows]
+                    if any(
+                        fact["project_id"] != project_id or fact["stage_id"] != stage_id
+                        for fact in facts
+                    ):
+                        raise ValueError("evidence belongs to a different project or stage")
+                    if item["outcome"] == "PASS" and all(
+                        fact["operation_outcome"] == "PASS" and fact["exit_code"] == 0
+                        and not fact["truncated"] for fact in facts
+                    ):
+                        outcome = "PASS"
+                    elif item["outcome"] == "FAIL" and any(
+                        fact["operation_outcome"] == "FAIL" for fact in facts
+                    ):
+                        outcome = "FAIL"
+                evidence.append({"criterion_id": cid, "outcome": outcome, "operation_ids": ids})
+            verdict = ("FAIL" if any(item["outcome"] == "FAIL" for item in evidence)
+                       else "PASS" if all(item["outcome"] == "PASS" for item in evidence)
+                       else "UNKNOWN")
+            oid = str(uuid4())
+            timestamp = datetime.now(UTC).isoformat()
+            summary = {
+                "project_context": normalize_context({"project_id": project_id, "stage_id": stage_id}),
+                "plan_revision": plan_revision,
+                "stage_status": verdict,
+                "verification_basis": "authenticated_verifier_review_and_job_evidence",
+                "criteria": evidence,
+            }
+            AuditLog(self.storage).append_in_transaction(connection, AuditEvent(
+                timestamp=timestamp, actor=actor, host_id="PROJECT",
+                operation="project_stage_verification", args_summary=summary,
+                job_id=oid, result={"PASS": "success", "FAIL": "failed", "UNKNOWN": "unknown"}[verdict],
+                duration_ms=0, correlation_id=oid,
+            ))
+        return {"verification_id": oid, "timestamp": timestamp, **summary}
+
+    def verifications(self, project_id: str, *, stage_id: str | None = None,
+                      cursor: int | None = None, limit: int = 20) -> dict[str, Any]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be 1..100")
+        if cursor is not None and (type(cursor) is not int or cursor < 1):
+            raise ValueError("invalid cursor")
+        clauses = ["operation = 'project_stage_verification'", f"{_PROJECT} = ?"]
+        params: list[Any] = [validate_id(project_id)]
+        if stage_id is not None:
+            clauses.append(f"{_STAGE} = ?")
+            params.append(validate_id(stage_id))
+        if cursor is not None:
+            clauses.append("id < ?")
+            params.append(cursor)
+        params.append(limit + 1)
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, timestamp, job_id, args_summary_json FROM audit_events "
+                f"WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?", params
+            ).fetchall()
         return {
             "project_id": project_id,
-            "latest_operation": latest[0] if latest else None,
-            "last_verified_stage": None,
-            "stage_status": "UNKNOWN",
+            "verifications": [
+                {"verification_id": row["job_id"], "timestamp": row["timestamp"],
+                 **json.loads(row["args_summary_json"])}
+                for row in rows[:limit]
+            ],
+            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    def checkpoint(self, project_id: str) -> dict[str, Any]:
+        # Latest accepted operation and error history survive Hub restarts in
+        # committed jobs/audit rows. A new operation after verification makes
+        # that stage's current status UNKNOWN until it is reviewed again.
+        latest = self.history(project_id, limit=1)["operations"]
+        failures = self.history(project_id, failures_only=True, limit=10)
+        last = latest[0] if latest else None
+        verified = None
+        current = None
+        # Stream only latest verification per stage, not a large history.
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                "SELECT timestamp, job_id, args_summary_json FROM ("
+                "SELECT timestamp, job_id, args_summary_json, id, "
+                f"ROW_NUMBER() OVER (PARTITION BY {_STAGE} ORDER BY id DESC) AS rn "
+                "FROM audit_events WHERE operation='project_stage_verification' "
+                f"AND {_PROJECT} = ?) WHERE rn=1 ORDER BY id DESC", (validate_id(project_id),)
+            ).fetchall()
+        for row in rows:
+            item = {"verification_id": row["job_id"], "timestamp": row["timestamp"],
+                    **json.loads(row["args_summary_json"])}
+            stage = item["project_context"]["stage_id"]
+            if verified is None and item["stage_status"] == "PASS":
+                verified = item
+            if last and last["stage_id"] == stage:
+                current = item
+        status = "UNKNOWN"
+        if current is not None and last["updated_at"] <= current["timestamp"]:
+            status = current["stage_status"]
+        return {
+            "project_id": project_id,
+            "latest_operation": last,
+            "last_verified_stage": verified["project_context"]["stage_id"] if verified else None,
+            "last_verified_stage_record": verified,
+            "stage_status": status,
             "last_verified_deployed_revision": None,
             "recent_failed_attempts": failures["operations"],
             "failure_history_cursor": failures["next_cursor"],
-            "verification_evidence": [],
-            "verification_state": "NO_VERIFIED_STAGE_RECORD",
+            "verification_evidence": current["criteria"] if current else [],
+            "verification_state": "VERIFIER_REVIEW_AVAILABLE" if current else "NO_VERIFIED_STAGE_RECORD",
         }
