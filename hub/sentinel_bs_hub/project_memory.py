@@ -182,7 +182,23 @@ class ProjectMemory:
                 f"SELECT {_COLUMNS} FROM jobs WHERE job_id = ?", (operation_id,)
             ).fetchone()
         if row is None:
-            return {"found": False, "operation_id": operation_id}
+            with self.storage.connect() as connection:
+                event = connection.execute(
+                    "SELECT timestamp, host_id, job_id, args_summary_json, operation FROM audit_events "
+                    "WHERE job_id=? AND operation IN ('project_request_rejected','project_stage_verification')",
+                    (operation_id,)
+                ).fetchone()
+            if event is None:
+                return {"found": False, "operation_id": operation_id}
+            summary = json.loads(event["args_summary_json"])
+            if event["operation"] == "project_stage_verification":
+                return {"found": True, "operation_id": operation_id, "timestamp": event["timestamp"],
+                        **summary["project_context"], "verification": summary}
+            return {"found": True, **summary["project_context"], "operation_id": operation_id,
+                    "host_id": event["host_id"], "operation": summary["attempted_operation"],
+                    "created_at": event["timestamp"], "updated_at": event["timestamp"],
+                    "execution_status": "rejected", "operation_outcome": "FAIL",
+                    "stage_status": "UNKNOWN", "error_code": summary["error_code"]}
         # Existing job_get is the explicit detailed-result endpoint. Do not
         # duplicate historical stdout/stderr or expose unclassified payloads.
         return {"found": True, **_compact(row), "detail_source": "job_get",
@@ -439,13 +455,15 @@ class ProjectMemory:
             "project_id": project_id,
             "latest_operation": last,
             "last_verified_stage": verified["project_context"]["stage_id"] if verified else None,
-            "last_verified_stage_record": verified,
+            "last_verified_stage_record": ({key: val for key, val in verified.items() if key != "criteria"} if verified else None),
             "stage_status": status,
             "last_verified_deployed_revision": None,
             "recent_failed_attempts": failures["operations"],
             "failure_history_cursor": failures["next_cursor"],
             "recent_rejected_attempts": rejected["operations"],
             "rejection_history_cursor": rejected["next_cursor"],
-            "verification_evidence": current["criteria"] if current else [],
+            "verification_evidence": current["criteria"][:10] if current else [],
+            "verification_evidence_count": len(current["criteria"]) if current else 0,
+            "verification_id": current["verification_id"] if current else None,
             "verification_state": "VERIFIER_REVIEW_AVAILABLE" if current else "NO_VERIFIED_STAGE_RECORD",
         }
