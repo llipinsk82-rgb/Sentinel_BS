@@ -29,6 +29,8 @@ EXPECTED_TOOLS = {
     "host_git",
     "job_get",
     "audit_recent",
+    "project_memory",
+    "project_verify_stage",
 }
 
 
@@ -191,6 +193,7 @@ limits:
                             secret_arg,
                         ],
                         "timeout_seconds": 1,
+                        "project_context": {"project_id": "FRANEK", "stage_id": "FR-120", "task_id": "integration"},
                     },
                 )
                 assert not submitted.isError
@@ -212,6 +215,24 @@ limits:
                 )
                 assert audit["result"][0]["job_id"] == job_id
                 assert secret_arg not in str(audit)
+
+                checkpoint = await session.call_tool("project_memory", {"project_id": "FRANEK"})
+                assert not checkpoint.isError
+                state = checkpoint.structuredContent
+                assert state["latest_operation"]["job_id"] == job_id
+                assert state["stage_status"] == "UNKNOWN"
+                assert secret_arg not in str(state)
+                assert audit["result"][0]["args_summary"]["project_context"]["stage_id"] == "FR-120"
+                reviewed = await session.call_tool("project_verify_stage", {
+                    "project_id": "FRANEK", "stage_id": "FR-120",
+                    "plan_revision": "a" * 40, "expected_criteria": ["MCP-TEST"],
+                    "results": [{"criterion_id": "MCP-TEST", "outcome": "PASS", "operation_ids": [job_id]}],
+                })
+                assert not reviewed.isError
+                assert reviewed.structuredContent["stage_status"] == "PASS"
+                checkpoint = await session.call_tool("project_memory", {"project_id": "FRANEK"})
+                assert checkpoint.structuredContent["last_verified_stage"] == "FR-120"
+                assert checkpoint.structuredContent["stage_status"] == "PASS"
 
                 config_path.write_text(
                     f"""

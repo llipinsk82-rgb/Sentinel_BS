@@ -9,6 +9,7 @@ from typing import Any
 
 from .broker import JobDispatchError
 from .jobs import JobRecord
+from .project_memory import ProjectMemory, normalize_context
 from .mcp_oauth import actor_from_principal, get_oauth_principal
 
 
@@ -71,13 +72,14 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
         if not argv or not all(isinstance(value, str) and value for value in argv):
             raise MCPToolError("argv must be a non-empty list of strings")
         return await self._submit(
-            host_id, "exec", {"argv": argv}, timeout_seconds=timeout_seconds, idempotency_key=operation_key
+            host_id, "exec", {"argv": argv}, timeout_seconds=timeout_seconds, idempotency_key=operation_key, project_context=project_context
         )
 
     async def host_script_run(
@@ -88,6 +90,7 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
@@ -96,7 +99,7 @@ class MCPToolService:
             "script_run",
             {"interpreter": interpreter, "content": content},
             timeout_seconds=timeout_seconds,
-            idempotency_key=operation_key,
+            idempotency_key=operation_key, project_context=project_context,
         )
 
     async def host_read(
@@ -110,6 +113,7 @@ class MCPToolService:
         max_entries: int = 200,
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:read")
         if operation not in {"read", "stat", "list", "search", "project_snapshot", "download"}:
@@ -153,7 +157,7 @@ class MCPToolService:
             if isinstance(max_entries, bool) or not isinstance(max_entries, int) or not 1 <= max_entries <= 1000:
                 raise MCPToolError("max_entries must be 1..1000")
             args.update({"max_depth": max_depth, "max_entries": max_entries})
-        return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds)
+        return await self._submit(host_id, "read", args, timeout_seconds=timeout_seconds, project_context=project_context)
 
     async def host_edit(
         self,
@@ -173,6 +177,7 @@ class MCPToolService:
         sha256: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
@@ -297,7 +302,7 @@ class MCPToolService:
             "edit",
             args,
             timeout_seconds=timeout_seconds,
-            idempotency_key=operation_key,
+            idempotency_key=operation_key, project_context=project_context,
         )
 
     async def host_service(
@@ -308,6 +313,7 @@ class MCPToolService:
         *,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         if action not in _SERVICE_ACTIONS:
             raise MCPToolError("unsupported_service_action")
@@ -319,7 +325,7 @@ class MCPToolService:
                 "service",
                 {"service": service, "action": action},
                 timeout_seconds=timeout_seconds,
-                idempotency_key=operation_key,
+                idempotency_key=operation_key, project_context=project_context,
             )
         self._require_scope("sentinel:write")
         self._validate_operation_key(operation_key)
@@ -328,7 +334,7 @@ class MCPToolService:
             "service",
             {"service": service, "action": action},
             timeout_seconds=timeout_seconds,
-            idempotency_key=operation_key,
+            idempotency_key=operation_key, project_context=project_context,
         )
 
     async def host_git(
@@ -345,6 +351,7 @@ class MCPToolService:
         patch: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         if operation not in _GIT_ACTIONS:
             raise MCPToolError("unsupported_git_action")
@@ -383,7 +390,7 @@ class MCPToolService:
             "git",
             args,
             timeout_seconds=timeout_seconds,
-            idempotency_key=operation_key,
+            idempotency_key=operation_key, project_context=project_context,
         )
 
     def job_get(self, job_id: str) -> dict[str, object]:
@@ -498,6 +505,56 @@ class MCPToolService:
             for event in events
         ]
 
+    def project_memory(
+        self, action: str = "checkpoint", *, project_id: str | None = None,
+        operation_id: str | None = None, stage_id: str | None = None,
+        task_id: str | None = None, host_id: str | None = None,
+        since: str | None = None, until: str | None = None,
+        execution_status: str | None = None, failures_only: bool = False,
+        outcome: str | None = None,
+        cursor: int | None = None, limit: int = 20,
+    ) -> dict[str, object]:
+        self._require_scope("sentinel:read")
+        memory = ProjectMemory(self.storage)
+        try:
+            if action == "operation":
+                if not operation_id:
+                    raise ValueError("operation_id required")
+                result = memory.operation(operation_id)
+                if project_id is not None and result.get("project_id") != project_id:
+                    return {"found": False, "operation_id": operation_id}
+                return result
+            if project_id is None:
+                raise ValueError("project_id required")
+            if action == "checkpoint":
+                return memory.checkpoint(project_id)
+            if action == "rejections":
+                return memory.rejections(project_id, stage_id=stage_id, host_id=host_id, cursor=cursor, limit=limit)
+            if action == "verifications":
+                return memory.verifications(project_id, stage_id=stage_id, cursor=cursor, limit=limit)
+            if action == "history":
+                return memory.history(
+                    project_id, stage_id=stage_id, task_id=task_id, host_id=host_id,
+                    since=since, until=until, execution_status=execution_status,
+                    failures_only=failures_only, outcome=outcome, cursor=cursor, limit=limit,
+                )
+            raise ValueError("invalid project memory action")
+        except ValueError as exc:
+            raise MCPToolError(str(exc)) from exc
+
+    def project_verify_stage(
+        self, project_id: str, stage_id: str, plan_revision: str,
+        expected_criteria: list[str], results: list[dict[str, Any]],
+    ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
+        try:
+            return ProjectMemory(self.storage).record_verification(
+                project_id=project_id, stage_id=stage_id, plan_revision=plan_revision,
+                expected_criteria=expected_criteria, results=results, actor=self._actor(),
+            )
+        except ValueError as exc:
+            raise MCPToolError(str(exc)) from exc
+
     @staticmethod
     def _validate_operation_key(value: str | None) -> None:
         if value is None:
@@ -513,10 +570,24 @@ class MCPToolService:
         *,
         timeout_seconds: float,
         idempotency_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
+        try:
+            context = normalize_context(project_context)
+        except ValueError as exc:
+            raise MCPToolError(str(exc)) from exc
+        def record_rejection(code: str, known_host: bool = True) -> None:
+            # Older in-process test adapters do not expose the production audit.
+            if callable(getattr(getattr(self.jobs, "audit", None), "append", None)):
+                ProjectMemory(self.storage).record_rejection(
+                    actor=self._actor(), host_id=host_id if known_host else "UNKNOWN",
+                    operation=operation, code=code, context=context,
+                )
         if self.storage.get_host(host_id) is None:
+            record_rejection("unknown_host", known_host=False)
             raise MCPToolError("unknown_host")
         if timeout_seconds <= 0:
+            record_rejection("invalid_timeout")
             raise MCPToolError("timeout_seconds must be positive")
         try:
             job = await self.jobs.submit(
@@ -526,8 +597,11 @@ class MCPToolService:
                 actor=self._actor(),
                 timeout_seconds=timeout_seconds,
                 idempotency_key=idempotency_key,
+                **({"project_context": context} if context is not None else {}),
             )
         except JobDispatchError as exc:
+            if exc.code in {"host_offline", "host_reconnecting", "unknown_host", "invalid_timeout", "idempotency_conflict"}:
+                record_rejection(exc.code, known_host=exc.code != "unknown_host")
             raise MCPToolError(exc.code) from exc
         return self._serialize_job(job)
 

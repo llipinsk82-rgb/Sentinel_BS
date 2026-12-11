@@ -832,6 +832,11 @@ def test_live_hub_policy_manager_security_files_are_owned_by_hub_group(tmp_path,
 
     source = _release(tmp_path, "e" * 40)
     root = tmp_path / "root-live-contract"
+    # Model a traversable installation root, not pytest\'s private 0700 directory.
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
+    (root / "etc").mkdir(mode=0o755)
+    (root / "etc").chmod(0o755)
     owner = tmp_path / "owners-live.json"
     owner.write_text("{\"version\":1,\"subjects\":[\"owner-sub\"]}\n", encoding="utf-8")
     chowns: list[tuple[Path, str, str]] = []

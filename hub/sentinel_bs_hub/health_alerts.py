@@ -7,6 +7,7 @@ import logging
 from uuid import uuid4
 
 from .audit import AuditEvent
+from .project_memory import ProjectMemory
 from .update_verification import verify_update
 
 _LOG = logging.getLogger(__name__)
@@ -14,12 +15,16 @@ _STALE = timedelta(seconds=60)
 
 
 class HealthMonitor:
-    def __init__(self, storage, audit, registry, *, jobs=None, now_fn=None, reconcile_jobs=None):
+    def __init__(self, storage, audit, registry, *, jobs=None, now_fn=None, reconcile_jobs=None, project_retention_days=0):
         self.storage = storage
         self.audit = audit
         self.registry = registry
         self.jobs = jobs
         self._reconcile_jobs = reconcile_jobs
+        if type(project_retention_days) is not int or not 0 <= project_retention_days <= 3650:
+            raise ValueError("project retention must be 0..3650 days")
+        self._project_retention_days = project_retention_days
+        self._next_project_retention = None
         self._now = now_fn or (lambda: datetime.now(UTC))
         with storage.connect() as connection:
             connection.execute("""
@@ -42,6 +47,15 @@ class HealthMonitor:
 
     def check(self):
         now = self._now()
+        if self._project_retention_days and (
+            self._next_project_retention is None or now >= self._next_project_retention
+        ):
+            try:
+                retired = ProjectMemory(self.storage).retire_details(self._project_retention_days, now=now)
+                self._next_project_retention = now + (timedelta(minutes=5) if retired == 1000 else timedelta(days=1))
+            except Exception as exc:
+                self._next_project_retention = now + timedelta(minutes=5)
+                _LOG.warning("Project detail retention failed: %s", type(exc).__name__)
         if self._reconcile_jobs is not None:
             try:
                 self._reconcile_jobs(now=now)

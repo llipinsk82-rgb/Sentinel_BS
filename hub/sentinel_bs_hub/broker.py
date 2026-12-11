@@ -21,6 +21,7 @@ from sentinel_bs_shared.protocol import (
 from sentinel_bs_shared.redaction import redact_text
 
 from .audit import AuditEvent, AuditLog, safe_args_summary
+from .project_memory import capture_project_payload, normalize_context
 from .jobs import (
     FINAL_JOB_STATUSES,
     RETRYABLE_FINAL_JOB_STATUSES,
@@ -685,7 +686,13 @@ class JobBroker:
         idempotency_key: str | None = None,
         retry_terminal_failures: bool = False,
         retry_success_job_id: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> JobRecord:
+        context = normalize_context(project_context)
+        summary = safe_args_summary(operation, args)
+        if context is not None:
+            summary["project_context"] = context
+            summary["project_payload"] = capture_project_payload(operation, args)
         if retry_success_job_id is not None and (
             operation != "lifecycle_update" or idempotency_key is None
             or args.get("verification_mode") != "local-v1"
@@ -701,6 +708,8 @@ class JobBroker:
             # Short-lived authorization is not part of the stable update identity.
             # The pinned origin and both archive hashes remain bound.
             digest_args = {**args, "download": {k: v for k, v in args["download"].items() if k != "ticket"}}
+        if context is not None:
+            digest_args = {"args": digest_args, "project_context": context}
         request_digest = hashlib.sha256(
             json.dumps(digest_args, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         ).hexdigest()
@@ -733,14 +742,14 @@ class JobBroker:
         if idempotency_key is None:
             job = self.store.create(
                 host_id=host_id, operation=operation,
-                args_summary=safe_args_summary(operation, args), actor=actor,
+                args_summary=summary, actor=actor,
                 timeout_seconds=timeout_seconds, correlation_id=correlation_id,
             )
         else:
             try:
                 job, created = self.store.create_idempotent(
                     host_id=host_id, operation=operation,
-                    args_summary=safe_args_summary(operation, args), actor=actor,
+                    args_summary=summary, actor=actor,
                     timeout_seconds=timeout_seconds, correlation_id=correlation_id,
                     idempotency_key=idempotency_key, request_digest=request_digest,
                     retry_terminal_failures=retry_terminal_failures,

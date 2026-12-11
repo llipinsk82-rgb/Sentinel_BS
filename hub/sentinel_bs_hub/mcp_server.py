@@ -5,7 +5,7 @@ from typing import Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import StrictInt
+from pydantic import BaseModel, ConfigDict, StrictInt
 
 from .mcp_tools import MCPToolService
 
@@ -16,6 +16,13 @@ DEFAULT_MCP_ALLOWED_ORIGINS = [
     "http://localhost:*",
     "http://[::1]:*",
 ]
+
+
+class ProjectCriterionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    criterion_id: str
+    outcome: Literal["PASS", "FAIL", "UNKNOWN"]
+    operation_ids: list[str]
 
 
 def build_mcp_server(
@@ -52,10 +59,12 @@ def build_mcp_server(
         argv: list[str],
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted argv command job to a host."""
         return await service.host_exec(
-            host_id, argv, timeout_seconds=timeout_seconds, operation_key=operation_key
+            host_id, argv, timeout_seconds=timeout_seconds, operation_key=operation_key,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool()
@@ -65,6 +74,7 @@ def build_mcp_server(
         content: str,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Submit an allowlisted script job to a host."""
         return await service.host_script_run(
@@ -73,6 +83,7 @@ def build_mcp_server(
             content,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -85,6 +96,7 @@ def build_mcp_server(
         max_entries: int = 200,
         max_bytes: int | None = None,
         timeout_seconds: float = 30,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:read. Policy-scoped read/stat/list/search/project snapshot without adding another MCP tool."""
         return await service.host_read(
@@ -96,6 +108,7 @@ def build_mcp_server(
             max_entries=max_entries,
             max_bytes=max_bytes,
             timeout_seconds=timeout_seconds,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool()
@@ -125,6 +138,7 @@ def build_mcp_server(
         sha256: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Requires sentinel:write. Policy-scoped text/file mutation with typed recovery and metadata operations."""
         return await service.host_edit(
@@ -143,6 +157,7 @@ def build_mcp_server(
             sha256=sha256,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     tool_service = service
@@ -154,6 +169,7 @@ def build_mcp_server(
         action: Literal["status", "is-active", "is-enabled", "start", "stop", "restart", "reload"],
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Read checks require sentinel:read; policy-scoped service mutations require sentinel:write."""
         return await tool_service.host_service(
@@ -162,6 +178,7 @@ def build_mcp_server(
             action,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool()
@@ -177,6 +194,7 @@ def build_mcp_server(
         patch: str | None = None,
         timeout_seconds: float = 30,
         operation_key: str | None = None,
+        project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Read Git actions require sentinel:read; policy-scoped mutations require sentinel:write."""
         return await service.host_git(
@@ -191,6 +209,7 @@ def build_mcp_server(
             patch=patch,
             timeout_seconds=timeout_seconds,
             operation_key=operation_key,
+            **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool()
@@ -218,6 +237,53 @@ def build_mcp_server(
             host_id=host_id,
             operation=operation,
             limit=limit,
+        )
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def project_memory(
+        action: Literal["checkpoint", "history", "operation", "verifications", "rejections"] = "checkpoint",
+        project_id: str | None = None,
+        operation_id: str | None = None,
+        stage_id: str | None = None,
+        task_id: str | None = None,
+        host_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        execution_status: str | None = None,
+        outcome: Literal["PASS", "FAIL", "UNKNOWN"] | None = None,
+        failures_only: bool = False,
+        cursor: StrictInt | None = None,
+        limit: StrictInt = 20,
+    ) -> dict[str, object]:
+        """Requires sentinel:read. Compact project checkpoint and paged technical history.
+
+        Specify project_id explicitly. Use action=operation for an operation UUID.
+        Execution success is not stage verification. No raw payloads in this response.
+        """
+        return service.project_memory(
+            action, project_id=project_id, operation_id=operation_id,
+            stage_id=stage_id, task_id=task_id, host_id=host_id,
+            since=since, until=until, execution_status=execution_status,
+            failures_only=failures_only, outcome=outcome, cursor=cursor, limit=limit,
+        )
+
+    @mcp.tool()
+    def project_verify_stage(
+        project_id: str,
+        stage_id: str,
+        plan_revision: str,
+        expected_criteria: list[str],
+        results: list[ProjectCriterionResult],
+    ) -> dict[str, object]:
+        """Requires sentinel:write. Record a verifier review of canonical stage criteria.
+
+        Caller must check the complete criterion set against the approved Git
+        revision. Evidence IDs must refer to actual jobs in this project/stage.
+        Exit code 0 alone never verifies the stage.
+        """
+        return service.project_verify_stage(
+            project_id, stage_id, plan_revision, expected_criteria,
+            [item.model_dump() for item in results],
         )
 
     return mcp

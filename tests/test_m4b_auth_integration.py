@@ -20,6 +20,8 @@ EXPECTED_TOOLS = {
     "host_git",
     "job_get",
     "audit_recent",
+    "project_memory",
+    "project_verify_stage",
 }
 
 

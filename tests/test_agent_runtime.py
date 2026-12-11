@@ -438,7 +438,9 @@ async def test_runtime_rejects_malformed_nonempty_pong(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path) -> None:
+async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path, monkeypatch) -> None:
+    # No installed OTA trial in this policy/service-only fixture.
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
     import base64
     from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
     from sentinel_bs_shared.protocol import (
@@ -522,7 +524,9 @@ async def test_policy_apply_reload_digest_mismatch_is_unknown(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tmp_path) -> None:
+async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tmp_path, monkeypatch) -> None:
+    # No installed OTA trial in this policy/service-only fixture.
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
     import base64
 
     from sentinel_bs_agent.privileged import PolicyControlError
@@ -631,8 +635,9 @@ async def test_policy_attestation_helper_failure_does_not_cancel_inflight_job(tm
 )
 @pytest.mark.asyncio
 async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
-    tmp_path, helper_error_code, expected_apply_status
+    tmp_path, helper_error_code, expected_apply_status, monkeypatch
 ) -> None:
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
     import base64
 
     from sentinel_bs_agent.privileged import PolicyControlError
@@ -756,7 +761,9 @@ async def test_policy_apply_helper_failure_does_not_cancel_inflight_job(
 
 
 @pytest.mark.asyncio
-async def test_runtime_heartbeat_includes_policy_listed_service_health(tmp_path) -> None:
+async def test_runtime_heartbeat_includes_policy_listed_service_health(tmp_path, monkeypatch) -> None:
+    # No installed OTA trial in this policy/service-only fixture.
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: None)
     from sentinel_bs_agent.executor import ExecutionResult, ExecutionStatus
 
     config_path = tmp_path / "config.yaml"

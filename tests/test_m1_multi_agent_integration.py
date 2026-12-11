@@ -98,7 +98,8 @@ async def test_two_agents_restart_and_capability_change_without_hub_restart(tmp_
         hosts = await _wait_for_hosts(
             base_http,
             lambda items: len(items) == 2
-            and all(item["status"] == "online" for item in items),
+            and all(item["status"] == "online" for item in items)
+            and {item["label"] for item in items} == {"os1", "os2"},
         )
         hub_process_id = id(app)
         assert {item["label"] for item in hosts} == {"os1", "os2"}

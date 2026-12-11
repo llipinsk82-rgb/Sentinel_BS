@@ -118,8 +118,9 @@ def test_m7_parity_matrix_matches_current_public_tool_surface() -> None:
     assert set(functions) == {
         "hosts_list", "host_capabilities", "host_exec", "host_script_run",
         "host_read", "host_edit", "host_service", "host_git", "job_get", "audit_recent",
+        "project_memory", "project_verify_stage",
     }
-    read_only = {"hosts_list", "host_capabilities", "host_read", "audit_recent"}
+    read_only = {"hosts_list", "host_capabilities", "host_read", "audit_recent", "project_memory"}
     for name, decorator in functions.items():
         hints = [
             item.value
