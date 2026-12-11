@@ -372,6 +372,14 @@ class ProjectMemory:
             verdict = ("FAIL" if any(item["outcome"] == "FAIL" for item in evidence)
                        else "PASS" if all(item["outcome"] == "PASS" for item in evidence)
                        else "UNKNOWN")
+            # A stage cannot be accepted while an operation on it is still pending.
+            pending = connection.execute(
+                f"SELECT 1 FROM jobs WHERE {_PROJECT} = ? AND {_STAGE} = ? "
+                "AND status IN ('queued','dispatched','running') LIMIT 1",
+                (project_id, stage_id),
+            ).fetchone() is not None
+            if verdict == "PASS" and pending:
+                verdict = "UNKNOWN"
             oid = str(uuid4())
             timestamp = datetime.now(UTC).isoformat()
             summary = {
@@ -379,6 +387,7 @@ class ProjectMemory:
                 "plan_revision": plan_revision,
                 "stage_status": verdict,
                 "verification_basis": "authenticated_verifier_review_and_job_evidence",
+                "pending_stage_operations": pending,
                 "criteria": evidence,
             }
             AuditLog(self.storage).append_in_transaction(connection, AuditEvent(
@@ -431,26 +440,41 @@ class ProjectMemory:
             last = rejected["operations"][0]
         verified = None
         current = None
-        # Stream only latest verification per stage, not a large history.
+        # Preserve the last historical PASS separately from the latest review
+        # of the current stage. Never infer acceptance from a later job cursor.
         with self.storage.connect() as connection:
-            rows = connection.execute(
-                "SELECT timestamp, job_id, args_summary_json FROM ("
-                "SELECT timestamp, job_id, args_summary_json, id, "
-                f"ROW_NUMBER() OVER (PARTITION BY {_STAGE} ORDER BY id DESC) AS rn "
-                "FROM audit_events WHERE operation='project_stage_verification' "
-                f"AND {_PROJECT} = ?) WHERE rn=1 ORDER BY id DESC", (validate_id(project_id),)
-            ).fetchall()
-        for row in rows:
-            item = {"verification_id": row["job_id"], "timestamp": row["timestamp"],
-                    **json.loads(row["args_summary_json"])}
-            stage = item["project_context"]["stage_id"]
-            if verified is None and item["stage_status"] == "PASS":
-                verified = item
-            if last and last["stage_id"] == stage:
-                current = item
-        status = "UNKNOWN"
-        if current is not None and last["updated_at"] <= current["timestamp"]:
-            status = current["stage_status"]
+            connection.execute("BEGIN")
+            accepted = connection.execute(
+                "SELECT timestamp, job_id, args_summary_json FROM audit_events "
+                f"WHERE operation='project_stage_verification' AND {_PROJECT} = ? "
+                "AND json_extract(args_summary_json, '$.stage_status') = 'PASS' "
+                "ORDER BY id DESC LIMIT 1", (validate_id(project_id),)
+            ).fetchone()
+            if accepted is not None:
+                verified = {"verification_id": accepted["job_id"], "timestamp": accepted["timestamp"],
+                            **json.loads(accepted["args_summary_json"])}
+            status = "UNKNOWN"
+            if last is not None:
+                reviewed = connection.execute(
+                    "SELECT timestamp, job_id, args_summary_json FROM audit_events "
+                    f"WHERE operation='project_stage_verification' AND {_PROJECT} = ? AND {_STAGE} = ? "
+                    "ORDER BY id DESC LIMIT 1", (project_id, last["stage_id"]),
+                ).fetchone()
+                if reviewed is not None:
+                    current = {"verification_id": reviewed["job_id"], "timestamp": reviewed["timestamp"],
+                               **json.loads(reviewed["args_summary_json"])}
+                    newer_or_pending = connection.execute(
+                        f"SELECT 1 FROM jobs WHERE {_PROJECT} = ? AND {_STAGE} = ? "
+                        "AND (updated_at > ? OR status IN ('queued','dispatched','running')) LIMIT 1",
+                        (project_id, last["stage_id"], current["timestamp"]),
+                    ).fetchone()
+                    newer_rejection = connection.execute(
+                        "SELECT 1 FROM audit_events WHERE operation='project_request_rejected' "
+                        f"AND {_PROJECT} = ? AND {_STAGE} = ? AND timestamp > ? LIMIT 1",
+                        (project_id, last["stage_id"], current["timestamp"]),
+                    ).fetchone()
+                    if newer_or_pending is None and newer_rejection is None:
+                        status = current["stage_status"]
         return {
             "project_id": project_id,
             "latest_operation": last,
