@@ -511,6 +511,7 @@ class MCPToolService:
         task_id: str | None = None, host_id: str | None = None,
         since: str | None = None, until: str | None = None,
         execution_status: str | None = None, failures_only: bool = False,
+        outcome: str | None = None,
         cursor: int | None = None, limit: int = 20,
     ) -> dict[str, object]:
         self._require_scope("sentinel:read")
@@ -527,13 +528,15 @@ class MCPToolService:
                 raise ValueError("project_id required")
             if action == "checkpoint":
                 return memory.checkpoint(project_id)
+            if action == "rejections":
+                return memory.rejections(project_id, stage_id=stage_id, host_id=host_id, cursor=cursor, limit=limit)
             if action == "verifications":
                 return memory.verifications(project_id, stage_id=stage_id, cursor=cursor, limit=limit)
             if action == "history":
                 return memory.history(
                     project_id, stage_id=stage_id, task_id=task_id, host_id=host_id,
                     since=since, until=until, execution_status=execution_status,
-                    failures_only=failures_only, cursor=cursor, limit=limit,
+                    failures_only=failures_only, outcome=outcome, cursor=cursor, limit=limit,
                 )
             raise ValueError("invalid project memory action")
         except ValueError as exc:
@@ -573,9 +576,18 @@ class MCPToolService:
             context = normalize_context(project_context)
         except ValueError as exc:
             raise MCPToolError(str(exc)) from exc
+        def record_rejection(code: str, known_host: bool = True) -> None:
+            # Older in-process test adapters do not expose the production audit.
+            if callable(getattr(getattr(self.jobs, "audit", None), "append", None)):
+                ProjectMemory(self.storage).record_rejection(
+                    actor=self._actor(), host_id=host_id if known_host else "UNKNOWN",
+                    operation=operation, code=code, context=context,
+                )
         if self.storage.get_host(host_id) is None:
+            record_rejection("unknown_host", known_host=False)
             raise MCPToolError("unknown_host")
         if timeout_seconds <= 0:
+            record_rejection("invalid_timeout")
             raise MCPToolError("timeout_seconds must be positive")
         try:
             job = await self.jobs.submit(
@@ -588,6 +600,8 @@ class MCPToolService:
                 **({"project_context": context} if context is not None else {}),
             )
         except JobDispatchError as exc:
+            if exc.code in {"host_offline", "host_reconnecting", "unknown_host", "invalid_timeout", "idempotency_conflict"}:
+                record_rejection(exc.code, known_host=exc.code != "unknown_host")
             raise MCPToolError(exc.code) from exc
         return self._serialize_job(job)
 
