@@ -284,10 +284,10 @@ def validate_source(source):
     def windows_path(value):
         if not isinstance(value, str) or not 3 < len(value) <= 512:
             return False
-        if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_. \\\\-]+", value):
+        if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_.$() \\\\-]+", value):
             return False
         parts = PureWindowsPath(value).parts
-        return all(p not in {".", ".."} and not p.endswith((" ", ".")) and not PureWindowsPath(p).is_reserved()
+        return all(p not in {".", ".."} and not p.endswith((" ", ".")) and not re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", p.split(".",1)[0].rstrip().upper())
                    for p in parts[1:])
     if "collector_python" in source:
         exe = source["collector_python"]

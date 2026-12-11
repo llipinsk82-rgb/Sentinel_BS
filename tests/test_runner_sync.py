@@ -265,6 +265,7 @@ def test_windows_source_validation():
               "path":r"D:\BlackServ Rescue\state.json", "collector_python":r"C:\Program Files\SentinelBS\runtime\python.exe",
               "plan_sha256":"a"*64,"tasks":{"task":"USB-01"},"adapter":"snapshot_v1"}
     assert validate_source(source) == source
+    assert validate_source({**source,"path":r"C:\Windows\TEMP\pytest-of-DELL$\state.json"})["project_id"] == "RESCUE"
     for path in (r"\\server\share\state.json", r"D:\..\secret", r"D:\state.json:stream",
                  r"D:\NUL", r"D:\folder.\file.json", r"D:relative.json"):
         with pytest.raises(ValueError):
