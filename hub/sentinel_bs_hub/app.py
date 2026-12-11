@@ -269,6 +269,7 @@ def create_app(
     policy_authority_public_key: bytes | None = None,
     policy_security: PolicyManagerSecuritySettings | None = None,
     project_memory_retention_days: int = 0,
+    project_runner_sync: bool = False,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -500,11 +501,18 @@ def create_app(
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
         health_task = asyncio.create_task(health_monitor.run())
+        runner_task = None
+        if project_runner_sync:
+            from .runner_sync import RunnerSync
+            runner_task = asyncio.create_task(RunnerSync(storage, mcp_tools.with_actor("hub:runner-sync"), []).run())
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
             health_task.cancel()
+            if runner_task is not None:
+                runner_task.cancel()
+                await asyncio.gather(runner_task, return_exceptions=True)
             await asyncio.gather(health_task, return_exceptions=True)
             for task in tuple(lifecycle_disconnect_tasks):
                 task.cancel()

@@ -426,6 +426,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             panel_access_verifier=panel_access_verifier,
             policy_security=policy_security,
             project_memory_retention_days=int(os.environ.get("SENTINEL_BS_PROJECT_MEMORY_RETENTION_DAYS", "90")),
+            project_runner_sync=True,
         ),
         host=host,
         port=port,

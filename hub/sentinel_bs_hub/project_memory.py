@@ -185,12 +185,15 @@ class ProjectMemory:
             with self.storage.connect() as connection:
                 event = connection.execute(
                     "SELECT timestamp, host_id, job_id, args_summary_json, operation FROM audit_events "
-                    "WHERE job_id=? AND operation IN ('project_request_rejected','project_stage_verification')",
+                    "WHERE job_id=? AND operation IN ('project_request_rejected','project_stage_verification','project_runner_observation','project_runner_event','project_runner_checkpoint')",
                     (operation_id,)
                 ).fetchone()
             if event is None:
                 return {"found": False, "operation_id": operation_id}
             summary = json.loads(event["args_summary_json"])
+            if event["operation"] in {"project_runner_observation", "project_runner_event", "project_runner_checkpoint"}:
+                return {"found": True, "operation_id": operation_id, "observed_at": event["timestamp"],
+                        "host_id": event["host_id"], **summary.pop("project_context"), **summary}
             if event["operation"] == "project_stage_verification":
                 return {"found": True, "operation_id": operation_id, "timestamp": event["timestamp"],
                         **summary["project_context"], "verification": summary}
@@ -438,6 +441,14 @@ class ProjectMemory:
         last = latest[0] if latest else None
         if rejected["operations"] and (last is None or rejected["operations"][0]["created_at"] > last["created_at"]):
             last = rejected["operations"][0]
+        from .runner_sync import runner_history, runner_checkpoints, runner_source_status
+        runner = runner_history(self.storage, project_id, limit=10, observations_only=True)
+        latest_runner = runner["runner_operations"][0] if runner["runner_operations"] else None
+        # Runner observations are not Sentinel jobs and never supply acceptance evidence.
+        runner_heads = runner_checkpoints(self.storage, project_id)
+        active_stage = last["stage_id"] if last else None
+        if runner_heads and runner_heads[0]["runner_head"]:
+            active_stage = runner_heads[0]["project_context"]["stage_id"]
         verified = None
         current = None
         # Preserve the last historical PASS separately from the latest review
@@ -454,11 +465,11 @@ class ProjectMemory:
                 verified = {"verification_id": accepted["job_id"], "timestamp": accepted["timestamp"],
                             **json.loads(accepted["args_summary_json"])}
             status = "UNKNOWN"
-            if last is not None:
+            if active_stage is not None:
                 reviewed = connection.execute(
                     "SELECT timestamp, job_id, args_summary_json FROM audit_events "
                     f"WHERE operation='project_stage_verification' AND {_PROJECT} = ? AND {_STAGE} = ? "
-                    "ORDER BY id DESC LIMIT 1", (project_id, last["stage_id"]),
+                    "ORDER BY id DESC LIMIT 1", (project_id, active_stage),
                 ).fetchone()
                 if reviewed is not None:
                     current = {"verification_id": reviewed["job_id"], "timestamp": reviewed["timestamp"],
@@ -466,18 +477,29 @@ class ProjectMemory:
                     newer_or_pending = connection.execute(
                         f"SELECT 1 FROM jobs WHERE {_PROJECT} = ? AND {_STAGE} = ? "
                         "AND (updated_at > ? OR status IN ('queued','dispatched','running')) LIMIT 1",
-                        (project_id, last["stage_id"], current["timestamp"]),
+                        (project_id, active_stage, current["timestamp"]),
                     ).fetchone()
                     newer_rejection = connection.execute(
                         "SELECT 1 FROM audit_events WHERE operation='project_request_rejected' "
                         f"AND {_PROJECT} = ? AND {_STAGE} = ? AND timestamp > ? LIMIT 1",
-                        (project_id, last["stage_id"], current["timestamp"]),
+                        (project_id, active_stage, current["timestamp"]),
                     ).fetchone()
-                    if newer_or_pending is None and newer_rejection is None:
+                    newer_runner = connection.execute(
+                        "SELECT 1 FROM audit_events WHERE operation IN ('project_runner_observation','project_runner_event') "
+                        f"AND {_PROJECT} = ? AND {_STAGE} = ? AND timestamp > ? LIMIT 1",
+                        (project_id, active_stage, current["timestamp"]),
+                    ).fetchone()
+                    if newer_or_pending is None and newer_rejection is None and newer_runner is None:
                         status = current["stage_status"]
         return {
             "project_id": project_id,
             "latest_operation": last,
+            "current_stage_id": active_stage,
+            "runner_checkpoints": runner_heads,
+            "runner_sources": runner_source_status(self.storage, project_id),
+            "latest_runner_observation": latest_runner,
+            "recent_runner_observations": runner["runner_operations"],
+            "runner_history_cursor": runner["next_cursor"],
             "last_verified_stage": verified["project_context"]["stage_id"] if verified else None,
             "last_verified_stage_record": ({key: val for key, val in verified.items() if key != "criteria"} if verified else None),
             "stage_status": status,
