@@ -1979,3 +1979,21 @@ def test_reconcile_orphaned_jobs_atomic_audit_and_late_result(tmp_path, monkeypa
                                  truncated=False,duration_ms=10).model_dump())
     assert broker.handle_result(result).status is JobStatus.FAILED
     assert len([e for e in broker.audit.recent() if e.job_id==job.job_id])==1
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation,args",[("lifecycle_update",{"release_id":"a"*40,"archive_sha256":"b"*64}),
+    ("service",{"service":"sentinelbs","action":"restart"}),("service",{"service":"sentinel-agent","action":"restart"})])
+async def test_busy_agent_refuses_disruptive_jobs(tmp_path, operation, args):
+    storage, identity, sessions, broker = _setup(tmp_path)
+    host_id=identity.host_id
+    storage.set_host_status(host_id,HostStatus.ONLINE)
+    sessions.connected.add(host_id)
+    running=await broker.submit(host_id,"exec",{"argv":["hostname"]},actor="test",timeout_seconds=30)
+    assert broker.host_has_active_jobs(host_id)
+    with pytest.raises(JobDispatchError) as e:
+        await broker.submit(host_id,operation,args,actor="test",timeout_seconds=30)
+    assert e.value.code=="host_busy"
+    assert e.value.retryable
+    assert len(sessions.sent)==1
+    assert broker.get(running.job_id).status==JobStatus.DISPATCHED
+    assert len(broker.list_recent(host_id=host_id))==1

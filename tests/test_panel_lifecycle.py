@@ -727,3 +727,35 @@ def test_auto_download_is_explicit_and_staged_fallback_retained(monkeypatch):
     fields["update_source"] = "download"
     assert client.post(f"/hosts/{HOST_ID}/update",data=fields,follow_redirects=False).status_code == 409
     assert len(service.update_calls) == 2
+
+def test_windows_restart_uses_windows_policy_alias(monkeypatch):
+    original = _Registry.public_hosts
+    def windows(self):
+        result = original(self)
+        result[0]["telemetry"]["os_name"] = "Windows"
+        return result
+    monkeypatch.setattr(_Registry, "public_hosts", windows)
+    operations = _Operations()
+    client, _ = _client(capabilities=["heartbeat","services"], operations=operations)
+    token = _restart_csrf(client.get(f"/hosts/{HOST_ID}").text)
+    response = client.post(f"/hosts/{HOST_ID}/restart-agent", data={"restart_csrf_token":token}, follow_redirects=False)
+    assert response.status_code == 303
+    assert operations.service_calls[0]["service"] == "sentinelbs"
+
+
+def test_busy_restart_and_update_do_not_dispatch(monkeypatch):
+    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b"*40)
+    operations = _Operations()
+    client, lifecycle = _client(capabilities=["heartbeat","services","lifecycle_update"], operations=operations)
+    page = client.get(f"/hosts/{HOST_ID}").text
+    token = _restart_csrf(page)
+    update_token = _csrf(page)
+    monkeypatch.setattr(_Jobs, "host_has_active_jobs", lambda self, host_id: True, raising=False)
+    page = client.get(f"/hosts/{HOST_ID}").text
+    assert "Agent busy" in page
+    assert 'name="restart_csrf_token"' not in page
+    assert client.post(f"/hosts/{HOST_ID}/restart-agent", data={"restart_csrf_token":token}).status_code == 409
+    response=client.post(f"/hosts/{HOST_ID}/update", data={"lifecycle_csrf_token":update_token,"confirmation":f"UPDATE {HOST_ID}","release_id":"b"*40})
+    assert response.status_code == 409
+    assert "active jobs" in response.text
+    assert not operations.service_calls and not lifecycle.update_calls
