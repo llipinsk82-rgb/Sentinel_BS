@@ -32,6 +32,9 @@
   {% include "partials/host_jobs.html" %}
 </div>
 <div class="v6-admin-actions" aria-label="Host administration">
+{% if owner_actions and host_busy %}
+<div class="notice warning"><strong>Agent busy</strong><p>Active jobs must finish before restarting or updating this agent. No update has been queued by this notice. Refresh after the jobs finish.</p></div>
+{% endif %}
 {% if restart_can_run %}
 <section id="agent-restart" class="stack lifecycle-stack">
   <div class="notice warning">
@@ -52,7 +55,7 @@
     <form method="post" action="{{ panel_base }}/hosts/{{ view.host.host_id }}/update" novalidate>
       <input type="hidden" name="lifecycle_csrf_token" value="{{ lifecycle_csrf_token }}">
       <input type="hidden" name="release_id" value="{{ lifecycle_update_release_id }}">
-      <p>The archive checksum is derived from the published, verified Linux package.</p>
+      <p>The archive checksum is derived from the published, verified package.</p>
       {% if lifecycle_can_download %}
       <label>Package source
         <select name="update_source">

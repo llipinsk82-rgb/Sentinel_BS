@@ -739,6 +739,15 @@ class JobBroker:
         if timeout_seconds <= 0:
             raise JobDispatchError("invalid_timeout")
 
+        # A disruptive lifecycle operation must never be queued behind an
+        # active job. Admission and job creation occur without an await on
+        # this broker's event loop; the existing lifecycle reservation then
+        # prevents further dispatch until reconnect.
+        agent_restart = (operation == "service" and args.get("action") == "restart"
+                         and args.get("service") in {"sentinel-agent", "sentinelbs"})
+        if (operation == "lifecycle_update" or agent_restart) and self.host_has_active_jobs(host_id):
+            raise JobDispatchError("host_busy", retryable=True)
+
         if idempotency_key is None:
             job = self.store.create(
                 host_id=host_id, operation=operation,
@@ -992,6 +1001,13 @@ class JobBroker:
 
     def list_recent(self, *, host_id: str | None = None, limit: int = 50) -> list[JobRecord]:
         return self.store.list_recent(host_id=host_id, limit=limit)
+
+    def host_has_active_jobs(self, host_id: str) -> bool:
+        with self.storage.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM jobs WHERE host_id=? AND status IN ('queued','dispatched','running') LIMIT 1",
+                (host_id,),
+            ).fetchone() is not None
 
     def latest_lifecycle_update(self, host_id: str) -> JobRecord | None:
         return self.store.latest_lifecycle_update(host_id)

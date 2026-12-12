@@ -116,6 +116,18 @@ class ScopedPolicyConstraints:
         return tuple(sorted({action for _, _, actions in self.service_rules for action in actions}))
 
 
+def _agent_restart_alias(host: dict) -> str:
+    telemetry = host.get("telemetry")
+    if isinstance(telemetry, dict) and str(telemetry.get("os_name") or "").casefold() == "windows":
+        return "sentinelbs"
+    return "sentinel-agent"
+
+
+def _host_has_active_jobs(jobs, host_id: str) -> bool:
+    reader = getattr(jobs, "host_has_active_jobs", None)
+    return bool(reader(host_id)) if callable(reader) else False
+
+
 _ALLOWED_AUDIT_OPERATIONS = frozenset({"job_cancel", "health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -678,8 +690,12 @@ def build_panel_app(
                 if status in {"disabled", "revoked"}:
                     continue
                 reason = None
+                if observed == fleet_target and status == "online":
+                    continue
                 if status != "online":
-                    reason = "Agent offline"
+                    reason = "Agent reconnecting" if status == "reconnecting" else "Agent offline"
+                elif _host_has_active_jobs(jobs, raw_host["host_id"]):
+                    reason = "Active jobs — wait before updating"
                 elif not isinstance(capabilities, list) or "lifecycle_update" not in capabilities:
                     reason = "Agent does not advertise OTA support"
                 elif package is None or package.release_id != fleet_target:
@@ -771,6 +787,7 @@ def build_panel_app(
                 and package is not None
                 and package.release_id == release_id
                 and lifecycle.supports_download(host["host_id"])
+                and not _host_has_active_jobs(jobs, host["host_id"])
             ):
                 continue
             if platform not in digest_cache:
@@ -963,10 +980,13 @@ def build_panel_app(
         owner_actions = _owner_actions_allowed(request)
         active_host = str(host.get("status") or "") not in {"disabled", "revoked"}
         capabilities = host.get("capabilities")
+        host_busy = _host_has_active_jobs(jobs, host_id)
 
         if (
             owner_actions
             and active_host
+            and host.get("status") == "online"
+            and not host_busy
             and app.state.operations_service is not None
             and isinstance(capabilities, list)
             and "services" in capabilities
@@ -994,6 +1014,7 @@ def build_panel_app(
             package = load_packages(agent_download_root).get(package_platform)
             lifecycle_can_update = (
                 host.get("status") == "online"
+                and not host_busy
                 and isinstance(capabilities, list)
                 and "lifecycle_update" in capabilities
                 and lifecycle_update_release_id is not None
@@ -1027,6 +1048,7 @@ def build_panel_app(
                 "lifecycle_update_release_id": lifecycle_update_release_id,
                 "lifecycle_csrf_token": lifecycle_csrf_token,
                 "restart_can_run": restart_can_run,
+                "host_busy": host_busy,
                 "restart_csrf_token": restart_csrf_token,
             },
         )
@@ -1052,20 +1074,22 @@ def build_panel_app(
             raise HTTPException(status_code=404, detail="unknown host")
         capabilities = host.get("capabilities")
         if (
-            str(host.get("status") or "") in {"disabled", "revoked"}
+            host.get("status") != "online"
             or not isinstance(capabilities, list)
             or "services" not in capabilities
         ):
             raise HTTPException(status_code=409, detail="agent restart unavailable")
 
+        if _host_has_active_jobs(jobs, host_id):
+            raise HTTPException(status_code=409, detail="active jobs; wait before restarting agent")
         try:
             await service.with_actor(actor).host_service(
                 host_id,
-                "sentinel-agent",
+                _agent_restart_alias(host),
                 "restart",
                 operation_key=f"panel-restart-{secrets.token_hex(12)}",
             )
-        except (MCPToolError, KeyError, ValueError) as exc:
+        except (MCPToolError, KeyError, ValueError, JobDispatchError) as exc:
             raise HTTPException(status_code=409, detail="agent restart failed") from exc
 
         return RedirectResponse(
@@ -1134,6 +1158,8 @@ def build_panel_app(
             or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
         ):
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
+        if _host_has_active_jobs(jobs, host_id):
+            raise HTTPException(status_code=409, detail="active jobs; wait before updating agent")
         package_platform = (
             "windows"
             if isinstance(telemetry, dict)
@@ -1181,7 +1207,8 @@ def build_panel_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc
         except JobDispatchError as exc:
-            raise HTTPException(status_code=409, detail="host unavailable for update") from exc
+            detail = "active jobs; wait before updating agent" if exc.code == "host_busy" else "host unavailable for update"
+            raise HTTPException(status_code=409, detail=detail) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid lifecycle update") from exc
         return RedirectResponse(
