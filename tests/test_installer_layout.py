@@ -79,6 +79,71 @@ def test_fresh_release_store_is_traversable_under_private_umask(tmp_path) -> Non
     assert (root / "var/lib/sentinel-bs").stat().st_mode & 0o777 == 0o750
 
 
+def test_install_repairs_only_legacy_private_umask_directory_modes(tmp_path) -> None:
+    source = _release(tmp_path, "ab" * 20)
+    expected_modes = {
+        path.relative_to(source): path.stat().st_mode & 0o777
+        for path in source.rglob("*")
+        if path.is_dir()
+    }
+    source.chmod(0o700)
+    for path in source.rglob("*"):
+        if path.is_dir():
+            path.chmod((path.stat().st_mode & 0o777) & ~0o077)
+
+    root = tmp_path / "root-legacy-umask"
+    installed = install_release(
+        source,
+        target_root=root,
+        role="hub",
+        no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed.name == "ab" * 20
+    assert source.stat().st_mode & 0o777 == 0o755
+    for relative, mode in expected_modes.items():
+        assert (source / relative).stat().st_mode & 0o777 == mode
+
+
+def test_install_does_not_repair_unrelated_directory_mode_mismatch(tmp_path) -> None:
+    source = _release(tmp_path, "ac" * 20)
+    runtime = source / "runtime"
+    runtime.chmod(0o711)
+
+    with pytest.raises(InstallError, match="release verification failed"):
+        install_release(
+            source,
+            target_root=tmp_path / "root-bad-mode",
+            role="hub",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert runtime.stat().st_mode & 0o777 == 0o711
+
+
+def test_legacy_mode_repair_never_chmods_through_symlink_parent(tmp_path) -> None:
+    source = _release(tmp_path, "ad" * 20)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o700)
+    runtime = source / "runtime"
+    shutil.rmtree(runtime)
+    runtime.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(InstallError, match="release verification failed"):
+        install_release(
+            source,
+            target_root=tmp_path / "root-symlink-parent",
+            role="hub",
+            no_systemctl=True,
+            venv_builder=_fake_venv_builder,
+        )
+
+    assert outside.stat().st_mode & 0o777 == 0o700
+
+
 def test_agent_staging_layout_is_non_root_and_persists_no_enrollment_input(tmp_path) -> None:
     release_id = "a" * 40
     source = _release(tmp_path, release_id)

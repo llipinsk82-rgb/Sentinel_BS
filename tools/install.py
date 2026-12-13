@@ -23,9 +23,21 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 
 try:
-    from .sentinel_bs_release import ReleaseVerificationError, verify_manifest, validate_release_id, _load_manifest
+    from .sentinel_bs_release import (
+        ReleaseVerificationError,
+        verify_manifest,
+        validate_release_id,
+        _load_manifest,
+        _safe_relative,
+    )
 except ImportError:  # bundled standalone installer
-    from sentinel_bs_release import ReleaseVerificationError, verify_manifest, validate_release_id, _load_manifest
+    from sentinel_bs_release import (
+        ReleaseVerificationError,
+        verify_manifest,
+        validate_release_id,
+        _load_manifest,
+        _safe_relative,
+    )
 
 
 class InstallError(RuntimeError):
@@ -1148,6 +1160,70 @@ def _activate_services(
         _run(["systemctl", "restart", "sentinel-bs-agent.service"])
 
 
+def _repair_legacy_private_umask_source_modes(source: Path) -> None:
+    """Repair only the directory-mode loss produced by the legacy extractor.
+
+    Older privileged helpers extracted verified tar archives under umask 077.
+    Python's tar data filter intentionally leaves directory modes unset, so
+    canonical 0755/0750 directories became 0700 before the new installer ran.
+    The outer archive digest is already authenticated by lifecycle_update, but
+    the installer still performs strict manifest verification after this
+    narrowly-scoped compatibility repair.
+
+    Any mode mismatch that cannot be explained exactly by masking with 0077 is
+    left untouched so verify_manifest() remains fail-closed.
+    """
+    try:
+        root_info = source.lstat()
+    except OSError as exc:
+        raise ReleaseVerificationError("invalid release root") from exc
+    if source.is_symlink() or not stat.S_ISDIR(root_info.st_mode):
+        raise ReleaseVerificationError("invalid release root")
+
+    root_mode = stat.S_IMODE(root_info.st_mode)
+
+    manifest = _load_manifest(source)
+    repairs: list[tuple[Path, int]] = []
+    for relative, entry in manifest["files"].items():
+        if not isinstance(relative, str) or not isinstance(entry, dict):
+            raise ReleaseVerificationError("invalid manifest entry")
+        if _safe_relative(Path(relative)) != relative:
+            raise ReleaseVerificationError("non-canonical manifest path")
+        if entry.get("type") != "directory":
+            continue
+        raw_mode = entry.get("mode")
+        if (
+            not isinstance(raw_mode, str)
+            or len(raw_mode) != 4
+            or any(char not in "01234567" for char in raw_mode)
+        ):
+            raise ReleaseVerificationError("invalid directory mode")
+        desired = int(raw_mode, 8)
+        path = source / relative
+        try:
+            info = path.lstat()
+            resolved = path.resolve(strict=True)
+        except OSError:
+            continue
+        # Do not chmod through any symlink component before strict manifest
+        # verification has established the release tree.
+        if resolved != path or path.is_symlink() or not stat.S_ISDIR(info.st_mode):
+            continue
+        current = stat.S_IMODE(info.st_mode)
+        if current == desired:
+            continue
+        if current != (desired & ~0o077):
+            continue
+        if desired & 0o7000 or desired & 0o022:
+            continue
+        repairs.append((path, desired))
+
+    if root_mode == 0o700:
+        source.chmod(0o755)
+    for path, desired in repairs:
+        path.chmod(desired)
+
+
 def _install_release_unlocked(
     source_release: str | Path,
     *,
@@ -1201,6 +1277,7 @@ def _install_release_unlocked(
         _validate_panel_public_origin(panel_public_origin)
         _validate_existing_policy_security(root, allow_missing_parent=True)
     try:
+        _repair_legacy_private_umask_source_modes(source)
         manifest = verify_manifest(source)
     except ReleaseVerificationError as exc:
         raise InstallError("release verification failed") from exc
