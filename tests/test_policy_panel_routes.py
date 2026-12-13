@@ -1206,8 +1206,10 @@ def test_non_htmx_invalid_config_keeps_existing_422_json_contract(tmp_path):
 
 
 @pytest.mark.parametrize("writable", [True, False])
-def test_windows_yaml_native_view_and_owner_save(tmp_path, writable):
-    from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, RuntimeConfigSaveResultPayloadV1
+@pytest.mark.parametrize("typed", [False, True])
+def test_windows_yaml_native_view_and_owner_save(tmp_path, writable, typed):
+    from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1, RuntimeConfigSaveResultPayloadV1
+    from sentinel_bs_shared.windows_config import parse_windows_config_yaml
     from uuid import uuid4
     import hashlib
     raw = r"allowed_commands: ['C:\Program Files\GitHub CLI\gh.exe']"
@@ -1220,7 +1222,7 @@ def test_windows_yaml_native_view_and_owner_save(tmp_path, writable):
     calls = []
     class Sessions:
         def supports(self, host_id, feature):
-            return feature == "windows_runtime_config_v1"
+            return feature == "windows_runtime_config_v1" or (typed and feature == "windows_managed_config_v1")
         async def save_runtime_config(self, host_id, *, expected_config_digest, config):
             calls.append((host_id,expected_config_digest,config))
             return RuntimeConfigSaveResultPayloadV1(request_id=str(uuid4()),status="saved")
@@ -1238,13 +1240,23 @@ def test_windows_yaml_native_view_and_owner_save(tmp_path, writable):
     assert wrong.status_code == 403 and not calls
     response = client.post(f"/hosts/{HOST_ID}/config/save",data=body,headers={"Origin":"https://hub.example"})
     assert response.status_code == 200
-    assert len(calls) == 1 and calls[0][2].yaml_text == desired
-    assert isinstance(calls[0][2],WindowsRuntimeConfigV1)
+    assert len(calls) == 1
+    if typed:
+        assert isinstance(calls[0][2], WindowsManagedRuntimeConfigV1)
+        assert calls[0][2].config == parse_windows_config_yaml(desired)
+        body["desired_config_yaml"] = "features: ["
+        invalid = client.post(f"/hosts/{HOST_ID}/config/save", data=body, headers={"Origin": "https://hub.example"})
+        assert invalid.status_code == 422 and len(calls) == 1
+    else:
+        assert isinstance(calls[0][2], WindowsRuntimeConfigV1)
+        assert calls[0][2].yaml_text == desired
 
 
 @pytest.mark.asyncio
-async def test_windows_runtime_read_owner_only_and_save_negotiation():
-    from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+@pytest.mark.parametrize("typed", [False, True])
+async def test_windows_runtime_read_owner_only_and_save_negotiation(typed):
+    from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1
+    from sentinel_bs_shared.windows_config import parse_windows_config_yaml, render_windows_config_yaml
     from sentinel_bs_hub.policy_control import PolicyControlUnavailable
     import hashlib
     raw = "agent: {}"
@@ -1255,7 +1267,7 @@ async def test_windows_runtime_read_owner_only_and_save_negotiation():
             return feature == "runtime_config_save_v1" and self.writable
         async def request_runtime_config(self, host_id):
             self.calls += 1
-            return SimpleNamespace(config=WindowsRuntimeConfigV1(yaml_text=raw,writable=True))
+            return SimpleNamespace(config=WindowsManagedRuntimeConfigV1(config=parse_windows_config_yaml(raw), writable=True) if typed else WindowsRuntimeConfigV1(yaml_text=raw,writable=True), observed_config_digest="e"*64, runtime_config_revision=42)
     class Service:
         storage = SimpleNamespace(get_active_policy_apply_for_host=lambda host_id: None)
         sessions = Sessions()
@@ -1266,7 +1278,8 @@ async def test_windows_runtime_read_owner_only_and_save_negotiation():
     hidden=await backend.snapshot(HOST_ID)
     assert hidden.config is None and service.sessions.calls == 0
     read=await backend.snapshot(HOST_ID,allow_runtime_config=True)
-    assert read.config.yaml_text == raw and not read.editable
-    assert read.config_digest == hashlib.sha256(raw.encode()).hexdigest()
+    assert read.config.yaml_text == (render_windows_config_yaml(parse_windows_config_yaml(raw)) if typed else raw) and not read.editable
+    assert read.config_digest == ("e"*64 if typed else hashlib.sha256(raw.encode()).hexdigest())
+    assert read.config_revision == (42 if typed else 7)
     service.sessions.writable=True
     assert (await backend.snapshot(HOST_ID,allow_runtime_config=True)).editable

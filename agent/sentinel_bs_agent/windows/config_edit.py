@@ -14,7 +14,8 @@ from uuid import uuid4
 
 import yaml
 
-from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1
+from sentinel_bs_shared.windows_config import parse_windows_config_yaml, render_windows_config_yaml
 from .config import ConfigError, ConfigManager
 from .policy import validate_local_windows_path
 from .windows_acl import is_local_system, copy_file_security, file_security
@@ -69,10 +70,21 @@ def _read(path: Path) -> str:
     return data.decode("utf-8")
 
 
-def read_config(manager: ConfigManager) -> WindowsRuntimeConfigV1:
+def read_config(manager: ConfigManager, *, typed: bool = False):
     text = _read(manager.path)
     _validate(text)
+    if typed:
+        return WindowsManagedRuntimeConfigV1(config=parse_windows_config_yaml(text), writable=is_local_system())
     return WindowsRuntimeConfigV1(yaml_text=text, writable=is_local_system())
+
+
+def observe_config(manager: ConfigManager, *, typed: bool = False):
+    before = _read(manager.path)
+    document = read_config(manager, typed=typed)
+    loaded = manager.load()
+    if _read(manager.path) != before:
+        raise ConfigError("config changed during observation")
+    return document, digest(before), loaded.revision
 
 
 def _replace_file(path: Path, candidate: Path, backup: Path | None) -> None:
@@ -95,28 +107,29 @@ def _replace_file(path: Path, candidate: Path, backup: Path | None) -> None:
         raise PermissionError("published config security differs")
 
 
-def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeConfigV1):
+def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeConfigV1 | WindowsManagedRuntimeConfigV1):
     if not is_local_system():
         raise PermissionError("existing Administrator profile required")
     path = manager.path
     previous = _read(path)
     if digest(previous) != expected:
         raise ConfigConflict()
-    _validate(desired.yaml_text)
+    text = render_windows_config_yaml(desired.config) if isinstance(desired, WindowsManagedRuntimeConfigV1) else desired.yaml_text
+    _validate(text)
     # Validate before touching the active file, then recheck for external edits.
     fd, name = tempfile.mkstemp(prefix=".config-candidate-", dir=path.parent)
     candidate = Path(name)
     backup = path.with_name(path.name + ".bak-" + uuid4().hex)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(desired.yaml_text.encode("utf-8"))
+            stream.write(text.encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         if digest(_read(path)) != expected:
             raise ConfigConflict()
         try:
             _replace_file(path, candidate, backup)
-            if _read(path) != desired.yaml_text or _read(backup) != previous:
+            if _read(path) != text or _read(backup) != previous:
                 raise ConfigError("post-write verification failed")
             return manager.load()
         except BaseException:
@@ -125,7 +138,7 @@ def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeCo
             if backup.exists() and _read(backup) == previous:
                 if not path.exists():
                     os.replace(backup, path)
-                elif _read(path) == desired.yaml_text:
+                elif _read(path) == text:
                     _replace_file(path, backup, None)
                 elif _read(path) != previous:
                     raise ConfigError("config changed during recovery")

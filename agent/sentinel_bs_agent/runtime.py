@@ -949,7 +949,7 @@ class AgentRuntime:
                             Envelope.new(
                                 MessageType.RUNTIME_CONFIG,
                                 host_id=self.identity.host_id,
-                                payload=response.model_dump(mode="json"),
+                                payload=response.model_dump(mode="json", exclude_none=True),
                             )
                         )
                         continue

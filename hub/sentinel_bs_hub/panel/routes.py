@@ -57,7 +57,8 @@ from .operations import (
     parse_payload,
     verify_operations_csrf,
 )
-from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1
+from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1
+from sentinel_bs_shared.windows_config import parse_windows_config_yaml
 
 from .policy_views import (
     POLICY_DOMAINS,
@@ -2040,11 +2041,14 @@ def build_panel_app(
             try:
                 raw = _one_field(fields, "desired_config_yaml")
                 windows = sessions.supports(host_id, "windows_runtime_config_v1") if hasattr(sessions, "supports") else False
-                desired = WindowsRuntimeConfigV1(yaml_text=raw) if windows else parse_config_yaml(raw)
+                if windows and sessions.supports(host_id, "windows_managed_config_v1"):
+                    desired = WindowsManagedRuntimeConfigV1(config=parse_windows_config_yaml(raw))
+                else:
+                    desired = WindowsRuntimeConfigV1(yaml_text=raw) if windows else parse_config_yaml(raw)
                 expected = _one_field(fields, "expected_config_digest")
                 if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
                     raise ValueError("invalid digest")
-            except (ConfigEditorError, ValidationError, ValueError) as exc:
+            except (ConfigEditorError, ValidationError, ValueError, yaml.YAMLError) as exc:
                 message = exc.public_message if isinstance(exc, ConfigEditorError) else "Invalid config"
                 return _TEMPLATES.TemplateResponse(request, "partials/config_validation.html", {"error_message": message, "error_path": getattr(exc, "path", None)}, status_code=422, headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"})
             try:

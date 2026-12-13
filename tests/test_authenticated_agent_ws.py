@@ -738,3 +738,22 @@ def test_linux_ota_negotiation_preserves_policy_handshake(tmp_path):
             assert pong.payload["control_features"] == ["policy_manager_v1"]
             assert app.state.sessions.supports(identity.host_id,"lifecycle_download_v1")
             assert app.state.sessions.supports(identity.host_id,"runtime_config_save_v1")
+
+
+@pytest.mark.parametrize('typed', [False, True])
+@pytest.mark.parametrize('writable', [False, True])
+def test_windows_typed_config_negotiation_is_additive(tmp_path, typed, writable):
+    app, _, identity, _ = _app_and_two_hosts(tmp_path)
+    features = ['windows_runtime_config_v1'] + (['windows_runtime_config_save_v1'] if writable else [])
+    hello = Envelope.new(MessageType.HELLO, host_id=identity.host_id, payload=HelloPayload(
+        hostname='windows-fixture', agent_version='0.1.0', capabilities=['heartbeat'],
+        capabilities_hash='fixture', config_revision=1, control_features=features,
+        windows_managed_config=typed).model_dump())
+    with TestClient(app) as client:
+        with client.websocket_connect('/agent/ws', headers={'Authorization': 'Bearer ' + identity.credential}) as ws:
+            ws.send_text(hello.model_dump_json())
+            pong = Envelope.model_validate_json(ws.receive_text())
+            assert pong.payload['windows_runtime_config_v1'] is True
+            assert pong.payload.get('windows_managed_config_v1', False) is typed
+            assert app.state.sessions.supports(identity.host_id, 'windows_managed_config_v1') is typed
+            assert app.state.sessions.supports(identity.host_id, 'runtime_config_save_v1') is writable

@@ -18,7 +18,7 @@ from sentinel_bs_shared.protocol import (
     RuntimeConfigReadPayloadV1,
     RuntimeConfigSavePayloadV1,
     RuntimeConfigSaveResultPayloadV1,
-    WindowsRuntimeConfigV1,
+    WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1,
 )
 
 
@@ -242,7 +242,7 @@ class AgentSessionRegistry:
         session = self._sessions.get(host_id)
         if session is None or session.handle != handle:
             return False
-        if isinstance(payload.config, WindowsRuntimeConfigV1) != ("windows_runtime_config_v1" in session.control_features):
+        if not self._config_matches_session(session, payload.config):
             return False
         waiter = self._runtime_config_waiters.get(
             (host_id, handle.generation, payload.request_id)
@@ -252,11 +252,19 @@ class AgentSessionRegistry:
         waiter.set_result(payload)
         return True
 
+    @staticmethod
+    def _config_matches_session(session, config) -> bool:
+        if "windows_managed_config_v1" in session.control_features:
+            return isinstance(config, WindowsManagedRuntimeConfigV1)
+        if "windows_runtime_config_v1" in session.control_features:
+            return isinstance(config, WindowsRuntimeConfigV1)
+        return not isinstance(config, (WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1))
+
     async def save_runtime_config(self, host_id: str, *, expected_config_digest: str, config, timeout: float = 15.0) -> RuntimeConfigSaveResultPayloadV1:
         session = self._sessions.get(host_id)
         if session is None or "runtime_config_save_v1" not in session.control_features:
             raise SessionUnavailable(host_id)
-        if isinstance(config, WindowsRuntimeConfigV1) != ("windows_runtime_config_v1" in session.control_features):
+        if not self._config_matches_session(session, config):
             raise SessionUnavailable(host_id)
         request_id = str(uuid4())
         key = (host_id, session.handle.generation, request_id)

@@ -293,18 +293,22 @@ async def test_invalid_reload_keeps_last_known_good_executor_policy(tmp_path) ->
 
 
 @pytest.mark.asyncio
-async def test_windows_runtime_config_read_save_and_conflict(tmp_path, monkeypatch):
+@pytest.mark.parametrize("typed", [False, True])
+async def test_windows_runtime_config_read_save_and_conflict(tmp_path, monkeypatch, typed):
     from uuid import uuid4
     from sentinel_bs_agent.windows import runtime as runtime_module, config_edit
     from sentinel_bs_shared.protocol import (
         HelloPayload, WindowsRuntimeConfigV1, RuntimeConfigPayloadV1,
         RuntimeConfigSavePayloadV1, RuntimeConfigSaveResultPayloadV1,
-        RuntimeConfigReadPayloadV1,
+        RuntimeConfigReadPayloadV1, WindowsManagedRuntimeConfigV1,
     )
+    from sentinel_bs_shared.windows_config import parse_windows_config_yaml, render_windows_config_yaml
     import shutil
     path = tmp_path / "config.yaml"
     base = "agent: {}\nfeatures: {heartbeat: true}\n"
     desired = "agent: {label: updated}\nfeatures: {heartbeat: true}\n"
+    if typed:
+        desired = render_windows_config_yaml(parse_windows_config_yaml(desired))
     path.write_bytes(base.encode())
     manager = ConfigManager(path)
     identity = AgentIdentityFile("host-1", "credential-1")
@@ -330,21 +334,34 @@ async def test_windows_runtime_config_read_save_and_conflict(tmp_path, monkeypat
                     envelope = Envelope.model_validate_json(await ws.recv())
                     if envelope.message_type is kind:
                         return envelope.payload
-            await send(MessageType.PONG, {"windows_runtime_config_v1": True})
+            assert hello.payload["windows_managed_config"] is True
+            await send(MessageType.PONG, {"windows_runtime_config_v1": True, **({"windows_managed_config_v1": True} if typed else {})})
             await receive(MessageType.CAPABILITIES_UPDATE)
             request_id = str(uuid4())
             await send(MessageType.RUNTIME_CONFIG_READ, RuntimeConfigReadPayloadV1(request_id=request_id).model_dump(mode="json"))
             read = RuntimeConfigPayloadV1.model_validate(await receive(MessageType.RUNTIME_CONFIG))
-            assert read.request_id == request_id and read.config.yaml_text == base and read.config.writable
+            assert read.request_id == request_id and read.config.writable
+            if typed:
+                assert read.config.config == parse_windows_config_yaml(base)
+                assert read.observed_config_digest == config_edit.digest(base)
+                assert read.runtime_config_revision == 1
+            else:
+                assert read.config.yaml_text == base
             for expected, text, status in [
                 ("0"*64,desired,"conflict"),
                 (config_edit.digest(base),"features: [","failed"),
                 (config_edit.digest(base),desired,"saved"),
             ]:
                 request_id = str(uuid4())
-                await send(MessageType.RUNTIME_CONFIG_SAVE, RuntimeConfigSavePayloadV1(
-                    request_id=request_id,expected_config_digest=expected,
-                    config=WindowsRuntimeConfigV1(yaml_text=text)).model_dump(mode="json"))
+                document = WindowsRuntimeConfigV1(yaml_text=text)
+                if typed and status != "failed":
+                    document = WindowsManagedRuntimeConfigV1(config=parse_windows_config_yaml(text))
+                payload = RuntimeConfigSavePayloadV1(request_id=request_id, expected_config_digest=expected,
+                    config=document).model_dump(mode="json")
+                if typed and status == "failed":
+                    payload["config"] = {"platform": "windows", "version": "windows-managed-config-v1",
+                        "config": {"features": {"exec": "yes"}}}
+                await send(MessageType.RUNTIME_CONFIG_SAVE, payload)
                 if status == "saved":
                     update = await receive(MessageType.CAPABILITIES_UPDATE)
                     assert update["label"] == "updated"
@@ -352,18 +369,34 @@ async def test_windows_runtime_config_read_save_and_conflict(tmp_path, monkeypat
                 assert result.request_id == request_id and result.status == status
                 if status == "saved":
                     assert result.observed_config_digest == config_edit.digest(desired)
+                    assert result.runtime_config_revision == 2
                 elif text == "features: [":
                     assert result.safe_error_code == "invalid_config"
             completed.set()
         finally:
             stop.set()
 
-    async with serve(handler,"127.0.0.1",0) as server:
-        port=server.sockets[0].getsockname()[1]
-        runtime=AgentRuntime(identity=identity, hostname="windows-fixture",
-            hub_ws_url=f"ws://127.0.0.1:{port}", config_manager=manager,
-            heartbeat_interval=1,config_poll_interval=0.1)
-        await asyncio.wait_for(runtime.run(stop),timeout=10)
+    # Exercise the actual runtime loop with an in-memory duplex transport. No
+    # listener or native Windows APIs are required for protocol coverage.
+    from contextlib import asynccontextmanager
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+    class Endpoint:
+        def __init__(self, inbound, outbound):
+            self.inbound, self.outbound = inbound, outbound
+        async def recv(self):
+            return await self.inbound.get()
+        async def send(self, value):
+            await self.outbound.put(value)
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Endpoint(incoming, outgoing)
+    monkeypatch.setattr(runtime_module, "connect_hub", connect)
+    runtime = AgentRuntime(identity=identity, hostname="windows-fixture",
+        hub_ws_url="ws://127.0.0.1:8780", config_manager=manager,
+        heartbeat_interval=1, config_poll_interval=0.1)
+    runtime.lifecycle_controller = None  # This test covers config, not OTA confirmation.
+    await asyncio.wait_for(asyncio.gather(
+        runtime._run_session(stop), handler(Endpoint(outgoing, incoming))), timeout=10)
     assert completed.is_set()
     assert path.read_bytes() == desired.encode()
     backups=list(tmp_path.glob("config.yaml.bak-*"))

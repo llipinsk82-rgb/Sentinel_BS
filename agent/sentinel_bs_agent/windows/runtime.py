@@ -8,14 +8,16 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
+from pydantic import ValidationError
+from sentinel_bs_shared.windows_config import render_windows_config_yaml
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from sentinel_bs_shared.protocol import (
     Envelope, HeartbeatPayload, MessageType, RuntimeConfigReadPayloadV1,
     RuntimeConfigPayloadV1, RuntimeConfigSavePayloadV1, RuntimeConfigSaveResultPayloadV1,
-    WindowsRuntimeConfigV1,
+    WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1,
 )
-from .config_edit import ConfigConflict, digest, read_config, save_config
+from .config_edit import ConfigConflict, digest, observe_config, save_config
 from .windows_acl import is_local_system
 from .lifecycle_update import WindowsLifecycleController, WindowsLifecycleError
 
@@ -193,6 +195,7 @@ class AgentRuntime:
                 raise RuntimeError("Hub rejected agent hello")
 
             windows_config_negotiated = reply.payload.get("windows_runtime_config_v1") is True
+            typed_config_negotiated = windows_config_negotiated and reply.payload.get("windows_managed_config_v1") is True
             job_progress_negotiated = reply.payload.get("job_progress_v1") is True
             if self.lifecycle_controller is not None:
                 try:
@@ -242,23 +245,36 @@ class AgentRuntime:
                             raise RuntimeError("unnegotiated Windows config read")
                         request = RuntimeConfigReadPayloadV1.model_validate(message.payload)
                         try:
-                            document = read_config(self.config_manager)
+                            document, observed, revision = observe_config(self.config_manager, typed=typed_config_negotiated)
                         except (OSError, ValueError):
                             # A locally invalid/missing file must not disconnect the agent.
                             # The owner read request expires; the last valid runtime policy stays active.
                             continue
-                        response = RuntimeConfigPayloadV1(request_id=request.request_id, config=document)
+                        response = RuntimeConfigPayloadV1(request_id=request.request_id, config=document,
+                            **({"observed_config_digest": observed, "runtime_config_revision": revision} if typed_config_negotiated else {}))
                         await send_envelope(Envelope.new(MessageType.RUNTIME_CONFIG, host_id=self.identity.host_id,
-                            payload=response.model_dump(mode="json")))
+                            payload=response.model_dump(mode="json", exclude_none=True)))
                         continue
                     if message.message_type is MessageType.RUNTIME_CONFIG_SAVE:
                         if not windows_config_negotiated:
                             raise RuntimeError("unnegotiated Windows config save")
-                        request = RuntimeConfigSavePayloadV1.model_validate(message.payload)
+                        try:
+                            request = RuntimeConfigSavePayloadV1.model_validate(message.payload)
+                        except ValidationError:
+                            request_id = RuntimeConfigReadPayloadV1(request_id=message.payload.get("request_id")).request_id
+                            result = RuntimeConfigSaveResultPayloadV1(request_id=request_id, status="failed", safe_error_code="invalid_config")
+                            await send_envelope(Envelope.new(MessageType.RUNTIME_CONFIG_SAVE_RESULT, host_id=self.identity.host_id,
+                                payload=result.model_dump(mode="json")))
+                            continue
                         result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="failed", safe_error_code="config_save_denied")
-                        if isinstance(request.config, WindowsRuntimeConfigV1):
+                        expected_type = WindowsManagedRuntimeConfigV1 if typed_config_negotiated else WindowsRuntimeConfigV1
+                        if isinstance(request.config, expected_type):
                             try:
                                 loaded = save_config(self.config_manager, request.expected_config_digest, request.config)
+                                _, observed, revision = observe_config(self.config_manager, typed=typed_config_negotiated)
+                                desired_text = render_windows_config_yaml(request.config.config) if typed_config_negotiated else request.config.yaml_text
+                                if revision != loaded.revision or observed != digest(desired_text):
+                                    raise ConfigError("config changed after save")
                             except ConfigConflict:
                                 result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="conflict")
                             except ConfigError:
@@ -271,7 +287,7 @@ class AgentRuntime:
                                 runner.apply_policy(loaded.policy, max_parallel=loaded.policy.limits.max_parallel_jobs, cache_size=loaded.policy.limits.job_cache_size)
                                 await send_envelope(client.build_capabilities_update(loaded))
                                 result = RuntimeConfigSaveResultPayloadV1(request_id=request.request_id, status="saved",
-                                    observed_config_digest=digest(request.config.yaml_text), runtime_config_revision=loaded.revision)
+                                    observed_config_digest=observed, runtime_config_revision=revision)
                         await send_envelope(Envelope.new(MessageType.RUNTIME_CONFIG_SAVE_RESULT, host_id=self.identity.host_id,
                             payload=result.model_dump(mode="json")))
                         continue

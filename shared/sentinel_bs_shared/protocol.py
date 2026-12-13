@@ -8,8 +8,9 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
+from .windows_config import WindowsManagedConfigV1
 from .policy_control import AgentConfigV1
 from .policy_crypto import SignatureEnvelopeV1
 
@@ -103,6 +104,8 @@ class HelloPayload(BaseModel):
     # Separate opt-in flag: older Hubs ignore this unknown field while still
     # matching the legacy control_features list exactly.
     job_progress: StrictBool = False
+    # Separate opt-in preserves older Hubs' exact control_features matching.
+    windows_managed_config: StrictBool = False
     telemetry: HostTelemetryPayload | None = None
 
 
@@ -226,12 +229,35 @@ class WindowsRuntimeConfigV1(_StrictPayload):
         return value
 
 
+class WindowsManagedRuntimeConfigV1(_StrictPayload):
+    """Negotiated Windows transport; YAML exists only at file/editor boundaries."""
+
+    platform: Literal["windows"] = "windows"
+    version: Literal["windows-managed-config-v1"] = "windows-managed-config-v1"
+    config: WindowsManagedConfigV1
+    writable: StrictBool = False
+
+
 class RuntimeConfigPayloadV1(_StrictPayload):
     """Reply to RuntimeConfigReadPayloadV1; it carries no credentials or trust material."""
 
     version: Literal["runtime-config-v1"] = "runtime-config-v1"
     request_id: str
-    config: AgentConfigV1 | WindowsRuntimeConfigV1
+    config: AgentConfigV1 | WindowsRuntimeConfigV1 | WindowsManagedRuntimeConfigV1
+    observed_config_digest: str | None = None
+    runtime_config_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+
+    @field_validator("observed_config_digest", mode="before")
+    @classmethod
+    def validate_observed_digest(cls, value: object) -> str | None:
+        return _optional_digest(value)
+
+    @model_validator(mode="after")
+    def require_windows_observation(self):
+        if isinstance(self.config, WindowsManagedRuntimeConfigV1):
+            if self.observed_config_digest is None or self.runtime_config_revision is None:
+                raise ValueError("typed Windows read requires observed digest and revision")
+        return self
 
     @field_validator("request_id", mode="before")
     @classmethod
@@ -245,7 +271,7 @@ class RuntimeConfigSavePayloadV1(_StrictPayload):
     version: Literal["runtime-config-save-v1"] = "runtime-config-save-v1"
     request_id: str
     expected_config_digest: str
-    config: AgentConfigV1 | WindowsRuntimeConfigV1
+    config: AgentConfigV1 | WindowsRuntimeConfigV1 | WindowsManagedRuntimeConfigV1
 
     @field_validator("request_id", mode="before")
     @classmethod

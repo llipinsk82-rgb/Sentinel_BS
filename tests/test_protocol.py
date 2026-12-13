@@ -254,3 +254,23 @@ def test_hello_and_heartbeat_accept_optional_bounded_telemetry() -> None:
     assert hello.telemetry is not None
     assert heartbeat.telemetry is not None
     assert heartbeat.telemetry.storage_free_bytes == 40 * 1024**3
+
+
+def test_typed_windows_runtime_config_validation():
+    from uuid import uuid4
+    from sentinel_bs_shared.protocol import RuntimeConfigPayloadV1, RuntimeConfigSavePayloadV1, WindowsManagedRuntimeConfigV1
+    from sentinel_bs_shared.windows_config import WindowsManagedConfigV1
+    document = WindowsManagedRuntimeConfigV1(config=WindowsManagedConfigV1())
+    reply = dict(request_id=str(uuid4()), config=document,
+                 observed_config_digest='a' * 64, runtime_config_revision=1)
+    parsed = RuntimeConfigPayloadV1(**reply)
+    assert RuntimeConfigPayloadV1.model_validate_json(parsed.model_dump_json()) == parsed
+    for changes in ({'observed_config_digest': None}, {'observed_config_digest': 'bad'},
+                    {'runtime_config_revision': None}, {'runtime_config_revision': True}):
+        with pytest.raises(ValidationError):
+            RuntimeConfigPayloadV1(**(reply | changes))
+    save = RuntimeConfigSavePayloadV1(request_id=reply['request_id'], expected_config_digest='a' * 64, config=document)
+    assert isinstance(RuntimeConfigSavePayloadV1.model_validate_json(save.model_dump_json()).config, WindowsManagedRuntimeConfigV1)
+    for config in ({'features': {'exec': 'true'}}, {'unknown': True}, {'limits': {'max_parallel_jobs': 0}}):
+        with pytest.raises(ValidationError):
+            WindowsManagedRuntimeConfigV1(config=config)

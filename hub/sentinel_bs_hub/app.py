@@ -1071,6 +1071,8 @@ def create_app(
                             "windows_runtime_config_v1",
                             "runtime_config_read_v1",
                         })
+                        if hello.windows_managed_config:
+                            negotiated_features |= {"windows_managed_config_v1"}
                         if "windows_runtime_config_save_v1" in offered_set:
                             negotiated_features |= {"runtime_config_save_v1"}
                         if (
@@ -1099,6 +1101,8 @@ def create_app(
                         ).model_dump(mode="json")
                     elif "windows_runtime_config_v1" in negotiated_features:
                         pong_payload = {"windows_runtime_config_v1": True}
+                        if "windows_managed_config_v1" in negotiated_features:
+                            pong_payload["windows_managed_config_v1"] = True
                         if "job_progress_v1" in negotiated_features:
                             pong_payload["job_progress_v1"] = True
                     else:

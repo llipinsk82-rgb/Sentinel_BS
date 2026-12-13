@@ -154,3 +154,43 @@ async def test_windows_config_session_cannot_send_posix_documents():
         with pytest.raises(SessionUnavailable):
             await sessions.save_runtime_config(host,expected_config_digest="a"*64,config=config)
     assert not windows.sent and not linux.sent and not read_only.sent
+
+
+@pytest.mark.asyncio
+async def test_typed_windows_session_read_save_observation_and_transport_gating():
+    from sentinel_bs_shared.protocol import (WindowsManagedRuntimeConfigV1, WindowsRuntimeConfigV1,
+        RuntimeConfigPayloadV1, RuntimeConfigSaveResultPayloadV1)
+    from sentinel_bs_shared.windows_config import WindowsManagedConfigV1
+    sessions = AgentSessionRegistry()
+    ws = _RecordingWebSocket()
+    features = frozenset({'windows_runtime_config_v1', 'windows_managed_config_v1',
+                          'runtime_config_read_v1', 'runtime_config_save_v1'})
+    handle = sessions.connect('win', ws, control_features=features)
+    document = WindowsManagedRuntimeConfigV1(config=WindowsManagedConfigV1())
+    task = asyncio.create_task(sessions.request_runtime_config('win'))
+    await asyncio.sleep(0)
+    request = Envelope.model_validate_json(ws.sent[-1])
+    legacy = WindowsRuntimeConfigV1(yaml_text='agent: {}')
+    assert not sessions.resolve_runtime_config('win', handle, RuntimeConfigPayloadV1(
+        request_id=request.payload['request_id'], config=legacy))
+    reply = RuntimeConfigPayloadV1(request_id=request.payload['request_id'], config=document,
+                                  observed_config_digest='b'*64, runtime_config_revision=3)
+    assert sessions.resolve_runtime_config('win', handle, reply)
+    assert await task == reply
+    for status in ('saved', 'conflict', 'failed'):
+        task = asyncio.create_task(sessions.save_runtime_config('win', expected_config_digest='b'*64, config=document))
+        await asyncio.sleep(0)
+        assert not task.done()  # Dispatch alone never indicates success.
+        request = Envelope.model_validate_json(ws.sent[-1])
+        assert request.payload['config']['config'] == document.config.model_dump(mode='json')
+        result = RuntimeConfigSaveResultPayloadV1(request_id=request.payload['request_id'], status=status,
+            observed_config_digest='c'*64, runtime_config_revision=4)
+        assert sessions.resolve_runtime_config_save('win', handle, result)
+        assert await task == result
+    with pytest.raises(SessionUnavailable):
+        await sessions.save_runtime_config('win', expected_config_digest='b'*64, config=legacy)
+    for host, features in [('old', {'windows_runtime_config_v1', 'runtime_config_save_v1'}),
+                           ('linux', {'runtime_config_save_v1'})]:
+        sessions.connect(host, _RecordingWebSocket(), control_features=frozenset(features))
+        with pytest.raises(SessionUnavailable):
+            await sessions.save_runtime_config(host, expected_config_digest='b'*64, config=document)

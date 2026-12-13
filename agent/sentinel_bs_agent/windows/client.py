@@ -63,6 +63,7 @@ class AgentClient:
             config_revision=config_revision,
             telemetry=collect_host_telemetry(self.config),
             job_progress=True,
+            windows_managed_config=self.windows_config_read,
             control_features=(
                 (
                     ["windows_runtime_config_v1"]
