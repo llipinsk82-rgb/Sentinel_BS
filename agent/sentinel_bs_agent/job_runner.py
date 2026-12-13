@@ -255,7 +255,7 @@ class AgentJobRunner:
         heartbeat_task: asyncio.Task[None] | None = None
         execution_started: float | None = None
         terminal_sent = False
-        live = LiveJobProgress()
+        live = LiveJobProgress.for_dispatch(dispatch.operation, dispatch.args)
         last_emit = 0.0
 
         async def emit_progress(*, force: bool = False) -> None:

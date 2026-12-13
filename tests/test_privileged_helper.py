@@ -1244,3 +1244,142 @@ def test_lifecycle_rollback_guard_is_enabled_and_restarted(monkeypatch, tmp_path
         ("enable", "sentinel-bs-ota-guard.service"),
         ("restart", "--no-block", "sentinel-bs-ota-guard.service"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_privileged_helper_streams_stdout_before_final_result(tmp_path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "allowed_commands:\n  - command: python3\n    privileged: true\n"
+        "features:\n  exec: true\n",
+        encoding="utf-8",
+    )
+    server = await serve_privileged_socket(
+        socket_path=tmp_path / "stream.sock", config_path=config
+    )
+    client = UnixPrivilegedClient(tmp_path / "stream.sock")
+    observed: list[tuple[str, bytes]] = []
+    first = asyncio.Event()
+
+    async def on_progress(stream: str, chunk: bytes) -> None:
+        observed.append((stream, chunk))
+        first.set()
+
+    code = (
+        "import sys,time;"
+        "sys.stdout.write('copy: 10%\\r');sys.stdout.flush();"
+        "time.sleep(0.4);"
+        "sys.stdout.write('copy: 100%\\n');sys.stdout.flush()"
+    )
+    try:
+        job = asyncio.create_task(client.execute(
+            OperationRequest(
+                "exec", {"argv": ["python3", "-u", "-c", code]},
+                timeout_seconds=5, progress=on_progress,
+            )
+        ))
+        await asyncio.wait_for(first.wait(), timeout=3)
+        assert not job.done(), "progress must arrive before the command finishes"
+        result = await asyncio.wait_for(job, timeout=6)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert result.status is ExecutionStatus.SUCCESS
+    assert "copy: 100%" in result.stdout
+    assert b"copy: 10%" in b"".join(chunk for stream, chunk in observed if stream == "stdout")
+
+
+@pytest.mark.asyncio
+async def test_new_privileged_client_accepts_legacy_one_line_helper_response(tmp_path) -> None:
+    # Older helpers ignore the optional stream flag and return their original
+    # one-line JSON result; this is required for mixed-version fleet upgrades.
+    saw_flag = asyncio.Event()
+
+    async def legacy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        req = json.loads(await reader.readline())
+        assert req["operation"] == "exec"
+        assert req["stream_progress"] is True
+        saw_flag.set()
+        writer.write(json.dumps({
+            "status": "success", "exit_code": 0,
+            "stdout": "legacy\n", "stderr": "", "truncated": False,
+            "duration_ms": 1, "error_code": None,
+        }).encode() + b"\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_unix_server(legacy, path=str(tmp_path / "legacy.sock"))
+    progress: list[bytes] = []
+    client = UnixPrivilegedClient(tmp_path / "legacy.sock")
+    try:
+        result = await client.execute(
+            OperationRequest("exec", {"argv": ["echo", "root"]}, timeout_seconds=3,
+                             progress=lambda _stream, chunk: _remember(progress, chunk))
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert saw_flag.is_set()
+    assert result.status is ExecutionStatus.SUCCESS
+    assert result.stdout == "legacy\n"
+    assert progress == []
+
+
+async def _remember(progress: list[bytes], chunk: bytes) -> None:
+    progress.append(chunk)
+
+@pytest.mark.asyncio
+async def test_real_rsync_privileged_helper_progress_before_completion(tmp_path) -> None:
+    import shutil
+    from sentinel_bs_agent.progress import LiveJobProgress
+
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync unavailable")
+    config = tmp_path / "config-rsync.yaml"
+    config.write_text(
+        "allowed_commands:\n  - command: rsync\n    privileged: true\n"
+        "features:\n  exec: true\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"0" * (4 * 1024 * 1024))
+    target = tmp_path / "dest"
+    target.mkdir()
+    argv = ["rsync", "--info=progress2", "--bwlimit=1024", str(source), str(target)]
+    state = LiveJobProgress.for_dispatch("exec", {"argv": argv})
+    measured = asyncio.Event()
+
+    async def capture(stream: str, chunk: bytes) -> None:
+        state.feed(stream, chunk)
+        snapshot = state.snapshot(execution_ms=0)
+        if (
+            snapshot["percent"] is not None
+            and 0 < snapshot["percent"] < 100
+            and snapshot["speed_bps"] is not None
+            and snapshot["speed_bps"] > 0
+            and snapshot["eta_seconds"] is not None
+            and snapshot["eta_seconds"] > 0
+        ):
+            measured.set()
+
+    socket_path = tmp_path / "rsync-stream.sock"
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    try:
+        task = asyncio.create_task(client.execute(
+            OperationRequest("exec", {"argv": argv}, timeout_seconds=20, progress=capture)
+        ))
+        await asyncio.wait_for(measured.wait(), timeout=6)
+        assert not task.done(), "real copy progress must stream before completion"
+        result = await asyncio.wait_for(task, timeout=15)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.status is ExecutionStatus.SUCCESS
+    assert (target / source.name).read_bytes() == source.read_bytes()
+    snapshot = state.snapshot(execution_ms=5000)
+    assert snapshot["percent"] == pytest.approx(100.0)
+    assert snapshot["bytes_done"] == 4 * 1024 * 1024
+    assert snapshot["bytes_total"] == snapshot["bytes_done"]
