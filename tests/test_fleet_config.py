@@ -166,7 +166,7 @@ async def test_apply_delegates_but_dispatch_never_advances_effective(fleet, monk
 
 
 @pytest.mark.asyncio
-async def test_windows_desired_only(fleet):
+async def test_windows_without_sessions_fails_closed(fleet):
     state = fleet.assign('h', 'admin', 'windows')
     assert state.desired_revision == 1
     assert state.status == 'pending'
@@ -181,13 +181,13 @@ async def test_windows_desired_only(fleet):
         host_id='h', config_digest=state.desired_digest, attestation_digest='fake')
     for operation in (fleet.review('h', 'owner'), fleet.apply('h', 'review', 'owner'),
                       fleet.reconcile('h')):
-        with pytest.raises(PolicyControlUnavailable, match='S3'):
+        with pytest.raises(PolicyControlUnavailable, match='Windows'):
             await operation
     fleet.policy_control.attest.assert_not_awaited()
     fleet.policy_control.review_config.assert_not_awaited()
     fleet.policy_control.apply.assert_not_awaited()
     assert fleet.get_state('h').effective_revision is None
-    assert fleet.get_state('h').status == 'pending'
+    assert fleet.get_state('h').status == 'apply_unknown'
 
 
 @pytest.mark.parametrize('section', ['playbooks', 'security', 'unknown'])
@@ -258,5 +258,92 @@ async def test_platform_change_clears_previous_platform_evidence(fleet):
     assert windows.effective_digest is None
     assert windows.observed_digest is None
     assert windows.attestation_digest is None
-    fleet.storage.reconcile_fleet_config('h', 2, windows.desired_digest, 'fake')
+    fleet.storage.reconcile_fleet_config('h', 1, state.desired_digest, 'stale')
     assert fleet.get_state('h').status == 'pending'
+
+
+@pytest.fixture
+def windows_fleet(fleet):
+    from sentinel_bs_shared.protocol import WindowsManagedRuntimeConfigV1
+    state = fleet.assign('h', 'admin', 'windows')
+    fleet.sessions = SimpleNamespace(
+        supports=lambda host, feature: True,
+        request_runtime_config=AsyncMock(return_value=SimpleNamespace(
+            config=WindowsManagedRuntimeConfigV1(config=state.desired_config, writable=True),
+            observed_config_digest=state.desired_digest, runtime_config_revision=999)),
+        save_runtime_config=AsyncMock(),
+    )
+    return fleet
+
+
+async def test_windows_already_desired_no_write(windows_fleet):
+    fleet = windows_fleet
+    state = await fleet.apply_windows('h')
+    assert state.status == 'in_sync' and state.effective_revision == 1
+    assert state.attestation_digest is None
+    fleet.sessions.save_runtime_config.assert_not_awaited()
+    fleet.policy_control.attest.assert_not_awaited()
+
+
+@pytest.mark.parametrize('status,digest,expected', [
+    ('saved', 'desired', 'in_sync'), ('saved', 'other', 'drifted'),
+    ('saved', None, 'apply_unknown'), ('conflict', 'other', 'drifted'),
+    ('conflict', 'desired', 'apply_unknown'), ('failed', 'desired', 'apply_unknown'),
+])
+async def test_windows_cas_apply(windows_fleet, status, digest, expected):
+    from sentinel_bs_shared.protocol import WindowsManagedRuntimeConfigV1
+    fleet = windows_fleet
+    desired = fleet.get_state('h')
+    fleet.sessions.request_runtime_config.return_value.observed_config_digest = 'a' * 64
+    fleet.sessions.save_runtime_config.return_value = SimpleNamespace(
+        status=status, observed_config_digest=desired.desired_digest if digest == 'desired' else ('b'*64 if digest else None),
+        runtime_config_revision=999)
+    state = await fleet.apply_windows('h')
+    fleet.sessions.save_runtime_config.assert_awaited_once_with('h', expected_config_digest='a'*64,
+        config=WindowsManagedRuntimeConfigV1(config=desired.desired_config))
+    assert state.status == expected
+    assert state.effective_revision == (1 if expected == 'in_sync' else None)
+
+
+@pytest.mark.parametrize('missing', ['windows_managed_config_v1', 'runtime_config_save_v1'])
+async def test_windows_legacy_unavailable(windows_fleet, missing):
+    fleet = windows_fleet
+    fleet.sessions.supports = lambda host, feature: feature != missing
+    for operation in (fleet.apply_windows('h'), fleet.reconcile('h')):
+        with pytest.raises(PolicyControlUnavailable):
+            await operation
+    assert fleet.get_state('h').status == 'apply_unknown'
+    fleet.sessions.request_runtime_config.assert_not_awaited()
+    fleet.sessions.save_runtime_config.assert_not_awaited()
+
+
+async def test_windows_reconcile_mismatch_and_revision_guard(windows_fleet):
+    fleet = windows_fleet
+    await fleet.reconcile('h')
+    fleet.sessions.request_runtime_config.return_value.observed_config_digest = 'b'*64
+    state = await fleet.reconcile('h')
+    assert state.status == 'drifted' and state.effective_revision == 1
+    fleet.sessions.save_runtime_config.assert_not_awaited()
+    async def read(host_id):
+        fleet.assign('h', 'admin', 'windows', WindowsHostOverrides(agent={'label': 'new'}))
+        return fleet.sessions.request_runtime_config.return_value
+    fleet.sessions.request_runtime_config.side_effect = read
+    assert (await fleet.reconcile('h')).status == 'pending'
+
+
+@pytest.mark.parametrize('failure', ['untyped', 'timeout', 'read_only'])
+async def test_windows_unverified_or_read_only_never_writes(windows_fleet, failure):
+    fleet = windows_fleet
+    reply = fleet.sessions.request_runtime_config.return_value
+    if failure == 'untyped':
+        reply.config = compile_config('admin', 'linux')
+    elif failure == 'timeout':
+        fleet.sessions.request_runtime_config.side_effect = TimeoutError
+    else:
+        reply.config = reply.config.model_copy(update={'writable': False})
+        reply.observed_config_digest = 'a'*64
+    with pytest.raises(PolicyControlUnavailable):
+        await fleet.apply_windows('h')
+    assert fleet.get_state('h').status == 'apply_unknown'
+    assert fleet.get_state('h').effective_revision is None
+    fleet.sessions.save_runtime_config.assert_not_awaited()

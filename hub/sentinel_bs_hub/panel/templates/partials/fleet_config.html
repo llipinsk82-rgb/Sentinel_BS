@@ -12,7 +12,6 @@
   </dl>
   <h3>Overrides</h3>
   <pre class="config-yaml config-yaml-readonly">{{ fleet_overrides_yaml or 'No overrides' }}</pre>
-  {% if fleet_platform == 'windows' %}<p class="muted">Windows section overrides are supported. Managed review/apply remains deferred until S3b.</p>{% endif %}
   {% if fleet_csrf_token %}
     {% if editing %}
     <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet">
@@ -23,12 +22,16 @@
         <option value="{{ profile }}" {% if fleet_state.profile == profile %}selected{% endif %} {% if fleet_platform == 'windows' and profile.startswith('proxmox-') %}disabled{% endif %}>{{ profile }}</option>
         {% endfor %}
       </select>
-      {% if fleet_platform == 'linux' %}
       <label for="fleet-overrides">Overrides YAML (complete section replacements; empty means no overrides)</label>
       <textarea id="fleet-overrides" class="config-yaml" name="overrides_yaml" rows="6" spellcheck="false">{{ fleet_overrides_yaml }}</textarea>
-      {% else %}<input type="hidden" name="overrides_yaml" value="">{% endif %}
       <button type="submit" class="button-primary">Save desired state</button>
     </form>
+    {% if fleet_state.profile and fleet_state.platform == 'windows' %}
+    <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/apply">
+      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
+      <button type="submit" class="button-secondary">Apply saved desired state</button>
+    </form>
+    {% endif %}
     {% if fleet_state.profile and fleet_state.platform == 'linux' %}
     <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review"
           hx-post="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review" hx-target="#policy-review" hx-swap="innerHTML">

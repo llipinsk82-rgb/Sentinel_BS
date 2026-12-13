@@ -102,7 +102,7 @@ async def test_windows_assignment_and_review_fail_closed(tmp_path):
         response = await client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={
             'csrf_token': _csrf(page.text),
         }, headers={'Origin': 'https://hub.example'})
-        assert response.status_code == 409 and 'S3' in response.text
+        assert response.status_code == 409 and 'runtime fleet apply' in response.text
         fleet.policy_control.review_config.assert_not_awaited()
 
 
@@ -172,6 +172,7 @@ def test_app_wires_one_fleet_service(tmp_path, with_engine):
     fleet = app.state.fleet_config_service
     assert (fleet.policy_control is not None) is with_engine
     assert fleet.storage is storage and fleet.policy_control is app.state.policy_service
+    assert fleet.sessions is app.state.sessions
     panel = next(route.app for route in app.routes if getattr(route, 'path', None) == '/panel')
     assert panel.state.fleet_config_service is fleet
 
@@ -205,3 +206,41 @@ def test_unknown_platform_is_visible_but_assignment_fails_closed(tmp_path):
     response = assign(client)
     assert response.status_code == 409
     assert fleet.get_state(HOST_ID).profile is None
+
+
+@pytest.mark.parametrize('outcome,code', [('desired', 303), ('mismatch', 409), ('unavailable', 503)])
+def test_windows_fleet_apply_route_and_button(tmp_path, outcome, code):
+    from sentinel_bs_shared.protocol import WindowsManagedRuntimeConfigV1
+    client, fleet, _, audit = setup_panel(tmp_path, windows=True)
+    assert assign(client, overrides_yaml='agent: {label: private-label}').status_code == 303
+    desired = fleet.get_state(HOST_ID)
+    fleet.sessions = SimpleNamespace(supports=lambda host, feature: outcome != 'unavailable',
+        request_runtime_config=AsyncMock(return_value=SimpleNamespace(
+            config=WindowsManagedRuntimeConfigV1(config=desired.desired_config, writable=True),
+            observed_config_digest=desired.desired_digest if outcome == 'desired' else 'a'*64)),
+        save_runtime_config=AsyncMock(return_value=SimpleNamespace(status='conflict', observed_config_digest='b'*64)))
+    page = client.get(f'/hosts/{HOST_ID}/config/edit')
+    assert 'Apply saved desired state' in page.text
+    assert 'name="overrides_yaml"' in page.text
+    assert 'Review saved desired state' not in page.text
+    response = client.post(f'/hosts/{HOST_ID}/config/fleet/apply',
+        data={'csrf_token': _csrf(page.text)}, headers={'Origin': 'https://hub.example'}, follow_redirects=False)
+    assert response.status_code == code
+    event = audit.recent(host_id=HOST_ID)[0]
+    assert event.operation == 'fleet_config_windows_apply'
+    assert event.actor == 'cf-access:owner-sub'
+    assert 'private-label' not in str(event)
+
+
+@pytest.mark.parametrize('enabled,subject,csrf', [(False, 'owner-sub', True), (True, 'not-owner', True), (True, 'owner-sub', False)])
+def test_windows_apply_requires_owner_and_csrf(tmp_path, enabled, subject, csrf):
+    client, fleet, _, audit = setup_panel(tmp_path, windows=True, enabled=enabled, subject=subject)
+    fleet.assign(HOST_ID, 'admin', 'windows')
+    fleet.apply_windows = AsyncMock()
+    page = client.get(f'/hosts/{HOST_ID}/config/edit')
+    response = client.post(f'/hosts/{HOST_ID}/config/fleet/apply',
+        data={'csrf_token': _csrf(page.text) if csrf and enabled and subject == 'owner-sub' else 'bad'},
+        headers={'Origin': 'https://hub.example'})
+    assert response.status_code == 403
+    fleet.apply_windows.assert_not_awaited()
+    assert not audit.recent()

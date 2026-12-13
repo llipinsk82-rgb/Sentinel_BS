@@ -5,7 +5,7 @@ profile, empty command/path tuples clear grants, and section defaults are those
 of the shared V1 models. There is no recursive merge or command append syntax.
 Admin and super-admin deliberately share the existing full-administrator grants.
 Windows desired state uses structural models and exact YAML digests. Windows
-review/apply/reconciliation remains deferred until S3b. The agent validates trust.
+apply/reconciliation uses authenticated typed runtime observations.
 
 Status is the last reconciliation result: unassigned has no desired config;
 pending has a changed desired digest without verification; in_sync and drifted
@@ -27,6 +27,7 @@ from sentinel_bs_shared.policy_control import (
     AgentConfigV1, AgentSectionV1, CommandRuleV1, FeatureSetV1, FileOpsV1,
     LimitsV1, SecurityV1, ServiceRuleV1, PlaybookV1, canonical_bytes,
 )
+from sentinel_bs_shared.protocol import RuntimeConfigPayloadV1, WindowsManagedRuntimeConfigV1
 from sentinel_bs_shared.windows_config import (
     WindowsManagedConfigV1, WindowsAgentSectionV1, WindowsFeaturesV1,
     WindowsCommandRuleV1, Command, WindowsFileOpsV1, WindowsServiceRuleV1,
@@ -37,6 +38,7 @@ from .policy_control import (
     PolicyApplyOutcome, PolicyControlService, PolicyControlUnavailable, PolicyReviewResult,
 )
 from .storage import SQLiteStorage
+from .sessions import AgentSessionRegistry, SessionUnavailable
 
 Profile = Literal['admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin']
 Platform = Literal['linux', 'windows']
@@ -130,9 +132,11 @@ class FleetConfigState:
 
 
 class FleetConfigService:
-    def __init__(self, storage: SQLiteStorage, policy_control: PolicyControlService | None = None):
+    def __init__(self, storage: SQLiteStorage, policy_control: PolicyControlService | None = None,
+                 sessions: AgentSessionRegistry | None = None):
         self.storage = storage
         self.policy_control = policy_control
+        self.sessions = sessions
 
     def get_state(self, host_id: str) -> FleetConfigState:
         if self.storage.get_host(host_id) is None:
@@ -171,7 +175,7 @@ class FleetConfigService:
     def _require_policy_control(self, state: FleetConfigState) -> None:
         if state.platform == 'windows':
             raise PolicyControlUnavailable(
-                'Windows signed policy review/apply/reconciliation is unavailable until S3b'
+                'Windows uses runtime fleet apply, not signed policy review'
             )
 
         if self.policy_control is None:
@@ -201,10 +205,57 @@ class FleetConfigService:
         finally:
             await self.reconcile(host_id)
 
+    def _require_windows_sessions(self, host_id: str) -> AgentSessionRegistry:
+        if self.sessions is None or not all(self.sessions.supports(host_id, feature) for feature in (
+            'windows_managed_config_v1', 'runtime_config_save_v1', 'runtime_config_read_v1',
+        )):
+            raise PolicyControlUnavailable('Windows managed runtime configuration unavailable')
+        return self.sessions
+
+    async def _read_windows(self, host_id: str) -> RuntimeConfigPayloadV1:
+        reply = await self._require_windows_sessions(host_id).request_runtime_config(host_id)
+        if not isinstance(reply.config, WindowsManagedRuntimeConfigV1) or reply.observed_config_digest is None:
+            raise PolicyControlUnavailable('Typed Windows runtime observation unavailable')
+        return reply
+
+    async def apply_windows(self, host_id: str) -> FleetConfigState:
+        state = self.get_state(host_id)
+        if state.platform != 'windows' or state.desired_config is None:
+            raise ValueError('host has no Windows fleet assignment')
+        try:
+            current = await self._read_windows(host_id)
+            observed = current.observed_config_digest
+            if observed != state.desired_digest:
+                if not current.config.writable:
+                    raise PolicyControlUnavailable('Windows runtime configuration is read-only')
+                result = await self._require_windows_sessions(host_id).save_runtime_config(
+                    host_id, expected_config_digest=observed,
+                    config=WindowsManagedRuntimeConfigV1(config=state.desired_config),
+                )
+                observed = result.observed_config_digest
+                # Conflict/failed replies cannot establish successful apply.
+                if result.status != 'saved' and observed == state.desired_digest:
+                    observed = None
+            self.storage.reconcile_fleet_config(host_id, state.desired_revision, observed, None)
+        except (PolicyControlUnavailable, SessionUnavailable, TimeoutError):
+            self.storage.reconcile_fleet_config(host_id, state.desired_revision, None, None)
+            raise PolicyControlUnavailable('Windows fleet apply unavailable') from None
+        return self.get_state(host_id)
+
     async def reconcile(self, host_id: str) -> FleetConfigState:
         state = self.get_state(host_id)
         if state.profile is None:
             return state
+        if state.platform == 'windows':
+            try:
+                reply = await self._read_windows(host_id)
+            except (PolicyControlUnavailable, SessionUnavailable, TimeoutError):
+                self.storage.reconcile_fleet_config(host_id, state.desired_revision, None, None)
+                raise PolicyControlUnavailable('Windows fleet reconciliation unavailable') from None
+            self.storage.reconcile_fleet_config(
+                host_id, state.desired_revision, reply.observed_config_digest, None,
+            )
+            return self.get_state(host_id)
         self._require_policy_control(state)
         try:
             verified = await self.policy_control.attest(host_id)

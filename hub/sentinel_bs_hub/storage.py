@@ -414,7 +414,7 @@ class SQLiteStorage:
                     effective_digest=CASE WHEN desired_digest=?
                         THEN desired_digest ELSE effective_digest END,
                     observed_digest=?, attestation_digest=?
-                WHERE host_id=? AND desired_revision=? AND platform='linux'
+                WHERE host_id=? AND desired_revision=?
             """, (observed_digest, observed_digest, observed_digest, observed_digest,
                   observed_digest, attestation_digest, host_id, revision))
 

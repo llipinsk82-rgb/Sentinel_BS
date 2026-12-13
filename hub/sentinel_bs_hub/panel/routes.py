@@ -1874,6 +1874,43 @@ def build_panel_app(
             status_code=303,
         )
 
+    @app.post("/hosts/{host_id}/config/fleet/apply")
+    async def fleet_windows_apply(request: Request, host_id: str):
+        fields = await _urlencoded_fields(request)
+        actor = _mutation_actor(request, fields, app.state.policy_security)
+        host = _find_host(registry.public_hosts(), host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        fleet = app.state.fleet_config_service
+        if fleet is None:
+            raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
+        desired = fleet.get_state(host_id)
+        if _fleet_platform_for_host(host) != "windows" or desired.platform != "windows":
+            raise HTTPException(status_code=409, detail="Windows fleet assignment required")
+        unavailable = False
+        try:
+            state = await fleet.apply_windows(host_id)
+        except PolicyControlUnavailable:
+            unavailable = True
+            state = fleet.get_state(host_id)
+        event_id = secrets.token_hex(16)
+        audit.append(AuditEvent(
+            timestamp=datetime.now(UTC).isoformat(), actor=actor, host_id=host_id,
+            operation="fleet_config_windows_apply", args_summary={
+                "desired_revision": desired.desired_revision, "desired_digest": desired.desired_digest,
+                "status": state.status,
+            }, job_id=event_id, result="unavailable" if unavailable else state.status,
+            duration_ms=0, correlation_id=event_id,
+        ))
+        if unavailable:
+            raise HTTPException(status_code=503, detail="Windows fleet apply unavailable")
+        if state.status != "in_sync":
+            raise HTTPException(status_code=409, detail="Windows fleet desired state was not verified; reload before retrying")
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}/config/edit",
+            status_code=303,
+        )
+
     @app.post("/hosts/{host_id}/config/fleet/review", response_class=HTMLResponse)
     async def fleet_review(request: Request, host_id: str):
         fields = await _urlencoded_fields(request)
@@ -1884,7 +1921,7 @@ def build_panel_app(
         if fleet is None:
             raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
         if fleet.get_state(host_id).platform == "windows":
-            raise HTTPException(status_code=409, detail="Windows managed review/apply is deferred until S3")
+            raise HTTPException(status_code=409, detail="Windows uses runtime fleet apply, not signed policy review")
         backend = app.state.policy_backend
         if backend is None:
             raise HTTPException(status_code=503, detail="Fleet policy review unavailable")
