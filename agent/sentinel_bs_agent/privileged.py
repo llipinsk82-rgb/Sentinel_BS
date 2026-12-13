@@ -191,7 +191,7 @@ def _arm_lifecycle_rollback_guard(release_id: str) -> None:
         raise LifecycleUpdateError("lifecycle_trial_release_mismatch")
     _run_systemctl("daemon-reload")
     _run_systemctl("enable", "sentinel-bs-ota-guard.service")
-    _run_systemctl("restart", "sentinel-bs-ota-guard.service")
+    _run_systemctl("restart", "--no-block", "sentinel-bs-ota-guard.service")
 
 
 def _restore_previous_after_guard_failure(release_id: str) -> None:
@@ -656,6 +656,7 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
         except (LifecycleUpdateError, OSError, subprocess.SubprocessError):
             try:
                 _restore_previous_after_guard_failure(updated_release)
+                _remove_lifecycle_handoff_marker(Path(DEFAULT_LIFECYCLE_HANDOFF_MARKER))
             except LifecycleUpdateError:
                 return _failure("lifecycle_guard_rollback_failed", started=started)
             return _failure("lifecycle_guard_failed_rolled_back", started=started)

@@ -628,6 +628,61 @@ async def test_helper_signals_process_shutdown_only_after_successful_lifecycle_u
 
 
 @pytest.mark.asyncio
+async def test_guard_failure_rollback_cleans_stale_handoff_marker(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "config-lifecycle-guard-failure.yaml"
+    config.write_text(
+        "features:\n  lifecycle_update: true\n",
+        encoding="utf-8",
+    )
+    socket_path = tmp_path / "helper-lifecycle-guard-failure.sock"
+    release_id = "a" * 40
+    restored = []
+    cleaned = []
+
+    monkeypatch.setattr(
+        privileged_module,
+        "apply_staged_agent_update",
+        lambda requested, _digest: requested,
+    )
+
+    def fail_guard(_release_id: str) -> None:
+        raise privileged_module.subprocess.CalledProcessError(
+            1, ["systemctl", "restart", "--no-block", "sentinel-bs-ota-guard.service"]
+        )
+
+    monkeypatch.setattr(privileged_module, "_arm_lifecycle_rollback_guard", fail_guard)
+    monkeypatch.setattr(
+        privileged_module,
+        "_restore_previous_after_guard_failure",
+        lambda selected: restored.append(selected),
+    )
+    monkeypatch.setattr(
+        privileged_module,
+        "_remove_lifecycle_handoff_marker",
+        lambda marker: cleaned.append(Path(marker)),
+    )
+
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    client = UnixPrivilegedClient(socket_path)
+    try:
+        result = await client.execute(
+            OperationRequest(
+                "lifecycle_update",
+                {"release_id": release_id, "archive_sha256": "b" * 64},
+                timeout_seconds=120,
+            )
+        )
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.error_code == "lifecycle_guard_failed_rolled_back"
+    assert restored == [release_id]
+    assert cleaned == [Path(privileged_module.DEFAULT_LIFECYCLE_HANDOFF_MARKER)]
+
+
+@pytest.mark.asyncio
 async def test_privileged_client_uses_operation_timeout_for_lifecycle_update(tmp_path, monkeypatch) -> None:
     config = tmp_path / "config-lifecycle-timeout.yaml"
     config.write_text("features:\n  lifecycle_update: true\n", encoding="utf-8")
@@ -1187,5 +1242,5 @@ def test_lifecycle_rollback_guard_is_enabled_and_restarted(monkeypatch, tmp_path
     assert calls == [
         ("daemon-reload",),
         ("enable", "sentinel-bs-ota-guard.service"),
-        ("restart", "sentinel-bs-ota-guard.service"),
+        ("restart", "--no-block", "sentinel-bs-ota-guard.service"),
     ]
