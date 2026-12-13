@@ -133,6 +133,25 @@ def _extract_verified_layout(
                     if member.size < 0 or total_size > _MAX_EXTRACTED_BYTES:
                         raise LifecycleUpdateError("archive_size_invalid")
             tar.extractall(destination, members=members, filter="data")
+            # tarfile.data_filter intentionally leaves directory modes unset.
+            # Under the privileged helper's UMask=0077 that turns release
+            # directories such as runtime/ from 0755 into 0700, so the
+            # release manifest rejects the extracted source before install.
+            # Restore only safe directory permission bits from the verified
+            # archive; special bits and group/other write remain stripped.
+            for member in members:
+                if not member.isdir():
+                    continue
+                target = destination / member.name
+                try:
+                    info = target.lstat()
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise LifecycleUpdateError("archive_layout_invalid")
+                    os.chmod(target, stat.S_IMODE(member.mode) & 0o755)
+                except LifecycleUpdateError:
+                    raise
+                except OSError as exc:
+                    raise LifecycleUpdateError("archive_extract_failed") from exc
     except LifecycleUpdateError:
         raise
     except (OSError, tarfile.TarError, tarfile.FilterError) as exc:

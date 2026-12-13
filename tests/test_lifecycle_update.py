@@ -60,6 +60,40 @@ def test_apply_staged_agent_update_verifies_archive_before_installer(tmp_path) -
     assert len(seen) == 1
 
 
+def test_apply_staged_agent_update_preserves_directory_modes_under_private_umask(tmp_path) -> None:
+    release_id = "7" * 40
+    root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
+    root.mkdir()
+    root.chmod(0o755)
+    runtime = root / "runtime"
+    runtime.mkdir()
+    runtime.chmod(0o755)
+    (runtime / "payload.txt").write_text("fixture\n", encoding="utf-8")
+    write_manifest(root, release_id=release_id)
+    archive = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64.tar.gz"
+    create_archive(root, archive)
+    archive.chmod(0o600)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    def installer(source: Path) -> Path:
+        assert (source / "runtime").stat().st_mode & 0o777 == 0o755
+        assert verify_manifest(source)["release_id"] == release_id
+        return Path("/opt/sentinel-bs/releases") / release_id
+
+    previous_umask = os.umask(0o077)
+    try:
+        assert apply_staged_agent_update(
+            release_id,
+            digest,
+            staging_dir=tmp_path,
+            expected_uid=os.geteuid(),
+            expected_gid=os.getegid(),
+            installer_runner=installer,
+        ) == release_id
+    finally:
+        os.umask(previous_umask)
+
+
 def test_apply_staged_agent_update_rejects_nonprivate_archive_mode(tmp_path) -> None:
     release_id = "b" * 40
     archive, digest = _staged_archive(tmp_path, release_id)
