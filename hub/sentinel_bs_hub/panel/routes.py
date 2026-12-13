@@ -4,6 +4,7 @@ import json
 import asyncio
 import logging
 import secrets
+import yaml
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, Sequence
@@ -21,6 +22,7 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
+from ..fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides
 from ..fleet_update import FleetUpdateError, FleetUpdateItem
 from ..update_verification import verify_update
 from datetime import UTC, datetime
@@ -159,6 +161,8 @@ class JobReader(Protocol):
 
 
 class AuditReader(Protocol):
+    def append(self, event: AuditEvent) -> None: ...
+
     def recent(
         self,
         *,
@@ -217,6 +221,21 @@ class PolicyPanelBackend(Protocol):
 def _request_subject(request: Request) -> str:
     value = request.scope.get("sentinel_bs.panel_subject")
     return value if isinstance(value, str) else ""
+
+
+def _fleet_platform_for_host(host: dict[str, object]) -> str | None:
+    telemetry = host.get("telemetry")
+    if not isinstance(telemetry, dict):
+        return None
+    os_name = telemetry.get("os_name")
+    if not isinstance(os_name, str) or not os_name.strip():
+        return None
+    normalized = os_name.casefold()
+    if normalized.startswith("windows"):
+        return "windows"
+    if "linux" in normalized:
+        return "linux"
+    return None
 
 
 def _owner_actions_allowed(request: Request) -> bool:
@@ -573,6 +592,7 @@ def build_panel_app(
     operations_service=None,
     lifecycle_service: HostLifecycle | None = None,
     fleet_update_service=None,
+    fleet_config_service: FleetConfigService | None = None,
     enrollment_service: EnrollmentIssuer | None = None,
     panel_auth_mode: str = "off",
     agent_download_root: Path = DEFAULT_ROOT,
@@ -590,6 +610,7 @@ def build_panel_app(
     app.state.operations_service = operations_service
     app.state.lifecycle_service = lifecycle_service
     app.state.fleet_update_service = fleet_update_service
+    app.state.fleet_config_service = fleet_config_service
     app.state.enrollment_service = enrollment_service
     app.state.fleet_update_tasks = set()
     app.state.fleet_update_last = None
@@ -1742,6 +1763,21 @@ def build_panel_app(
                         state="read_only",
                     )
 
+        fleet = app.state.fleet_config_service
+        fleet_state = fleet.get_state(host_id) if fleet is not None else None
+        fleet_platform = _fleet_platform_for_host(host)
+        try:
+            security.require_owner(_request_subject(request))
+            fleet_mutable = (
+                fleet is not None
+                and security.mode == "enabled"
+                and fleet_platform is not None
+            )
+        except PolicySecurityError:
+            fleet_mutable = False
+        fleet_csrf_token = (
+            issue_csrf_token(security, _request_subject(request)) if fleet_mutable else None
+        )
         csrf_token = None
         if (
             security.mode == "enabled"
@@ -1768,6 +1804,13 @@ def build_panel_app(
             else None
         )
         return {
+            "fleet_state": fleet_state,
+            "fleet_platform": fleet_platform or "unknown",
+            "fleet_csrf_token": fleet_csrf_token,
+            "fleet_overrides_yaml": (
+                yaml.safe_dump(fleet_state.overrides.model_dump(mode="json", exclude_none=True), sort_keys=True)
+                if fleet_state and fleet_state.overrides.model_dump(exclude_none=True) else ""
+            ),
             "windows_config": windows_config,
             "host": host,
             "snapshot": snapshot,
@@ -1787,6 +1830,79 @@ def build_panel_app(
     async def config_edit(request: Request, host_id: str):
         context = await _config_page_context(request, host_id, editing=True)
         return _TEMPLATES.TemplateResponse(request, "config_edit.html", context)
+
+    @app.post("/hosts/{host_id}/config/fleet")
+    async def fleet_assign(request: Request, host_id: str):
+        fields = await _urlencoded_fields(request)
+        actor = _mutation_actor(request, fields, app.state.policy_security)
+        host = _find_host(registry.public_hosts(), host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        fleet = app.state.fleet_config_service
+        if fleet is None:
+            raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
+        profile = _one_field(fields, "profile")
+        raw = _one_field(fields, "overrides_yaml", required=False)
+        platform = _fleet_platform_for_host(host)
+        if platform is None:
+            raise HTTPException(status_code=409, detail="Host platform is not verified")
+        try:
+            payload = yaml.safe_load(raw)
+            if payload is None:
+                payload = {}
+            if not isinstance(payload, dict):
+                raise ValueError("overrides must be a mapping")
+            override_type = WindowsHostOverrides if platform == "windows" else HostOverrides
+            overrides = override_type.model_validate(payload)
+            previous = fleet.get_state(host_id)
+            state = fleet.assign(host_id, profile, platform, overrides)
+        except (ValueError, yaml.YAMLError, RecursionError):
+            raise HTTPException(status_code=422, detail="Invalid fleet profile or overrides") from None
+        event_id = secrets.token_hex(16)
+        audit.append(AuditEvent(
+            timestamp=datetime.now(UTC).isoformat(), actor=actor, host_id=host_id,
+            operation="fleet_config_assign", args_summary={
+                "profile": state.profile, "platform": state.platform,
+                "desired_revision": state.desired_revision, "desired_digest": state.desired_digest,
+                "status": state.status,
+                "semantic_config_changed": previous.desired_digest != state.desired_digest,
+            }, job_id=event_id, result="assigned", duration_ms=0, correlation_id=event_id,
+        ))
+        return RedirectResponse(
+            url=f"{request.scope.get('root_path', '').rstrip('/')}/hosts/{host_id}/config/edit",
+            status_code=303,
+        )
+
+    @app.post("/hosts/{host_id}/config/fleet/review", response_class=HTMLResponse)
+    async def fleet_review(request: Request, host_id: str):
+        fields = await _urlencoded_fields(request)
+        actor = _mutation_actor(request, fields, app.state.policy_security)
+        if _find_host(registry.public_hosts(), host_id) is None:
+            raise HTTPException(status_code=404, detail="unknown host")
+        fleet = app.state.fleet_config_service
+        if fleet is None:
+            raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
+        if fleet.get_state(host_id).platform == "windows":
+            raise HTTPException(status_code=409, detail="Windows managed review/apply is deferred until S3")
+        backend = app.state.policy_backend
+        if backend is None:
+            raise HTTPException(status_code=503, detail="Fleet policy review unavailable")
+        if not (await backend.snapshot(host_id)).editable:
+            raise HTTPException(status_code=409, detail="Policy mutation currently unavailable")
+        try:
+            result = await fleet.review(host_id, actor)
+        except PolicyControlUnavailable:
+            raise HTTPException(status_code=503, detail="Fleet policy review unavailable") from None
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Fleet desired configuration cannot be reviewed") from None
+        review = await backend.get_review(result.review_id)
+        if review is None:
+            raise HTTPException(status_code=503, detail="Fleet policy review unavailable")
+        return _TEMPLATES.TemplateResponse(request, "partials/policy_review.html", {
+            "review": review,
+            "apply_state": None,
+            "csrf_token": issue_csrf_token(app.state.policy_security, _request_subject(request)),
+        })
 
     @app.get("/policy")
     async def policy_index(request: Request):
@@ -2011,12 +2127,22 @@ def build_panel_app(
                     raise HTTPException(status_code=400, detail="confirmation required")
             elif confirmation_token is not None:
                 raise HTTPException(status_code=400, detail="unexpected confirmation")
-            apply_state = await backend.apply(
-                host_id,
-                review_id,
-                actor,
-                confirmation_token=confirmation_token,
-            )
+            try:
+                apply_state = await backend.apply(
+                    host_id,
+                    review_id,
+                    actor,
+                    confirmation_token=confirmation_token,
+                )
+            finally:
+                fleet = app.state.fleet_config_service
+                if fleet is not None:
+                    try:
+                        if fleet.get_state(host_id).profile is not None:
+                            await fleet.reconcile(host_id)
+                    except Exception:
+                        # Reconciliation must never replace the signed apply result.
+                        logger.warning("Fleet reconciliation unavailable after policy apply")
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
             return _TEMPLATES.TemplateResponse(
                 request,

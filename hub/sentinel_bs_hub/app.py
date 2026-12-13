@@ -47,6 +47,7 @@ from .panel.agent_downloads import DownloadTickets, build_download_router
 from .panel.policy_backend import HubPolicyPanelBackend
 from .panel.policy_security import PolicyManagerSecuritySettings
 from .panel.routes import build_panel_app
+from .fleet_config import FleetConfigService
 from .policy_control import PolicyControlService
 from .public_auth import MCPPublicAuthMiddleware, PublicAuthSettings
 from .registry import HostRegistry
@@ -451,6 +452,7 @@ def create_app(
         if policy_service is not None
         else None
     )
+    fleet_config_service = FleetConfigService(storage, policy_service)
     mcp_tools = MCPToolService(storage, registry, jobs)
     download_tickets = DownloadTickets()
     panel_app = build_panel_app(
@@ -460,6 +462,7 @@ def create_app(
         storage=storage,
         policy_security=resolved_policy_security,
         policy_backend=policy_backend,
+        fleet_config_service=fleet_config_service,
         operations_service=(
             mcp_tools if resolved_panel_auth_settings.mode == "cloudflare-access" else None
         ),
@@ -541,6 +544,7 @@ def create_app(
     app.state.oauth_verifier = oauth_verifier
     app.state.panel_auth_settings = resolved_panel_auth_settings
     app.state.policy_security = resolved_policy_security
+    app.state.fleet_config_service = fleet_config_service
     app.state.policy_service = policy_service
     app.state.policy_backend = policy_backend
     app.state.authority_key_store = authority_key_store

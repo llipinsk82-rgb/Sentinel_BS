@@ -117,7 +117,7 @@ class FleetConfigState:
 
 
 class FleetConfigService:
-    def __init__(self, storage: SQLiteStorage, policy_control: PolicyControlService):
+    def __init__(self, storage: SQLiteStorage, policy_control: PolicyControlService | None = None):
         self.storage = storage
         self.policy_control = policy_control
 
@@ -153,12 +153,14 @@ class FleetConfigService:
         )
         return self.get_state(host_id)
 
-    @staticmethod
-    def _require_policy_control(state: FleetConfigState) -> None:
+    def _require_policy_control(self, state: FleetConfigState) -> None:
         if state.platform == 'windows':
             raise PolicyControlUnavailable(
                 'Windows signed policy review/apply/reconciliation is unavailable until S3'
             )
+
+        if self.policy_control is None:
+            raise PolicyControlUnavailable("Policy engine unavailable")
 
     async def review(self, host_id: str, actor_subject: str) -> PolicyReviewResult:
         state = self.get_state(host_id)

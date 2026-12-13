@@ -1,0 +1,42 @@
+{% if fleet_state %}
+<section class="config-summary">
+  <h2>Fleet desired state</h2>
+  <p class="muted">Hub-owned desired configuration. The runtime YAML above is the current host configuration.</p>
+  <dl>
+    <dt>Logical profile</dt><dd>{{ fleet_state.profile or 'Unassigned' }}</dd>
+    <dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd>
+    <dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd>
+    <dt>Effective revision</dt><dd>{{ fleet_state.effective_revision if fleet_state.effective_revision is not none else 'Not verified' }}</dd>
+    <dt>Drift / status</dt><dd>{{ fleet_state.status }}</dd>
+    <dt>Desired digest</dt><dd><code>{{ fleet_state.desired_digest or 'Unassigned' }}</code></dd>
+  </dl>
+  <h3>Overrides</h3>
+  <pre class="config-yaml config-yaml-readonly">{{ fleet_overrides_yaml or 'No overrides' }}</pre>
+  {% if fleet_platform == 'windows' %}<p class="muted">Windows overrides and managed review/apply are deferred until S3.</p>{% endif %}
+  {% if fleet_csrf_token %}
+    {% if editing %}
+    <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet">
+      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
+      <label for="fleet-profile">Logical profile</label>
+      <select id="fleet-profile" name="profile">
+        {% for profile in ['admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin'] %}
+        <option value="{{ profile }}" {% if fleet_state.profile == profile %}selected{% endif %} {% if fleet_platform == 'windows' and profile.startswith('proxmox-') %}disabled{% endif %}>{{ profile }}</option>
+        {% endfor %}
+      </select>
+      {% if fleet_platform == 'linux' %}
+      <label for="fleet-overrides">Overrides YAML (complete section replacements; empty means no overrides)</label>
+      <textarea id="fleet-overrides" class="config-yaml" name="overrides_yaml" rows="6" spellcheck="false">{{ fleet_overrides_yaml }}</textarea>
+      {% else %}<input type="hidden" name="overrides_yaml" value="">{% endif %}
+      <button type="submit" class="button-primary">Save desired state</button>
+    </form>
+    {% if fleet_state.profile and fleet_state.platform == 'linux' %}
+    <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review"
+          hx-post="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review" hx-target="#policy-review" hx-swap="innerHTML">
+      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
+      <button type="submit" class="button-secondary">Review saved desired state</button>
+    </form>
+    {% endif %}
+    {% else %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit desired state</a>{% endif %}
+  {% endif %}
+</section>
+{% endif %}

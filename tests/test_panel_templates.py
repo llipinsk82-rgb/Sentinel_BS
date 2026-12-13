@@ -40,7 +40,7 @@ def test_templates_use_only_local_assets_and_safe_rendering():
     non_policy = [
         path
         for path in templates
-        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html", "config_view.html", "config_edit.html"}
+        if path.name not in {"policy.html", "policy_editor.html", "policy_review.html", "config_view.html", "config_edit.html", "fleet_config.html"}
     ]
     legacy = "\n".join(path.read_text(encoding="utf-8") for path in non_policy).lower()
     assert "hx-post" not in legacy

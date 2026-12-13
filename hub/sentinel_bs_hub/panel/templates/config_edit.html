@@ -56,6 +56,8 @@
 </section>
 {% endif %}
 
+{% include "partials/fleet_config.html" %}
+
 <div id="policy-review" class="policy-review-slot" aria-live="polite"></div>
 {% if snapshot.editable and snapshot.rollback_source_review_id and csrf_token %}
 <form class="policy-review-actions policy-persistent-rollback" novalidate
