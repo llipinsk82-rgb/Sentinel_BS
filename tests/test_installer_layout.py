@@ -2613,3 +2613,326 @@ def test_hub_cutover_rejects_incomplete_cohost_agent_state_before_release_change
         )
 
     assert not (root / "opt/sentinel-bs/current").exists()
+
+
+def test_upgrade_prunes_only_superseded_verified_release_directories(tmp_path) -> None:
+    root = tmp_path / "root-retention"
+    release_a = _release(tmp_path, "a" * 40)
+    release_b = _release(tmp_path, "b" * 40)
+    release_c = _release(tmp_path, "c" * 40)
+
+    installed_a = install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    installed_b = upgrade_release(
+        release_b, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    releases = root / "opt/sentinel-bs/releases"
+    unknown = releases / "not-a-release"
+    unknown.mkdir()
+    outside = tmp_path / "outside-release-like"
+    outside.mkdir()
+    deceptive = releases / ("d" * 40)
+    deceptive.symlink_to(outside, target_is_directory=True)
+    malformed = releases / ("1" * 40)
+    malformed.mkdir()
+    (malformed / "manifest.json").write_bytes(bytes([0xFF]))
+
+    installed_c = upgrade_release(
+        release_c, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve() == installed_c.resolve()
+    assert not installed_a.exists()
+    assert installed_b.is_dir()
+    assert installed_c.is_dir()
+    assert unknown.is_dir()
+    assert deceptive.is_symlink()
+    assert outside.is_dir()
+    assert malformed.is_dir()
+
+
+def test_upgrade_retention_cleanup_failure_does_not_fail_committed_upgrade(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-retention-failure"
+    release_a = _release(tmp_path, "e" * 40)
+    release_b = _release(tmp_path, "f" * 40)
+
+    installed_a = install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    def fail_cleanup(_root, _keep):
+        raise PermissionError("simulated retention cleanup failure")
+
+    monkeypatch.setattr(install_module, "_prune_superseded_releases", fail_cleanup)
+    installed_b = upgrade_release(
+        release_b, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert (root / "opt/sentinel-bs/current").resolve() == installed_b.resolve()
+    assert installed_a.is_dir()
+    assert installed_b.is_dir()
+    assert "WARNING: release retention cleanup failed: PermissionError" in capsys.readouterr().err
+
+
+def test_release_store_lock_serializes_concurrent_release_mutations(tmp_path) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-release-lock"
+    store = root / "opt/sentinel-bs"
+    store.mkdir(parents=True)
+    store.chmod(0o755)
+
+    started = threading.Event()
+    acquired = threading.Event()
+
+    def contender() -> None:
+        started.set()
+        with install_module._release_store_transaction_lock(root):
+            acquired.set()
+
+    with install_module._release_store_transaction_lock(root):
+        worker = threading.Thread(target=contender, daemon=True)
+        worker.start()
+        assert started.wait(timeout=1)
+        assert not acquired.wait(timeout=0.1)
+
+    assert acquired.wait(timeout=1)
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+
+
+def test_hub_upgrade_retention_preserves_pending_agent_trial_releases(tmp_path) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-pending-trial-retention"
+    release_a = _release(tmp_path, "2" * 40)
+    release_b = _release(tmp_path, "3" * 40)
+    release_c = _release(tmp_path, "4" * 40)
+    release_d = _release(tmp_path, "5" * 40)
+
+    installed_a = install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    installed_b = upgrade_release(
+        release_b, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    install_module._write_lifecycle_trial(root, installed_a.name, installed_b.name)
+
+    installed_c = upgrade_release(
+        release_c, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+    assert installed_a.is_dir()
+    assert installed_b.is_dir()
+    assert installed_c.is_dir()
+
+    install_module._remove_lifecycle_trial(root, installed_b.name)
+    installed_d = upgrade_release(
+        release_d, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert not installed_a.exists()
+    assert not installed_b.exists()
+    assert installed_c.is_dir()
+    assert installed_d.is_dir()
+
+
+def test_public_install_and_upgrade_are_serialized_across_release_promotion(tmp_path) -> None:
+    root = tmp_path / "root-install-upgrade-race"
+    release_a = _release(tmp_path, "6" * 40)
+    release_b = _release(tmp_path, "7" * 40)
+    release_c = _release(tmp_path, "8" * 40)
+
+    installed_a = install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+
+    promoted = threading.Event()
+    allow_install = threading.Event()
+    upgrade_started = threading.Event()
+    upgrade_done = threading.Event()
+    errors: list[BaseException] = []
+    results: dict[str, Path] = {}
+
+    def blocking_venv_builder(release_dir: Path) -> None:
+        promoted.set()
+        assert release_dir.is_dir()
+        assert allow_install.wait(timeout=2)
+        _fake_venv_builder(release_dir)
+
+    def install_worker() -> None:
+        try:
+            results["install"] = install_release(
+                release_b, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+                no_systemctl=True, venv_builder=blocking_venv_builder,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def upgrade_worker() -> None:
+        upgrade_started.set()
+        try:
+            results["upgrade"] = upgrade_release(
+                release_c, target_root=root, role="hub", no_systemctl=True,
+                venv_builder=_fake_venv_builder,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            upgrade_done.set()
+
+    installer = threading.Thread(target=install_worker, daemon=True)
+    installer.start()
+    assert promoted.wait(timeout=1)
+
+    upgrader = threading.Thread(target=upgrade_worker, daemon=True)
+    upgrader.start()
+    assert upgrade_started.wait(timeout=1)
+    assert not upgrade_done.wait(timeout=0.1)
+
+    allow_install.set()
+    installer.join(timeout=2)
+    upgrader.join(timeout=2)
+
+    assert not installer.is_alive()
+    assert not upgrader.is_alive()
+    assert errors == []
+    installed_b = results["install"]
+    installed_c = results["upgrade"]
+    assert not installed_a.exists()
+    assert installed_b.is_dir()
+    assert installed_c.is_dir()
+    assert (root / "opt/sentinel-bs/current").resolve() == installed_c.resolve()
+
+
+def test_release_store_lock_refuses_symlinked_opt_parent(tmp_path) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-release-parent-symlink"
+    root.mkdir()
+    outside = tmp_path / "outside-release-parent"
+    outside.mkdir()
+    (root / "opt").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(InstallError, match="release lock parent invalid"):
+        with install_module._release_store_transaction_lock(root):
+            pass
+
+    assert not (outside / "sentinel-bs").exists()
+
+
+def test_rollback_waits_for_upgrade_retention_transaction(tmp_path, monkeypatch) -> None:
+    import tools.install as install_module
+
+    root = tmp_path / "root-upgrade-rollback-contention"
+    release_a = _release(tmp_path, "9" * 40)
+    release_b = _release(tmp_path, "a" * 40)
+    release_c = _release(tmp_path, "b" * 40)
+
+    install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    installed_b = upgrade_release(
+        release_b, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    cleanup_entered = threading.Event()
+    allow_cleanup = threading.Event()
+    rollback_started = threading.Event()
+    rollback_done = threading.Event()
+    errors: list[BaseException] = []
+    original_prune = install_module._prune_superseded_releases
+
+    def blocking_prune(prune_root, keep):
+        cleanup_entered.set()
+        assert allow_cleanup.wait(timeout=2)
+        return original_prune(prune_root, keep)
+
+    monkeypatch.setattr(install_module, "_prune_superseded_releases", blocking_prune)
+
+    def upgrade_worker() -> None:
+        try:
+            upgrade_release(
+                release_c, target_root=root, role="hub", no_systemctl=True,
+                venv_builder=_fake_venv_builder,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def rollback_worker() -> None:
+        rollback_started.set()
+        try:
+            rollback_release(root, installed_b.name, role="hub", no_systemctl=True)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            rollback_done.set()
+
+    upgrader = threading.Thread(target=upgrade_worker, daemon=True)
+    upgrader.start()
+    assert cleanup_entered.wait(timeout=1)
+
+    rollback = threading.Thread(target=rollback_worker, daemon=True)
+    rollback.start()
+    assert rollback_started.wait(timeout=1)
+    assert not rollback_done.wait(timeout=0.1)
+
+    allow_cleanup.set()
+    upgrader.join(timeout=2)
+    rollback.join(timeout=2)
+
+    assert not upgrader.is_alive()
+    assert not rollback.is_alive()
+    assert errors == []
+    assert installed_b.is_dir()
+    assert (root / "opt/sentinel-bs/current").resolve() == installed_b.resolve()
+
+
+def test_malformed_pending_trial_aborts_retention_without_failing_upgrade(
+    tmp_path, capsys
+) -> None:
+    root = tmp_path / "root-malformed-trial-retention"
+    release_a = _release(tmp_path, "c" * 40)
+    release_b = _release(tmp_path, "d" * 40)
+    release_c = _release(tmp_path, "e" * 40)
+
+    installed_a = install_release(
+        release_a, target_root=root, role="hub", hub_bind_host="127.0.0.1",
+        no_systemctl=True, venv_builder=_fake_venv_builder,
+    )
+    installed_b = upgrade_release(
+        release_b, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    trial = root / "etc/sentinel-bs/.ota-trial.json"
+    trial.write_text("{not-json", encoding="utf-8")
+    trial.chmod(0o600)
+
+    installed_c = upgrade_release(
+        release_c, target_root=root, role="hub", no_systemctl=True,
+        venv_builder=_fake_venv_builder,
+    )
+
+    assert installed_a.is_dir()
+    assert installed_b.is_dir()
+    assert installed_c.is_dir()
+    assert (root / "opt/sentinel-bs/current").resolve() == installed_c.resolve()
+    assert "WARNING: release retention cleanup failed: InstallError" in capsys.readouterr().err

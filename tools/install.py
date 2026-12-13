@@ -339,6 +339,78 @@ def _agent_policy_transaction_lock(root: Path):
             os.close(dir_fd)
 
 
+@contextmanager
+def _release_store_transaction_lock(root: Path):
+    try:
+        if not root.exists() and not root.is_symlink():
+            root.mkdir(parents=True, mode=0o755)
+            root.chmod(0o755)
+        root_info = root.lstat()
+    except OSError as exc:
+        raise InstallError("release lock root unavailable") from exc
+    if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+        raise InstallError("release lock root invalid")
+
+    expected_uid = 0 if _live_root(root) else root_info.st_uid
+    store = _under(root, "/opt/sentinel-bs")
+    parent = store.parent
+    try:
+        if not parent.exists() and not parent.is_symlink():
+            parent.mkdir(mode=0o755)
+            parent.chmod(0o755)
+        parent_info = parent.lstat()
+    except OSError as exc:
+        raise InstallError("release lock parent unavailable") from exc
+    if (
+        stat.S_ISLNK(parent_info.st_mode)
+        or not stat.S_ISDIR(parent_info.st_mode)
+        or parent_info.st_uid != expected_uid
+        or stat.S_IMODE(parent_info.st_mode) & 0o022
+    ):
+        raise InstallError("release lock parent invalid")
+
+    try:
+        if not store.exists() and not store.is_symlink():
+            store.mkdir(mode=0o755)
+            store.chmod(0o755)
+        directory_info = store.lstat()
+    except OSError as exc:
+        raise InstallError("release lock directory unavailable") from exc
+    if (
+        stat.S_ISLNK(directory_info.st_mode)
+        or not stat.S_ISDIR(directory_info.st_mode)
+        or directory_info.st_uid != expected_uid
+        or stat.S_IMODE(directory_info.st_mode) & 0o022
+    ):
+        raise InstallError("release lock directory invalid")
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_flags |= getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = -1
+    lock_fd = -1
+    try:
+        dir_fd = os.open(store, dir_flags)
+        lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(".release-control.lock", lock_flags, 0o600, dir_fd=dir_fd)
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != expected_uid:
+            raise InstallError("release lock file invalid")
+        if stat.S_IMODE(lock_info.st_mode) != 0o600:
+            os.fchmod(lock_fd, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    except OSError as exc:
+        raise InstallError("release lock unavailable") from exc
+    finally:
+        if lock_fd >= 0:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
+        if dir_fd >= 0:
+            os.close(dir_fd)
+
+
 def _run(command: Sequence[str], *, env: dict[str, str] | None = None, umask: int = -1) -> None:
     subprocess.run(list(command), check=True, env=env, umask=umask)
 
@@ -1076,7 +1148,7 @@ def _activate_services(
         _run(["systemctl", "restart", "sentinel-bs-agent.service"])
 
 
-def install_release(
+def _install_release_unlocked(
     source_release: str | Path,
     *,
     target_root: str | Path = "/",
@@ -1281,6 +1353,91 @@ def install_release(
     return release_dir
 
 
+def install_release(
+    source_release: str | Path,
+    *,
+    target_root: str | Path = "/",
+    role: str,
+    config_source: str | Path | None = None,
+    hub_ws_url: str | None = None,
+    hub_http_url: str | None = None,
+    hub_bind_host: str = "127.0.0.1",
+    hub_bind_port: int = 8780,
+    mcp_allowed_hosts: str = DEFAULT_MCP_ALLOWED_HOSTS,
+    mcp_allowed_origins: str = DEFAULT_MCP_ALLOWED_ORIGINS,
+    mcp_public_auth: str = "off",
+    mcp_trusted_internal_cidrs: str = DEFAULT_MCP_TRUSTED_INTERNAL_CIDRS,
+    mcp_trusted_proxy_cidrs: str = "",
+    cf_access_team_domain: str = "",
+    cf_access_aud: str = "",
+    oauth_issuer_url: str = "",
+    oauth_resource_url: str = "",
+    oauth_jwks_uri: str = "",
+    oauth_scopes: str = "",
+    panel_auth_mode: str = "off",
+    panel_trusted_proxy_cidrs: str = "",
+    panel_cf_team_domain: str = "",
+    panel_cf_access_aud: str = "",
+    policy_manager_mode: str = "off",
+    panel_public_origin: str = "",
+    panel_owner_subjects_file: str = "/etc/sentinel-bs/panel-owner-subjects.json",
+    panel_csrf_secret_file: str = "/etc/sentinel-bs/panel-csrf.secret",
+    policy_signing_key_file: str = "/etc/sentinel-bs/policy-signing.seed",
+    panel_owner_subjects_source: str | Path | None = None,
+    panel_owner_subjects: Sequence[str] | None = None,
+    enrollment_value: str | None = None,
+    defer_enrollment: bool = False,
+    policy_trust_bootstrap: bool = False,
+    no_systemctl: bool = False,
+    lifecycle_handoff_required: bool = False,
+    venv_builder: VenvBuilder = _default_venv_builder,
+    enrollment_runner: EnrollmentRunner = _default_enrollment_runner,
+    trusted_enrollment_runner: TrustedEnrollmentRunner = _default_trusted_enrollment_runner,
+) -> Path:
+    root = Path(target_root).resolve()
+    with _release_store_transaction_lock(root):
+        return _install_release_unlocked(
+            source_release,
+            target_root=root,
+            role=role,
+            config_source=config_source,
+            hub_ws_url=hub_ws_url,
+            hub_http_url=hub_http_url,
+            hub_bind_host=hub_bind_host,
+            hub_bind_port=hub_bind_port,
+            mcp_allowed_hosts=mcp_allowed_hosts,
+            mcp_allowed_origins=mcp_allowed_origins,
+            mcp_public_auth=mcp_public_auth,
+            mcp_trusted_internal_cidrs=mcp_trusted_internal_cidrs,
+            mcp_trusted_proxy_cidrs=mcp_trusted_proxy_cidrs,
+            cf_access_team_domain=cf_access_team_domain,
+            cf_access_aud=cf_access_aud,
+            oauth_issuer_url=oauth_issuer_url,
+            oauth_resource_url=oauth_resource_url,
+            oauth_jwks_uri=oauth_jwks_uri,
+            oauth_scopes=oauth_scopes,
+            panel_auth_mode=panel_auth_mode,
+            panel_trusted_proxy_cidrs=panel_trusted_proxy_cidrs,
+            panel_cf_team_domain=panel_cf_team_domain,
+            panel_cf_access_aud=panel_cf_access_aud,
+            policy_manager_mode=policy_manager_mode,
+            panel_public_origin=panel_public_origin,
+            panel_owner_subjects_file=panel_owner_subjects_file,
+            panel_csrf_secret_file=panel_csrf_secret_file,
+            policy_signing_key_file=policy_signing_key_file,
+            panel_owner_subjects_source=panel_owner_subjects_source,
+            panel_owner_subjects=panel_owner_subjects,
+            enrollment_value=enrollment_value,
+            defer_enrollment=defer_enrollment,
+            policy_trust_bootstrap=policy_trust_bootstrap,
+            no_systemctl=no_systemctl,
+            lifecycle_handoff_required=lifecycle_handoff_required,
+            venv_builder=venv_builder,
+            enrollment_runner=enrollment_runner,
+            trusted_enrollment_runner=trusted_enrollment_runner,
+        )
+
+
 def _read_generated_hub_env(path: Path) -> dict[str, str]:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -1350,7 +1507,90 @@ def _read_generated_agent_env(path: Path) -> dict[str, str]:
     return values
 
 
-def upgrade_release(
+def _pending_lifecycle_trial_release_ids(root: Path) -> set[str]:
+    path = _under(root, LIFECYCLE_TRIAL_STATE)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return set()
+    except OSError as exc:
+        raise InstallError("lifecycle trial unreadable during retention cleanup") from exc
+    expected_uid = 0 if _live_root(root) else path.parent.lstat().st_uid
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != expected_uid
+        or stat.S_IMODE(info.st_mode) != 0o600
+    ):
+        raise InstallError("lifecycle trial invalid during retention cleanup")
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise InstallError("lifecycle trial unreadable during retention cleanup") from exc
+    if not isinstance(document, dict):
+        raise InstallError("lifecycle trial invalid during retention cleanup")
+    try:
+        previous = validate_release_id(document.get("previous"))
+        target = validate_release_id(document.get("target"))
+    except (TypeError, ValueError) as exc:
+        raise InstallError("lifecycle trial invalid during retention cleanup") from exc
+    return {previous, target}
+
+
+def _prune_superseded_releases(root: Path, keep_release_ids: set[str]) -> None:
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    releases_root = releases.resolve(strict=True)
+    keep = {validate_release_id(release_id) for release_id in keep_release_ids}
+    keep.update(_pending_lifecycle_trial_release_ids(root))
+
+    current = _under(root, "/opt/sentinel-bs/current")
+    try:
+        selected = current.resolve(strict=True)
+    except OSError as exc:
+        raise InstallError("current release unavailable during retention cleanup") from exc
+    if selected.parent != releases_root:
+        raise InstallError("current release unavailable during retention cleanup")
+    keep.add(validate_release_id(selected.name))
+
+    for entry in releases.iterdir():
+        if entry.name in keep:
+            continue
+        try:
+            validate_release_id(entry.name)
+        except ValueError:
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            resolved = entry.resolve(strict=True)
+        except OSError:
+            continue
+        if resolved.parent != releases_root or resolved != entry:
+            continue
+        try:
+            verify_manifest(entry, allowed_extra_prefixes=("venv",))
+        except (ReleaseVerificationError, OSError, UnicodeError, ValueError, TypeError):
+            continue
+        shutil.rmtree(entry)
+
+
+def _best_effort_release_retention(
+    root: Path, *, current_release: Path, previous_release: Path
+) -> None:
+    try:
+        _prune_superseded_releases(
+            root,
+            {current_release.name, previous_release.name},
+        )
+    except Exception as exc:
+        # Retention runs after the release switch commit point. Housekeeping
+        # must never turn a successful upgrade into a false failure.
+        print(
+            f"WARNING: release retention cleanup failed: {type(exc).__name__}",
+            file=sys.stderr,
+        )
+
+
+def _upgrade_release_unlocked(
     source_release: str | Path,
     *,
     target_root: str | Path = "/",
@@ -1361,11 +1601,11 @@ def upgrade_release(
     if role not in {"hub", "agent"}:
         raise InstallError("role must be hub or agent")
     root = Path(target_root).resolve()
-    _verified_current_release(root)
+    previous_release = _verified_current_release(root)
 
     if role == "agent":
         env = _read_generated_agent_env(_under(root, "/etc/sentinel-bs/agent.env"))
-        return install_release(
+        installed = _install_release_unlocked(
             source_release,
             target_root=root,
             role="agent",
@@ -1377,6 +1617,10 @@ def upgrade_release(
             lifecycle_handoff_required=no_systemctl,
             venv_builder=venv_builder,
         )
+        _best_effort_release_retention(
+            root, current_release=installed, previous_release=previous_release
+        )
+        return installed
 
     env = _read_generated_hub_env(_under(root, "/etc/sentinel-bs/hub.env"))
     required = {
@@ -1418,7 +1662,7 @@ def upgrade_release(
     except ValueError as exc:
         raise InstallError("invalid current hub environment") from exc
 
-    return install_release(
+    installed = _install_release_unlocked(
         source_release,
         target_root=root,
         role="hub",
@@ -1447,6 +1691,29 @@ def upgrade_release(
         no_systemctl=no_systemctl,
         venv_builder=venv_builder,
     )
+    _best_effort_release_retention(
+        root, current_release=installed, previous_release=previous_release
+    )
+    return installed
+
+
+def upgrade_release(
+    source_release: str | Path,
+    *,
+    target_root: str | Path = "/",
+    role: str,
+    no_systemctl: bool = False,
+    venv_builder: VenvBuilder = _default_venv_builder,
+) -> Path:
+    root = Path(target_root).resolve()
+    with _release_store_transaction_lock(root):
+        return _upgrade_release_unlocked(
+            source_release,
+            target_root=root,
+            role=role,
+            no_systemctl=no_systemctl,
+            venv_builder=venv_builder,
+        )
 
 
 def configure_hub(
@@ -1560,7 +1827,7 @@ def configure_hub(
     return release_dir
 
 
-def rollback_release(
+def _rollback_release_unlocked(
     target_root: str | Path,
     release_id: str,
     *,
@@ -1651,6 +1918,23 @@ def rollback_release(
                 raise InstallError("failed to restore systemd units after aborted rollback") from restore_exc
         raise
     return release_dir
+
+
+def rollback_release(
+    target_root: str | Path,
+    release_id: str,
+    *,
+    role: str,
+    no_systemctl: bool = False,
+) -> Path:
+    root = Path(target_root).resolve()
+    with _release_store_transaction_lock(root):
+        return _rollback_release_unlocked(
+            root,
+            release_id,
+            role=role,
+            no_systemctl=no_systemctl,
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
