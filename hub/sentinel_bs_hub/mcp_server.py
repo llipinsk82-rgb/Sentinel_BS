@@ -54,6 +54,14 @@ def build_mcp_server(
         return service.host_capabilities(host_id)
 
     @mcp.tool()
+    async def host_update(
+        host_id: str,
+        project_context: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        """Requires sentinel:write. Update one host to the running Hub release. Monitor with job_get."""
+        return await service.host_update(host_id, project_context=project_context)
+
+    @mcp.tool()
     async def host_exec(
         host_id: str,
         argv: list[str],

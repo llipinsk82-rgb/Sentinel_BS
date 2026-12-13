@@ -7,6 +7,10 @@ import hashlib
 import re
 from typing import Any
 
+from sentinel_bs_shared.release_runtime import running_release_id
+
+from .host_update import HostUpdateError, prepare_host_update
+from .panel.agent_downloads import DEFAULT_ROOT, load_packages
 from .broker import JobDispatchError
 from .jobs import JobRecord
 from .project_memory import ProjectMemory, normalize_context
@@ -27,16 +31,25 @@ class MCPToolError(ValueError):
 
 
 class MCPToolService:
-    def __init__(self, storage, registry, jobs, *, actor: str = "mcp:internal") -> None:
+    def __init__(
+        self, storage, registry, jobs, *, actor: str = "mcp:internal",
+        lifecycle=None, download_tickets=None, agent_download_root=DEFAULT_ROOT,
+    ) -> None:
         self.storage = storage
         self.registry = registry
         self.jobs = jobs
         self.actor = actor
+        self.lifecycle = lifecycle
+        self.download_tickets = download_tickets
+        self.agent_download_root = agent_download_root
 
     def with_actor(self, actor: str) -> "MCPToolService":
         if not isinstance(actor, str) or not actor or len(actor) > 320:
             raise MCPToolError("invalid_actor")
-        return type(self)(self.storage, self.registry, self.jobs, actor=actor)
+        return type(self)(
+            self.storage, self.registry, self.jobs, actor=actor, lifecycle=self.lifecycle,
+            download_tickets=self.download_tickets, agent_download_root=self.agent_download_root,
+        )
 
     @staticmethod
     def _require_scope(required: str) -> None:
@@ -64,6 +77,36 @@ class MCPToolService:
         if public is None:
             raise MCPToolError("unknown host")
         return self._json_safe_dict(public)
+
+    async def host_update(
+        self, host_id: str, *, project_context: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        self._require_scope("sentinel:write")
+        try:
+            context = normalize_context(project_context)
+        except ValueError as exc:
+            raise MCPToolError(str(exc)) from exc
+        if self.lifecycle is None or self.download_tickets is None:
+            raise MCPToolError("lifecycle_update_unavailable")
+        try:
+            host = next((h for h in self.registry.public_hosts() if h["host_id"] == host_id), None)
+            kwargs = await prepare_host_update(
+                host, lifecycle=self.lifecycle, jobs=self.jobs,
+                release_reader=running_release_id,
+                package_reader=lambda: load_packages(self.agent_download_root),
+                tickets=self.download_tickets,
+            )
+            job = await self.lifecycle.update_host(
+                host_id, actor=self._actor(), project_context=context, **kwargs
+            )
+        except HostUpdateError as exc:
+            raise MCPToolError(str(exc)) from None
+        except JobDispatchError as exc:
+            raise MCPToolError(exc.code) from None
+        except Exception:
+            raise MCPToolError("lifecycle_update_unavailable") from None
+        return {"job_id": job.job_id, "status": job.status.value,
+                "release_id": kwargs["release_id"]}
 
     async def host_exec(
         self,

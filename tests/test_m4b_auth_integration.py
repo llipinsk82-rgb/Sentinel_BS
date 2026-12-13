@@ -11,7 +11,7 @@ from sentinel_bs_hub.storage import SQLiteStorage
 
 EXPECTED_TOOLS = {
     "hosts_list",
-    "host_capabilities",
+    "host_capabilities", "host_update",
     "host_exec",
     "host_script_run",
     "host_read",
@@ -60,7 +60,7 @@ async def _tool_names(app, peer: str, headers: dict[str, str] | None = None) -> 
 
 
 @pytest.mark.asyncio
-async def test_trusted_internal_peer_keeps_exact_ten_tool_schema(tmp_path) -> None:
+async def test_trusted_internal_peer_keeps_exact_public_tool_schema(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     app = create_app(
@@ -103,7 +103,7 @@ async def test_proxy_peer_without_access_assertion_is_denied(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_peer_with_access_assertion_reaches_exact_ten_tools(tmp_path) -> None:
+async def test_proxy_peer_with_access_assertion_reaches_exact_public_tools(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     app = create_app(

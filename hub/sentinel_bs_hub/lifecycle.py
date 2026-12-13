@@ -95,6 +95,7 @@ class HostLifecycleService:
         archive_sha256: str,
         actor: str,
         download: LifecycleDownloadV1 | None = None,
+        project_context: dict[str, str] | None = None,
     ):
         if self.jobs is None:
             raise RuntimeError("lifecycle update unavailable")
@@ -142,5 +143,6 @@ class HostLifecycleService:
             timeout_seconds=LIFECYCLE_UPDATE_TIMEOUT_SECONDS,
             idempotency_key=key,
             retry_terminal_failures=True,
+            **({"project_context": project_context} if project_context is not None else {}),
             **retry_kwargs,
         )

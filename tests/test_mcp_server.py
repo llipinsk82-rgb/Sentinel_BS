@@ -4,6 +4,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from sentinel_bs_hub.mcp_server import build_mcp_server
 
 EXPECTED_TOOLS = {
+    "host_update",
     "hosts_list",
     "host_capabilities",
     "host_exec",
@@ -20,6 +21,10 @@ EXPECTED_TOOLS = {
 
 
 class DummyService:
+    async def host_update(self, host_id, *, project_context=None):
+        assert project_context in (None, {"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "TEST"})
+        return {"job_id": "job-update", "status": "dispatched", "release_id": "a" * 40}
+
     def hosts_list(self):
         return []
 
@@ -123,7 +128,7 @@ async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
     tools = await server.list_tools()
 
     names = {tool.name for tool in tools}
-    assert len(tools) == 12
+    assert len(tools) == len(EXPECTED_TOOLS)
     assert names == EXPECTED_TOOLS
     assert not any(
         "trust" in name
@@ -464,3 +469,16 @@ async def test_read_only_tool_annotations_are_exposed_by_mcp_schema() -> None:
         assert tools[name].annotations.readOnlyHint is True
     for name in EXPECTED_TOOLS - read_only:
         assert tools[name].annotations is None or tools[name].annotations.readOnlyHint is not True
+
+
+@pytest.mark.asyncio
+async def test_host_update_schema_and_dispatch():
+    server = build_mcp_server(DummyService())
+    tool = next(t for t in await server.list_tools() if t.name == "host_update")
+    assert set(tool.inputSchema["properties"]) == {"host_id", "project_context"}
+    assert tool.inputSchema["required"] == ["host_id"]
+    _, result = await server.call_tool("host_update", {
+        "host_id": "host-1",
+        "project_context": {"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "TEST"},
+    })
+    assert result == {"job_id": "job-update", "status": "dispatched", "release_id": "a" * 40}

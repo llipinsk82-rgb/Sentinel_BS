@@ -20,7 +20,7 @@ from sentinel_bs_hub.storage import SQLiteStorage
 
 EXPECTED_TOOLS = {
     "hosts_list",
-    "host_capabilities",
+    "host_capabilities", "host_update",
     "host_exec",
     "host_script_run",
     "host_read",
@@ -119,7 +119,7 @@ async def test_oauth_proxy_without_bearer_gets_rfc9728_challenge(tmp_path) -> No
 
 
 @pytest.mark.asyncio
-async def test_oauth_proxy_with_valid_bearer_reaches_exact_ten_tools(tmp_path) -> None:
+async def test_oauth_proxy_with_valid_bearer_reaches_exact_public_tools(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     verifier = AcceptingOAuthVerifier()

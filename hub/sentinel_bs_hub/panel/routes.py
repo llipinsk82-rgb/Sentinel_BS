@@ -23,6 +23,7 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
 from ..fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides
+from ..host_update import HostUpdateError, prepare_host_update, package_download
 from ..fleet_update import FleetUpdateError, FleetUpdateItem
 from ..update_verification import verify_update
 from datetime import UTC, datetime
@@ -844,11 +845,7 @@ def build_panel_app(
             current = load_packages(agent_download_root).get(package.platform)
             if current != package or current.release_id != item.release_id:
                 raise RuntimeError("fleet package changed")
-            return LifecycleDownloadV1(
-                origin=package.origin,
-                package_sha256=package.sha256,
-                ticket=tickets.issue(package),
-            )
+            return package_download(package, tickets)
 
         task = asyncio.create_task(
             service.rollout(
@@ -1171,61 +1168,25 @@ def build_panel_app(
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
-        capabilities = host.get("capabilities")
-        telemetry = host.get("telemetry")
-        if (
-            host.get("status") != "online"
-            or not isinstance(capabilities, list)
-            or "lifecycle_update" not in capabilities
-            or (isinstance(telemetry, dict) and telemetry.get("release_id") == release_id)
-        ):
+        telemetry = host.get("telemetry") or {}
+        if telemetry.get("release_id") == release_id:
             raise HTTPException(status_code=409, detail="lifecycle update unavailable")
-        if _host_has_active_jobs(jobs, host_id):
-            raise HTTPException(status_code=409, detail="active jobs; wait before updating agent")
-        package_platform = (
-            "windows"
-            if isinstance(telemetry, dict)
-            and str(telemetry.get("os_name") or "").casefold() == "windows"
-            else "linux"
-        )
-        package = load_packages(agent_download_root).get(package_platform)
-        if package is None or package.release_id != release_id:
-            raise HTTPException(status_code=409, detail="published agent release unavailable")
         try:
-            hash_reader = (
-                staged_windows_bundle_sha256
-                if package_platform == "windows"
-                else staged_linux_archive_sha256
+            kwargs = await prepare_host_update(
+                host, lifecycle=service, jobs=jobs,
+                release_reader=running_release_id,
+                package_reader=lambda: load_packages(agent_download_root),
+                tickets=tickets,
+                source=_one_field(fields, "update_source") if "update_source" in fields else None,
             )
-            archive_sha256 = await asyncio.to_thread(hash_reader, package)
-        except ValueError as exc:
-            raise HTTPException(status_code=503, detail="published release integrity failure") from exc
-        if (
-            running_release_id() != release_id
-            or load_packages(agent_download_root).get(package_platform) != package
-        ):
-            raise HTTPException(status_code=409, detail="release changed; reload before updating")
-        try:
-            kwargs = {}
-            can_download = bool(getattr(service, "supports_download", lambda _host: False)(host_id))
-            source = _one_field(fields, "update_source") if "update_source" in fields else ("download" if can_download else "staged")
-            if source not in {"download", "staged"}:
-                raise HTTPException(status_code=400, detail="invalid update source")
-            if source == "download" and not can_download:
-                raise HTTPException(status_code=409, detail="agent no longer supports automatic download")
-            if package_platform == "windows" and source != "download":
-                raise HTTPException(status_code=409, detail="Windows OTA requires verified automatic download")
-            if source == "download":
-                kwargs["download"] = LifecycleDownloadV1(
-                    origin=package.origin, package_sha256=package.sha256, ticket=tickets.issue(package),
-                )
-            await service.update_host(
-                host_id,
-                release_id=release_id,
-                archive_sha256=archive_sha256,
-                actor=actor,
-                **kwargs,
-            )
+            await service.update_host(host_id, actor=actor, **kwargs)
+        except HostUpdateError as exc:
+            code = str(exc)
+            status = 503 if code == "published_release_integrity_failure" else 409
+            if code == "invalid_update_source":
+                status = 400
+            detail = "active jobs; wait before updating agent" if code == "host_busy" else code
+            raise HTTPException(status_code=status, detail=detail) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="unknown host") from exc
         except JobDispatchError as exc:

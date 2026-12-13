@@ -453,8 +453,12 @@ def create_app(
         else None
     )
     fleet_config_service = FleetConfigService(storage, policy_service, sessions=sessions)
-    mcp_tools = MCPToolService(storage, registry, jobs)
     download_tickets = DownloadTickets()
+    mcp_tools = MCPToolService(
+        storage, registry, jobs,
+        lifecycle=lifecycle,
+        download_tickets=download_tickets,
+    )
     panel_app = build_panel_app(
         registry=registry,
         jobs=jobs,

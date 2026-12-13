@@ -45,7 +45,7 @@ from sentinel_bs_shared.protocol import (
 
 EXPECTED_TOOLS = {
     "hosts_list",
-    "host_capabilities",
+    "host_capabilities", "host_update",
     "host_exec",
     "host_script_run",
     "host_read",

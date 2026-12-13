@@ -20,7 +20,7 @@ from sentinel_bs_hub.storage import SQLiteStorage
 
 EXPECTED_TOOLS = {
     "hosts_list",
-    "host_capabilities",
+    "host_capabilities", "host_update",
     "host_exec",
     "host_script_run",
     "host_read",
@@ -166,7 +166,7 @@ def _seed_host(storage: SQLiteStorage) -> str:
 
 
 @pytest.mark.asyncio
-async def test_m6_openai_compatible_daily_control_plane_exercises_exact_10_tools(tmp_path) -> None:
+async def test_m6_openai_compatible_daily_control_plane_exercises_public_tools(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     host_id = _seed_host(storage)
