@@ -861,3 +861,61 @@ def test_native_robocopy_multiple_file_specs_never_become_single_file_progress()
     assert snapshot["percent"] is None
     assert snapshot["bytes_done"] is None
     assert snapshot["bytes_total"] is None
+
+def test_native_rsync_progress2_reports_real_speed_eta_and_bytes_from_split_carriage_returns():
+    state = LiveJobProgress.for_dispatch(
+        "exec", {"argv": ["sudo", "-n", "/usr/bin/rsync", "--info=progress2", "--bwlimit=1024", "/a", "/b"]}
+    )
+    state.feed("stdout", b"\r     1,081,344   8% 1024.00kB/s    0:00:11  \r", now=10.0)
+    snap = state.snapshot(execution_ms=1000)
+    assert snap["stage"] == "copy"
+    assert snap["bytes_done"] == 1_081_344
+    assert snap["bytes_total"] is None
+    assert snap["percent"] == pytest.approx(8.0)
+    assert snap["speed_bps"] == pytest.approx(1024 * 1024)
+    assert snap["eta_seconds"] == pytest.approx(11.0)
+
+    state.feed("stdout", b"     6,324", now=11.0)
+    state.feed("stdout", b",224  50%    1.00MB/s    0:00:06 \r", now=12.0)
+    snap = state.snapshot(execution_ms=3000)
+    assert snap["bytes_done"] == 6_324_224
+    assert snap["percent"] == pytest.approx(50.0)
+    assert snap["speed_bps"] == pytest.approx(1024 * 1024)
+    assert snap["eta_seconds"] == pytest.approx(6.0)
+
+    state.feed("stdout", b"  12,582,912 100%    1.01MB/s    0:00:11 (xfr#1, to-chk=0/1)\r", now=20.0)
+    snap = state.snapshot(execution_ms=11000)
+    assert snap["bytes_done"] == snap["bytes_total"] == 12_582_912
+    assert snap["percent"] == pytest.approx(100.0)
+    assert snap["eta_seconds"] == pytest.approx(0.0)
+
+
+def test_rsync_per_file_progress_is_not_mistaken_for_total():
+    line = b"     1,081,344   8% 1024.00kB/s    0:00:11  \r"
+    for args in (
+        {"argv": ["rsync", "--progress", "/a", "/b"]},
+        {"argv": ["rsync", "-P", "/a", "/b"]},
+        {"argv": ["rsync", "--progress", "--info=progress2", "/a", "/b"]},
+        {"argv": ["rsync", "-avP", "--info=progress2", "/a", "/b"]},
+        {"argv": ["bash", "-lc", "rsync --info=progress2 /a /b"]},
+    ):
+        state = LiveJobProgress.for_dispatch("exec", args)
+        state.feed("stdout", line)
+        snap = state.snapshot(execution_ms=1000)
+        assert snap["percent"] is None
+        assert snap["bytes_done"] is None
+        assert snap["speed_bps"] is None
+    state = LiveJobProgress.for_dispatch(
+        "exec", {"argv": ["rsync", "--info=progress2,name0", "/a", "/b"]}
+    )
+    state.feed("stdout", line)
+    assert state.snapshot(execution_ms=1000)["percent"] == pytest.approx(8.0)
+
+
+def test_native_rsync_invalid_metric_cannot_corrupt_progress():
+    state = LiveJobProgress.for_dispatch("exec", {"argv": ["rsync", "--info=progress2"]})
+    state.feed("stdout", b" 1,000 50% 1.00MB/s 0:00:60\r")
+    state.feed("stdout", b" 1,000 50% 1.00MB/s 0:00:02\r")
+    snap = state.snapshot(execution_ms=1000)
+    assert snap["bytes_done"] == 1000
+    assert snap["eta_seconds"] == pytest.approx(2.0)

@@ -21,11 +21,25 @@ _ROBOCOPY_FILE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# rsync --info=progress2 reports job-wide bytes and an explicit speed/ETA.
+# --progress reports per-file progress instead and must not be treated as total.
+_RSYNC_PROGRESS_RE = re.compile(
+    r"^\s*(?P<done>\d[\d,]*)\s+(?P<percent>100|\d{1,2})%\s+"
+    r"(?P<speed>\d+(?:\.\d+)?)(?P<unit>[kKMGTPE]?B)/s\s+"
+    r"(?P<hours>\d+):(?P<minutes>\d{2}):(?P<seconds>\d{2})"
+    r"(?:\s+\([^\r\n)]{1,128}\))?\s*$"
+)
+_RSYNC_UNITS = {"B": 1, "kB": 1024, "KB": 1024,
+                "MB": 1024**2, "GB": 1024**3, "TB": 1024**4,
+                "PB": 1024**5, "EB": 1024**6}
+
 
 class LiveJobProgress:
     """Bounded parser/state for live job output and structured progress markers."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, native_mode: str | None = None) -> None:
+        if native_mode not in {None, "rsync"}:
+            raise ValueError("unsupported native progress mode")
         self.stage: str | None = "running"
         self.percent: float | None = None
         self.eta_seconds: float | None = None
@@ -38,11 +52,37 @@ class LiveJobProgress:
         self._sequence = 0
         self._last_metric_at: float | None = None
         self._last_metric_bytes: int | None = None
-        self._native_mode: str | None = None
+        self._native_mode: str | None = native_mode
         self._robocopy_single_file = False
         self._robocopy_current_size: int | None = None
         self._robocopy_current_path: str | None = None
         self._robocopy_files_block = False
+
+    @classmethod
+    def for_dispatch(cls, operation: str, args: dict[str, Any]) -> "LiveJobProgress":
+        if operation == "exec":
+            argv = args.get("argv")
+            if isinstance(argv, list) and argv and all(isinstance(part, str) for part in argv):
+                command = argv
+                if command[0].rsplit("/", 1)[-1] == "sudo" and command[1:2] == ["-n"]:
+                    command = command[2:]
+                per_file_progress = any(
+                    flag == "--progress"
+                    or (flag.startswith("-") and not flag.startswith("--") and "P" in flag[1:])
+                    for flag in command[1:]
+                )
+                if (
+                    command
+                    and command[0].rsplit("/", 1)[-1] == "rsync"
+                    and not per_file_progress
+                    and any(
+                        arg.startswith("--info=")
+                        and "progress2" in arg.partition("=")[2].split(",")
+                        for arg in command[1:]
+                    )
+                ):
+                    return cls(native_mode="rsync")
+        return cls()
 
     @staticmethod
     def _tail(current: str, addition: str) -> str:
@@ -105,7 +145,35 @@ class LiveJobProgress:
         if not stripped:
             return
 
-        if "ROBOCOPY" in stripped.upper() and "ROBUST FILE COPY" in stripped.upper():
+        if self._native_mode == "rsync":
+            match = _RSYNC_PROGRESS_RE.match(line)
+            if match is not None:
+                done = int(match.group("done").replace(",", ""))
+                percent = float(match.group("percent"))
+                rate = float(match.group("speed")) * _RSYNC_UNITS[match.group("unit")]
+                hours = int(match.group("hours"))
+                minutes = int(match.group("minutes"))
+                seconds = int(match.group("seconds"))
+                eta = hours * 3600 + minutes * 60 + seconds
+                if (
+                    done <= 2**63 - 1
+                    and math.isfinite(rate)
+                    and 0 <= minutes < 60
+                    and 0 <= seconds < 60
+                    and eta <= 2**63 - 1
+                ):
+                    self.stage = "copy"
+                    self.bytes_done = done
+                    self.percent = percent
+                    self.speed_bps = rate
+                    # On rsync's terminal 100% line this is elapsed time,
+                    # not remaining time; do not display a fake positive ETA.
+                    self.eta_seconds = 0.0 if percent == 100 else float(eta)
+                    if percent == 100:
+                        self.bytes_total = done
+            return
+
+        if self._native_mode is None and "ROBOCOPY" in stripped.upper() and "ROBUST FILE COPY" in stripped.upper():
             self._native_mode = "robocopy"
             self.stage = "copy"
             return

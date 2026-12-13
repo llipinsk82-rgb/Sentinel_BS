@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import fcntl
 import json
 import os
@@ -32,7 +34,7 @@ from sentinel_bs_shared.release_runtime import current_release_id
 from sentinel_bs_shared.rollback_trial_state import TrialState
 
 from .config import ConfigManager
-from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest
+from .executor import ExecutionResult, ExecutionStatus, OperationExecutor, OperationRequest, ProgressCallback
 from .lifecycle_update import LifecycleUpdateError, apply_staged_agent_update
 from .lifecycle_download import apply_downloaded_agent_update
 from .policy import PolicyDenied
@@ -448,17 +450,19 @@ class UnixPrivilegedClient:
 
     async def execute(self, request: OperationRequest) -> ExecutionResult:
         started = time.monotonic()
+        streaming = request.operation == "exec" and request.progress is not None
         try:
+            payload_to_send = {
+                "operation": request.operation,
+                "args": request.args,
+                "timeout_seconds": request.timeout_seconds,
+            }
+            if streaming:
+                # Optional framing; legacy helpers ignore this extra field and
+                # return their one-line response unchanged.
+                payload_to_send["stream_progress"] = True
             encoded = (
-                json.dumps(
-                    {
-                        "operation": request.operation,
-                        "args": request.args,
-                        "timeout_seconds": request.timeout_seconds,
-                    },
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ).encode("utf-8")
+                json.dumps(payload_to_send, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
                 + b"\n"
             )
         except (TypeError, ValueError):
@@ -484,14 +488,37 @@ class UnixPrivilegedClient:
                     if request.timeout_seconds is None
                     else min(300.0, max(10.0, float(request.timeout_seconds)))
                 )
-            response = await asyncio.wait_for(reader.readline(), timeout=response_timeout)
-            if not response or len(response) > MAX_RESPONSE_BYTES:
-                return _failure("invalid_helper_response", started=started)
-            payload = json.loads(response)
-            if not isinstance(payload, dict):
-                return _failure("invalid_helper_response", started=started)
-            return _result_from_payload(payload)
-        except (TimeoutError, json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
+            deadline = time.monotonic() + response_timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return _failure("invalid_helper_response", started=started)
+                response = await asyncio.wait_for(reader.readline(), timeout=remaining)
+                if not response or len(response) > MAX_RESPONSE_BYTES:
+                    return _failure("invalid_helper_response", started=started)
+                payload = json.loads(response)
+                if not isinstance(payload, dict):
+                    return _failure("invalid_helper_response", started=started)
+                if payload.get("kind") == "progress":
+                    if not streaming or set(payload) != {"kind", "stream", "chunk_b64"}:
+                        return _failure("invalid_helper_response", started=started)
+                    stream = payload["stream"]
+                    data = payload["chunk_b64"]
+                    if stream not in {"stdout", "stderr"} or not isinstance(data, str):
+                        return _failure("invalid_helper_response", started=started)
+                    chunk = base64.b64decode(data, validate=True)
+                    if len(chunk) > 4096:
+                        return _failure("invalid_helper_response", started=started)
+                    if request.progress is not None:
+                        await request.progress(stream, chunk)
+                    continue
+                if payload.get("kind") == "result":
+                    if set(payload) != {"kind", "payload"} or not isinstance(payload["payload"], dict):
+                        return _failure("invalid_helper_response", started=started)
+                    payload = payload["payload"]
+                # Old helpers return an unframed one-line result.
+                return _result_from_payload(payload)
+        except (TimeoutError, json.JSONDecodeError, KeyError, TypeError, ValueError, OSError, binascii.Error):
             return _failure("invalid_helper_response", started=started)
         finally:
             writer.close()
@@ -547,7 +574,9 @@ def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) 
 
 
 
-async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResult:
+async def _execute_root_request(
+    raw: bytes, config_path: Path, *, progress: ProgressCallback | None = None
+) -> ExecutionResult:
     started = time.monotonic()
     if len(raw) > MAX_REQUEST_BYTES:
         return _failure("request_too_large", started=started)
@@ -560,7 +589,9 @@ async def _execute_root_request(raw: bytes, config_path: Path) -> ExecutionResul
         timeout = payload.get("timeout_seconds")
         if not isinstance(operation, str) or not isinstance(args, dict):
             raise ValueError("invalid operation request")
-        request = OperationRequest(operation=operation, args=args, timeout_seconds=timeout)
+        request = OperationRequest(
+            operation=operation, args=args, timeout_seconds=timeout, progress=progress
+        )
         policy = ConfigManager(config_path).load().policy
     except Exception:
         return _failure("invalid_request", started=started)
@@ -811,12 +842,43 @@ async def serve_privileged_socket(
                         isinstance(decoded, dict)
                         and decoded.get("operation") == "lifecycle_handoff"
                     )
+                    stream_enabled = (
+                        isinstance(decoded, dict)
+                        and decoded.get("operation") == "exec"
+                        and decoded.get("stream_progress") is True
+                    )
+
+                    async def forward_progress(stream: str, chunk: bytes) -> None:
+                        # Already bounded by executor output policy. One binary
+                        # chunk per local socket frame, no extra storage/queue.
+                        if stream not in {"stdout", "stderr"} or len(chunk) > 4096:
+                            return
+                        frame = json.dumps(
+                            {
+                                "kind": "progress",
+                                "stream": stream,
+                                "chunk_b64": base64.b64encode(chunk).decode("ascii"),
+                            },
+                            separators=(",", ":"),
+                        ).encode("utf-8") + b"\n"
+                        try:
+                            writer.write(frame)
+                            await writer.drain()
+                        except (ConnectionError, OSError):
+                            # A disconnected caller must not kill an already
+                            # authorized mutating command mid-execution.
+                            pass
+
                     if is_lifecycle_update or is_lifecycle_handoff:
                         async with lifecycle_update_lock:
                             result = await _execute_root_request(body, config)
                     else:
-                        result = await _execute_root_request(body, config)
+                        result = await _execute_root_request(
+                            body, config, progress=forward_progress if stream_enabled else None
+                        )
                     response_payload = _result_payload(result)
+                    if stream_enabled:
+                        response_payload = {"kind": "result", "payload": response_payload}
                     lifecycle_update_succeeded = (
                         is_lifecycle_update and result.status is ExecutionStatus.SUCCESS
                     )
