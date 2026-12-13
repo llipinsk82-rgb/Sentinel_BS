@@ -95,6 +95,7 @@ class MCPToolService:
                 release_reader=running_release_id,
                 package_reader=lambda: load_packages(self.agent_download_root),
                 tickets=self.download_tickets,
+                source=None,
             )
             job = await self.lifecycle.update_host(
                 host_id, actor=self._actor(), project_context=context, **kwargs

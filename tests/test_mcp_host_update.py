@@ -67,7 +67,7 @@ async def test_current_release_dispatch_and_no_ticket_in_result_job_or_audit(upd
     ("capability", "lifecycle_update_unsupported"),
     ("release", "hub_release_unavailable"), ("missing", "published_release_unavailable"),
     ("mismatch", "published_release_unavailable"), ("corrupt", "published_release_integrity_failure"),
-    ("download", "host_download_unavailable"), ("busy", "host_busy"),
+    ("busy", "host_busy"),
     ("unavailable", "lifecycle_update_unavailable"),
 ])
 async def test_safe_preflight_failures(update_service, monkeypatch, case, code):
@@ -86,13 +86,50 @@ async def test_safe_preflight_failures(update_service, monkeypatch, case, code):
         monkeypatch.setattr(mcp_tools, "load_packages", lambda _: {"linux": replace(package, release_id="b" * 40)})
     elif case == "corrupt":
         package.path.write_bytes(b"corrupt")
-    elif case == "download":
-        sessions.supports = lambda *_: False
     elif case == "busy":
         monkeypatch.setattr(service.jobs, "host_has_active_jobs", lambda _: True)
     elif case == "unavailable":
         service.lifecycle = None
     with pytest.raises(MCPToolError, match=f"^{code}$"):
+        await service.host_update(host_id)
+    assert not sessions.sent
+
+
+
+
+async def test_legacy_linux_without_download_uses_existing_staged_lifecycle(update_service):
+    service, host_id, sessions, _ = update_service
+    sessions.supports = lambda *_: False
+    result = await service.with_actor("owner:test").host_update(
+        host_id,
+        project_context={"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "LEGACY-LINUX"},
+    )
+    job = service.jobs.get(result["job_id"])
+    assert job.operation == "lifecycle_update"
+    wire = sessions.sent[0][1].model_dump(mode="json")
+    assert "download" not in wire["payload"]["args"]
+    assert wire["payload"]["args"]["release_id"] == RELEASE
+
+
+async def test_legacy_windows_without_download_stays_fail_closed(update_service, monkeypatch):
+    service, host_id, sessions, package = update_service
+    sessions.supports = lambda *_: False
+    monkeypatch.setattr(
+        service.registry,
+        "public_hosts",
+        lambda: [{
+            "host_id": host_id,
+            "status": "online",
+            "capabilities": ["lifecycle_update"],
+            "telemetry": {"os_name": "Windows"},
+        }],
+    )
+    monkeypatch.setattr(
+        mcp_tools,
+        "load_packages",
+        lambda _: {"windows": replace(package, platform="windows")},
+    )
+    with pytest.raises(MCPToolError, match="^host_download_unavailable$"):
         await service.host_update(host_id)
     assert not sessions.sent
 
