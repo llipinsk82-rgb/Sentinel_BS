@@ -2585,7 +2585,11 @@ def test_agent_no_systemctl_upgrade_persists_exact_ota_trial(tmp_path) -> None:
     assert len(document["trial_id"]) == 32
     assert document["deadline"] > document["started"]
     assert state.stat().st_mode & 0o777 == 0o600
-    assert (root / "etc/systemd/system/sentinel-bs-ota-guard.service").is_file()
+    guard_unit = root / "etc/systemd/system/sentinel-bs-ota-guard.service"
+    assert guard_unit.is_file()
+    guard_text = guard_unit.read_text(encoding="utf-8")
+    assert "Type=exec" in guard_text
+    assert "Type=oneshot" not in guard_text
 
 
 def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) -> None:

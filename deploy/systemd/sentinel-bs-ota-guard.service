@@ -4,7 +4,7 @@ After=local-fs.target
 ConditionPathExists=/etc/sentinel-bs/.ota-trial.json
 
 [Service]
-Type=oneshot
+Type=exec
 User=root
 Group=root
 Environment=PYTHONDONTWRITEBYTECODE=1
