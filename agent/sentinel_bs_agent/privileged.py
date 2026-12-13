@@ -274,13 +274,16 @@ def _finalize_lifecycle_service_handoff(
     ):
         raise LifecycleUpdateError("lifecycle_release_not_current")
     marker = Path(marker_path)
-    if not _read_lifecycle_handoff_marker(marker, release_id):
-        return
-    # This function runs in an independent transient systemd unit, so the
-    # helper self-stop cannot kill the process responsible for marker cleanup.
-    # Keep the durable retry marker until systemd has accepted the stop job.
-    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
-    _remove_lifecycle_handoff_marker(marker)
+    has_marker = _read_lifecycle_handoff_marker(marker, release_id)
+    # The finalizer is in an independent transient systemd unit. Stop and
+    # *wait* for the old privileged helper to exit before starting the Agent:
+    # otherwise the new Agent can socket-connect to the old helper and loop.
+    _run_systemctl("stop", "sentinel-bs-privileged.service")
+    # Keep the exact-release marker durable until systemd accepts the restart.
+    # Do not wait for Agent startup here: startup may wait for marker cleanup.
+    _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
+    if has_marker:
+        _remove_lifecycle_handoff_marker(marker)
 
 
 def _queue_lifecycle_handoff_finalizer(release_id: str, marker: Path) -> None:
@@ -316,14 +319,11 @@ def _queue_lifecycle_service_handoff(
     release_id = current_release_id(Path("/"))
     if release_id is None:
         raise LifecycleUpdateError("lifecycle_release_not_current")
-    _run_systemctl("restart", "--no-block", "sentinel-bs-agent.service")
     marker = Path(marker_path)
-    if _read_lifecycle_handoff_marker(marker, release_id):
-        # Queue marker cleanup + helper self-stop in a separate systemd unit.
-        # The current helper must never unlink the only retry signal itself.
-        _queue_lifecycle_handoff_finalizer(release_id, marker)
-        return
-    _run_systemctl("stop", "--no-block", "sentinel-bs-privileged.service")
+    _read_lifecycle_handoff_marker(marker, release_id)
+    # Both initial bootstrap and normal handoff need stop-before-restart.
+    # Queuing it from the helper is safe; running it inside the helper is not.
+    _queue_lifecycle_handoff_finalizer(release_id, marker)
 
 
 class UnixPrivilegedClient:

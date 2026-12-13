@@ -987,6 +987,7 @@ async def test_helper_lifecycle_handoff_runs_only_for_selected_release_after_res
 
 def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch, tmp_path) -> None:
     calls = []
+    queued = []
 
     def fake_run(argv, **kwargs):
         calls.append((list(argv), dict(kwargs)))
@@ -996,10 +997,12 @@ def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch
 
     monkeypatch.setattr(privileged_module.subprocess, "run", fake_run, raising=False)
     monkeypatch.setattr(
-        privileged_module,
-        "current_release_id",
-        lambda _root=Path("/"): "f" * 40,
-        raising=False,
+        privileged_module, "current_release_id",
+        lambda _root=Path("/"): "f" * 40, raising=False,
+    )
+    monkeypatch.setattr(
+        privileged_module, "_queue_lifecycle_handoff_finalizer",
+        lambda release, marker: queued.append((release, marker)),
     )
 
     privileged_module._prepare_lifecycle_handoff("f" * 40)
@@ -1009,9 +1012,8 @@ def test_lifecycle_handoff_reloads_units_then_queues_service_handoff(monkeypatch
         ["systemctl", "daemon-reload"],
         ["systemctl", "enable", "--now", "sentinel-bs-privileged.socket"],
         ["systemctl", "enable", "sentinel-bs-agent.service"],
-        ["systemctl", "restart", "--no-block", "sentinel-bs-agent.service"],
-        ["systemctl", "stop", "--no-block", "sentinel-bs-privileged.service"],
     ]
+    assert queued == [("f" * 40, tmp_path / "no-marker")]
     assert all(kwargs == {"check": True, "timeout": 30} for _argv, kwargs in calls)
 
 
@@ -1025,14 +1027,13 @@ def test_lifecycle_service_handoff_queues_external_finalizer_and_keeps_marker(tm
     monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
     monkeypatch.setattr(privileged_module, "_run_systemctl", lambda *args: systemctl_calls.append(args))
     monkeypatch.setattr(
-        privileged_module,
-        "_queue_lifecycle_handoff_finalizer",
+        privileged_module, "_queue_lifecycle_handoff_finalizer",
         lambda queued_release, queued_marker: finalizers.append((queued_release, queued_marker)),
     )
 
     privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
 
-    assert systemctl_calls == [("restart", "--no-block", "sentinel-bs-agent.service")]
+    assert systemctl_calls == []
     assert finalizers == [(release_id, marker)]
     assert marker.read_text(encoding="utf-8") == release_id + "\n"
 
@@ -1043,11 +1044,13 @@ def test_lifecycle_service_handoff_queue_failure_preserves_bootstrap_marker(tmp_
     marker.write_text(release_id + "\n", encoding="utf-8")
 
     monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
-
-    def fail_restart(*_args):
-        raise privileged_module.subprocess.CalledProcessError(1, ["systemctl", "restart"])
-
-    monkeypatch.setattr(privileged_module, "_run_systemctl", fail_restart)
+    def fail_queue(*_args):
+        raise privileged_module.subprocess.CalledProcessError(1, ["systemd-run"])
+    monkeypatch.setattr(privileged_module, "_queue_lifecycle_handoff_finalizer", fail_queue)
+    monkeypatch.setattr(
+        privileged_module, "_run_systemctl",
+        lambda *args: pytest.fail(f"unexpected service action: {args}"),
+    )
 
     with pytest.raises(privileged_module.subprocess.CalledProcessError):
         privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
@@ -1055,30 +1058,51 @@ def test_lifecycle_service_handoff_queue_failure_preserves_bootstrap_marker(tmp_
     assert marker.read_text(encoding="utf-8") == release_id + "\n"
 
 
-def test_lifecycle_service_handoff_stop_failure_preserves_bootstrap_marker(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("failed_operation", ["stop", "restart"])
+def test_lifecycle_service_handoff_failure_preserves_bootstrap_marker(
+    tmp_path, monkeypatch, failed_operation
+) -> None:
     release_id = "b" * 40
     marker = tmp_path / ".lifecycle-handoff.pending"
     marker.write_text(release_id + "\n", encoding="utf-8")
-
     monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
     monkeypatch.setattr(privileged_module.os, "geteuid", lambda: 0)
+    calls = []
 
-    def fail_stop(*args):
-        assert marker.exists(), "retry marker must survive until helper stop is accepted"
-        raise privileged_module.subprocess.CalledProcessError(1, ["systemctl", *args])
-
-    monkeypatch.setattr(privileged_module, "_run_systemctl", fail_stop)
+    def fail_service_action(*args):
+        calls.append(args)
+        assert marker.exists(), "marker must survive until restart is accepted"
+        if args[0] == failed_operation:
+            raise privileged_module.subprocess.CalledProcessError(1, ["systemctl", *args])
+    monkeypatch.setattr(privileged_module, "_run_systemctl", fail_service_action)
 
     with pytest.raises(privileged_module.subprocess.CalledProcessError):
         privileged_module._finalize_lifecycle_service_handoff(release_id, marker_path=marker)
 
     assert marker.read_text(encoding="utf-8") == release_id + "\n"
+    expected = [("stop", "sentinel-bs-privileged.service")]
+    if failed_operation == "restart":
+        expected.append(("restart", "--no-block", "sentinel-bs-agent.service"))
+    assert calls == expected
+
+    calls.clear()
+    monkeypatch.setattr(privileged_module, "_run_systemctl", lambda *args: calls.append(args))
+    privileged_module._finalize_lifecycle_service_handoff(release_id, marker_path=marker)
+    assert calls == [
+        ("stop", "sentinel-bs-privileged.service"),
+        ("restart", "--no-block", "sentinel-bs-agent.service"),
+    ]
+    assert not marker.exists()
 
 
-def test_lifecycle_handoff_finalizer_cleans_marker_only_after_stop_is_accepted(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("has_marker", [True, False])
+def test_lifecycle_handoff_finalizer_stops_helper_before_restart(
+    tmp_path, monkeypatch, has_marker
+) -> None:
     release_id = "a" * 40
     marker = tmp_path / ".lifecycle-handoff.pending"
-    marker.write_text(release_id + "\n", encoding="utf-8")
+    if has_marker:
+        marker.write_text(release_id + "\n", encoding="utf-8")
     calls = []
 
     monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
@@ -1086,14 +1110,39 @@ def test_lifecycle_handoff_finalizer_cleans_marker_only_after_stop_is_accepted(t
 
     def observe_systemctl(*args):
         calls.append(args)
-        assert marker.exists(), "marker must remain until stop job is accepted"
-
+        assert marker.exists() == has_marker, "marker must remain until restart is accepted"
     monkeypatch.setattr(privileged_module, "_run_systemctl", observe_systemctl)
 
     privileged_module._finalize_lifecycle_service_handoff(release_id, marker_path=marker)
 
-    assert calls == [("stop", "--no-block", "sentinel-bs-privileged.service")]
+    assert calls == [
+        ("stop", "sentinel-bs-privileged.service"),
+        ("restart", "--no-block", "sentinel-bs-agent.service"),
+    ]
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("finalize", [False, True])
+@pytest.mark.parametrize("content", ["e" * 40 + "\n", "invalid\n", "\xff"])
+def test_lifecycle_handoff_invalid_marker_prevents_service_actions(
+    tmp_path, monkeypatch, finalize, content
+) -> None:
+    release_id = "d" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_bytes(content.encode("latin-1"))
+    monkeypatch.setattr(privileged_module, "current_release_id", lambda _root: release_id)
+    monkeypatch.setattr(privileged_module.os, "geteuid", lambda: 0)
+
+    def unexpected_action(*args):
+        pytest.fail(f"unexpected handoff action: {args}")
+    monkeypatch.setattr(privileged_module, "_run_systemctl", unexpected_action)
+    monkeypatch.setattr(privileged_module, "_queue_lifecycle_handoff_finalizer", unexpected_action)
+    with pytest.raises(privileged_module.LifecycleUpdateError, match="lifecycle_handoff_marker_"):
+        if finalize:
+            privileged_module._finalize_lifecycle_service_handoff(release_id, marker_path=marker)
+        else:
+            privileged_module._queue_lifecycle_service_handoff(marker_path=marker)
+    assert marker.read_bytes() == content.encode("latin-1")
 
 
 def test_lifecycle_handoff_finalizer_is_queued_in_independent_systemd_unit(tmp_path, monkeypatch) -> None:
