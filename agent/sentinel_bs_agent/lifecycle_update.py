@@ -163,29 +163,29 @@ def _source_release_id(source: Path) -> str:
     return _lower_hex(document.get("release_id"), 40)
 
 
-def _cleanup_unselected_failed_release(release_id: str) -> None:
+def _cleanup_unselected_failed_release(release_id: str) -> bool:
     if current_release_id() == release_id:
-        return
+        return False
     candidate = _RELEASES_DIR / release_id
     try:
         info = candidate.lstat()
     except FileNotFoundError:
-        return
+        return True
     except OSError:
-        return
+        return False
     if not stat.S_ISDIR(info.st_mode) or candidate.is_symlink():
-        return
+        return False
     try:
         manifest_release = _source_release_id(candidate)
     except LifecycleUpdateError:
-        return
+        return False
     if manifest_release != release_id:
-        return
+        return False
     try:
         shutil.rmtree(candidate)
     except OSError:
-        return
-
+        return False
+    return True
 
 
 def _snapshot_agent_units() -> dict[str, tuple[str, bytes | str | None, int | None]]:
@@ -275,10 +275,19 @@ def _restore_agent_units(snapshot: dict[str, tuple[str, bytes | str | None, int 
 def _restore_agent_units_if_unselected(
     requested_release: str,
     snapshot: dict[str, tuple[str, bytes | str | None, int | None]],
-) -> None:
+) -> bool:
     if current_release_id() == requested_release:
-        return
+        return False
     _restore_agent_units(snapshot)
+    subprocess.run(
+        ["systemctl", "daemon-reload"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    return True
+
 
 def _run_installer(command: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     process = subprocess.Popen(
@@ -334,23 +343,25 @@ def _default_installer_runner(source: Path) -> Path:
     except subprocess.TimeoutExpired as exc:
         try:
             _restore_agent_units_if_unselected(requested_release, unit_snapshot)
-        except LifecycleUpdateError as restore_exc:
+        except (LifecycleUpdateError, OSError, subprocess.SubprocessError) as restore_exc:
             raise LifecycleUpdateError("installer_result_unknown") from restore_exc
         _cleanup_unselected_failed_release(requested_release)
         raise LifecycleUpdateError("installer_failed") from exc
     except OSError as exc:
         try:
             _restore_agent_units_if_unselected(requested_release, unit_snapshot)
-        except LifecycleUpdateError as restore_exc:
+        except (LifecycleUpdateError, OSError, subprocess.SubprocessError) as restore_exc:
             raise LifecycleUpdateError("installer_result_unknown") from restore_exc
         raise LifecycleUpdateError("installer_failed") from exc
     if completed.returncode != 0:
         try:
-            _restore_agent_units_if_unselected(requested_release, unit_snapshot)
-        except LifecycleUpdateError as restore_exc:
+            restored = _restore_agent_units_if_unselected(requested_release, unit_snapshot)
+        except (LifecycleUpdateError, OSError, subprocess.SubprocessError) as restore_exc:
             raise LifecycleUpdateError("installer_result_unknown") from restore_exc
-        _cleanup_unselected_failed_release(requested_release)
-        raise LifecycleUpdateError("installer_failed")
+        cleaned = _cleanup_unselected_failed_release(requested_release)
+        if not restored or not cleaned or requested_release == running or current_release_id() != running:
+            raise LifecycleUpdateError("installer_result_unknown")
+        raise LifecycleUpdateError("installer_failed_restored")
     selected = current_release_id()
     if selected is None:
         raise LifecycleUpdateError("installer_result_unknown")

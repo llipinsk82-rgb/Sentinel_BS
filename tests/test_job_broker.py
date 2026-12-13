@@ -1264,7 +1264,8 @@ async def test_new_jobs_are_rejected_once_lifecycle_dispatch_is_queued(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_definitive_preinstall_lifecycle_failure_restores_online(tmp_path) -> None:
+@pytest.mark.parametrize("error_code", ["archive_hash_mismatch", "installer_failed_restored"])
+async def test_definitive_preinstall_lifecycle_failure_restores_online(tmp_path, error_code) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     storage.set_host_status(identity.host_id, HostStatus.ONLINE)
     sessions.connected.add(identity.host_id)
@@ -1298,7 +1299,7 @@ async def test_definitive_preinstall_lifecycle_failure_restores_online(tmp_path)
                 stderr="pre-install validation failed",
                 truncated=False,
                 duration_ms=10,
-                error_code="archive_hash_mismatch",
+                error_code=error_code,
             ).model_dump(),
         )
     )

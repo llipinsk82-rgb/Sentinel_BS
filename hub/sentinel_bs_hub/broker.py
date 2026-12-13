@@ -59,6 +59,7 @@ _LIFECYCLE_FAILURES_SAFE_TO_RESTORE_ONLINE = frozenset(
         "download_layout_invalid",
         "running_release_unknown",
         "installer_unavailable",
+        "installer_failed_restored",
         "dispatch_not_sent",
     }
 )

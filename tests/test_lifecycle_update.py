@@ -22,6 +22,8 @@ def isolated_systemd_units(tmp_path, monkeypatch):
         (unit_dir / name).write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
     monkeypatch.setattr(lifecycle_module, "_SYSTEMD_UNIT_DIR", unit_dir)
 
+    monkeypatch.setattr(lifecycle_module.subprocess, "run", lambda *args, **kwargs: None)
+
 
 def _staged_archive(tmp_path: Path, release_id: str) -> tuple[Path, str]:
     root = tmp_path / f"sentinel-bs-{release_id[:12]}-linux-x86_64"
@@ -428,7 +430,8 @@ def test_installer_timeout_restores_agent_units_outside_killed_installer(tmp_pat
 
 
 
-def test_installer_nonzero_restores_units_and_removes_unselected_partial_release(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("outcome", ["restored", "reload_failed", "reload_timeout", "changed", "unknown", "selected", "restore_failed", "cleanup_failed"])
+def test_installer_nonzero_restores_units_and_removes_unselected_partial_release(tmp_path, monkeypatch, outcome) -> None:
     import subprocess
     import sentinel_bs_agent.lifecycle_update as lifecycle_module
 
@@ -455,14 +458,40 @@ def test_installer_nonzero_restores_units_and_removes_unselected_partial_release
     monkeypatch.setattr(lifecycle_module, "running_release_id", lambda: running_release)
     monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: running_release)
 
+    reloads = []
+
+    def reload(command, **kwargs):
+        assert unit.read_text() == "old-unit\n"
+        reloads.append(command)
+        if outcome == "reload_failed":
+            raise subprocess.CalledProcessError(1, command)
+        if outcome == "reload_timeout":
+            raise subprocess.TimeoutExpired(command, 30)
+
+    monkeypatch.setattr(lifecycle_module.subprocess, "run", reload)
+    if outcome == "restore_failed":
+        def fail_restore(snapshot):
+            raise OSError("restore failed")
+        monkeypatch.setattr(lifecycle_module, "_restore_agent_units", fail_restore)
+
+    if outcome == "cleanup_failed":
+        monkeypatch.setattr(lifecycle_module, "_cleanup_unselected_failed_release", lambda release: False)
+
     def failed_runner(command: list[str], *, env: dict[str, str]):
         unit.write_text("candidate-unit\n", encoding="utf-8")
-        return subprocess.CompletedProcess(command, -9, "", "killed")
+        if outcome in {"changed", "unknown", "selected"}:
+            selected = {"changed": "f" * 40, "unknown": None, "selected": requested_release}[outcome]
+            monkeypatch.setattr(lifecycle_module, "current_release_id", lambda: selected)
+        return subprocess.CompletedProcess(command, -9, "", "secret must not escape")
 
     monkeypatch.setattr(lifecycle_module, "_run_installer", failed_runner)
 
-    with pytest.raises(LifecycleUpdateError, match="installer_failed"):
+    code = "installer_failed_restored" if outcome == "restored" else "installer_result_unknown"
+    with pytest.raises(LifecycleUpdateError, match=f"^{code}$"):
         lifecycle_module._default_installer_runner(source)
 
-    assert unit.read_text(encoding="utf-8") == "old-unit\n"
-    assert not partial_root.exists()
+    if outcome not in {"selected", "restore_failed"}:
+        assert unit.read_text(encoding="utf-8") == "old-unit\n"
+        assert reloads == [["systemctl", "daemon-reload"]]
+    if outcome == "restored":
+        assert not partial_root.exists()
