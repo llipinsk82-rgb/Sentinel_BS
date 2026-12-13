@@ -197,6 +197,22 @@ class SQLiteStorage:
                   AND authority_generation = 0
                 """
             )
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS fleet_config (
+                    host_id TEXT PRIMARY KEY REFERENCES hosts(host_id) ON DELETE CASCADE,
+                    profile TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    overrides_json TEXT NOT NULL,
+                    desired_revision INTEGER NOT NULL CHECK(desired_revision > 0),
+                    desired_config_json TEXT NOT NULL,
+                    desired_digest TEXT NOT NULL,
+                    effective_revision INTEGER,
+                    effective_digest TEXT,
+                    observed_digest TEXT,
+                    attestation_digest TEXT,
+                    status TEXT NOT NULL
+                )
+            """)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS policy_reviews (
@@ -344,6 +360,63 @@ class SQLiteStorage:
                 """
             )
 
+
+    def get_fleet_config(self, host_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM fleet_config WHERE host_id=?", (host_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def assign_fleet_config(
+        self, host_id: str, profile: str, platform: str, overrides_json: str,
+        desired_config_json: str, desired_digest: str,
+    ) -> None:
+        # A single SQL upsert serializes concurrent writers and preserves revision
+        # stability when a different assignment compiles to the same config.
+        with self._connect() as connection:
+            connection.execute("""
+                INSERT INTO fleet_config
+                    (host_id, profile, platform, overrides_json, desired_revision,
+                     desired_config_json, desired_digest, status)
+                VALUES (?, ?, ?, ?, 1, ?, ?, 'pending')
+                ON CONFLICT(host_id) DO UPDATE SET
+                    profile=excluded.profile, platform=excluded.platform,
+                    overrides_json=excluded.overrides_json,
+                    effective_revision=CASE WHEN fleet_config.platform != excluded.platform
+                        THEN NULL ELSE fleet_config.effective_revision END,
+                    effective_digest=CASE WHEN fleet_config.platform != excluded.platform
+                        THEN NULL ELSE fleet_config.effective_digest END,
+                    observed_digest=CASE WHEN fleet_config.platform != excluded.platform
+                        THEN NULL ELSE fleet_config.observed_digest END,
+                    attestation_digest=CASE WHEN fleet_config.platform != excluded.platform
+                        THEN NULL ELSE fleet_config.attestation_digest END,
+                    desired_config_json=excluded.desired_config_json,
+                    desired_digest=excluded.desired_digest,
+                    desired_revision=fleet_config.desired_revision +
+                        (fleet_config.desired_digest != excluded.desired_digest),
+                    status=CASE WHEN fleet_config.desired_digest != excluded.desired_digest
+                        THEN 'pending' ELSE fleet_config.status END
+            """, (host_id, profile, platform, overrides_json,
+                  desired_config_json, desired_digest))
+
+    def reconcile_fleet_config(
+        self, host_id: str, revision: int, observed_digest: str | None,
+        attestation_digest: str | None,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute("""
+                UPDATE fleet_config SET
+                    status=CASE WHEN ? IS NULL THEN 'apply_unknown'
+                        WHEN desired_digest=? THEN 'in_sync' ELSE 'drifted' END,
+                    effective_revision=CASE WHEN desired_digest=?
+                        THEN desired_revision ELSE effective_revision END,
+                    effective_digest=CASE WHEN desired_digest=?
+                        THEN desired_digest ELSE effective_digest END,
+                    observed_digest=?, attestation_digest=?
+                WHERE host_id=? AND desired_revision=? AND platform='linux'
+            """, (observed_digest, observed_digest, observed_digest, observed_digest,
+                  observed_digest, attestation_digest, host_id, revision))
 
     def create_policy_review(
         self,

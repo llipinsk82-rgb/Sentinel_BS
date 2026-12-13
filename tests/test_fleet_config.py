@@ -1,0 +1,244 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from sentinel_bs_hub.fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides, compile_config
+from sentinel_bs_hub.models import HostRecord
+from sentinel_bs_hub.policy_control import PolicyControlUnavailable
+from sentinel_bs_hub.storage import SQLiteStorage
+from sentinel_bs_shared.policy_control import AgentConfigV1, PathRuleV1, sha256_digest
+
+
+@pytest.mark.parametrize('profile,platform,example', [
+    ('admin', 'linux', 'linux-admin'), ('super-admin', 'linux', 'linux-admin'),
+    ('admin', 'windows', 'windows-admin'), ('super-admin', 'windows', 'windows-admin'),
+    ('proxmox-admin', 'linux', 'proxmox'),
+])
+def test_builtin_parity(profile, platform, example):
+    path = Path(__file__).parents[1] / 'config' / 'examples' / f'{example}.yaml'
+    raw = yaml.safe_load(path.read_text())
+    expected = raw if platform == 'windows' else AgentConfigV1.model_validate(raw)
+    assert compile_config(profile, platform) == expected
+
+
+def test_proxmox_super_admin_composes_administrator_semantics():
+    bounded = compile_config('proxmox-admin', 'linux')
+    assert all(rule.allowed_subcommands for rule in bounded.allowed_commands)
+    assert all(rule.access == 'r' for rule in bounded.file_ops.paths)
+    elevated = compile_config('proxmox-super-admin', 'linux')
+    admin = compile_config('admin', 'linux')
+    assert set(elevated.allowed_commands) == set(admin.allowed_commands + bounded.allowed_commands)
+    assert elevated.file_ops == admin.file_ops
+    assert elevated.features == admin.features
+
+
+def test_overrides_replace_sections_and_canonicalize():
+    a = compile_config('admin', 'linux', HostOverrides(allowed_commands=['uptime', 'hostname']))
+    b = compile_config('admin', 'linux', HostOverrides(allowed_commands=['hostname', 'uptime']))
+    assert sha256_digest(a) == sha256_digest(b)
+    assert len(a.allowed_commands) == 2
+    cleared = compile_config('admin', 'linux', HostOverrides(allowed_commands=[]))
+    assert cleared.allowed_commands == ()
+    assert cleared.features == compile_config('admin', 'linux').features
+
+
+@pytest.mark.parametrize('payload', [
+    {'unknown': True}, {'limits': {'max_parallel_jobs': 65}},
+    {'features': {'exec': 1}}, {'file_ops': {'paths': [{'path': '../x', 'access': 'rw'}]}},
+])
+def test_bad_overrides(payload):
+    with pytest.raises(ValidationError):
+        HostOverrides.model_validate(payload)
+
+
+def test_bad_profiles_and_duplicate_commands():
+    for profile, platform in [('missing', 'linux'), ('admin', 'other'), ('proxmox-admin', 'windows')]:
+        with pytest.raises(ValueError):
+            compile_config(profile, platform)
+    with pytest.raises(ValidationError):
+        compile_config('admin', 'linux', HostOverrides(allowed_commands=['id', 'id']))
+
+
+@pytest.fixture
+def fleet(tmp_path):
+    storage = SQLiteStorage(tmp_path / 'hub.db')
+    storage.initialize()
+    storage.create_host(HostRecord('h', 'test.invalid', None, 'test', 'test-hash', config_revision=999))
+    policy = SimpleNamespace(attest=AsyncMock(), review_config=AsyncMock(), apply=AsyncMock())
+    return FleetConfigService(storage, policy)
+
+
+def test_revision_normalization_and_restart(fleet):
+    assert fleet.get_state('h').status == 'unassigned'
+    first = fleet.assign('h', 'admin', 'linux')
+    assert first.desired_revision == 1
+    assert first.effective_revision is None
+    assert fleet.assign('h', 'super-admin', 'linux').desired_revision == 1
+    explicit = HostOverrides(features=first.desired_config.features)
+    assert fleet.assign('h', 'admin', 'linux', explicit).overrides == HostOverrides()
+    changed = fleet.assign('h', 'admin', 'linux', HostOverrides(agent={'label': ' node '}))
+    assert changed.desired_revision == 2
+    assert changed.overrides.agent.label == 'node'
+    assert fleet.assign('h', 'admin', 'linux').desired_revision == 3
+    fleet.storage.initialize()
+    restarted = FleetConfigService(SQLiteStorage(fleet.storage.path), fleet.policy_control)
+    assert restarted.get_state('h') == fleet.get_state('h')
+    assert AgentConfigV1.model_validate(yaml.safe_load(changed.desired_yaml())) == changed.desired_config
+    with pytest.raises(ValueError):
+        fleet.assign('missing', 'admin', 'linux')
+
+
+@pytest.mark.asyncio
+async def test_authoritative_only_effective_and_drift(fleet):
+    state = fleet.assign('h', 'admin', 'linux')
+    fleet.policy_control.attest.side_effect = PolicyControlUnavailable('offline')
+    unknown = await fleet.reconcile('h')
+    assert unknown.status == 'apply_unknown'
+    assert unknown.effective_revision is None
+    fleet.policy_control.attest.side_effect = None
+    fleet.policy_control.attest.return_value = SimpleNamespace(
+        host_id='h', config_digest=state.desired_digest, attestation_digest='verified-evidence')
+    synced = await fleet.reconcile('h')
+    assert synced.status == 'in_sync'
+    assert synced.effective_revision == 1
+    assert synced.effective_digest == state.desired_digest
+    fleet.assign('h', 'proxmox-admin', 'linux')
+    drifted = await fleet.reconcile('h')
+    assert drifted.status == 'drifted'
+    assert drifted.effective_revision == 1
+    fleet.policy_control.attest.side_effect = PolicyControlUnavailable('offline')
+    assert (await fleet.reconcile('h')).effective_revision == 1
+    fleet.storage.initialize()
+    assert fleet.get_state('h').effective_digest == state.desired_digest
+
+
+@pytest.mark.asyncio
+async def test_review_delegates_and_stale_review_rejected(fleet):
+    state = fleet.assign('h', 'admin', 'linux')
+    await fleet.review('h', 'owner')
+    fleet.policy_control.review_config.assert_awaited_once_with('h', state.desired_config, 'owner')
+    with pytest.raises(ValueError):
+        await fleet.apply('h', 'missing', 'owner')
+    fleet.policy_control.apply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_assignment_does_not_consume_old_observation(fleet):
+    original = fleet.assign('h', 'admin', 'linux')
+    async def attest(host_id):
+        fleet.assign('h', 'proxmox-admin', 'linux')
+        return SimpleNamespace(host_id=host_id, config_digest=original.desired_digest,
+                               attestation_digest='verified')
+    fleet.policy_control.attest.side_effect = attest
+    state = await fleet.reconcile('h')
+    assert state.desired_revision == 2
+    assert state.status == 'pending'
+    assert state.effective_revision is None
+
+
+@pytest.mark.parametrize('path', ['C:\\', 'C:\\Windows\\System32', 'C:/Windows', r'\\server\share', 'C:relative', 'C:\\..\\escape', 'C:\\file:stream', 'C:\\trailing.'])
+def test_windows_path_rejection(path):
+    with pytest.raises(ValidationError):
+        PathRuleV1(path=path, access='r')
+
+
+@pytest.mark.asyncio
+async def test_apply_delegates_but_dispatch_never_advances_effective(fleet, monkeypatch):
+    state = fleet.assign('h', 'admin', 'linux')
+    monkeypatch.setattr(fleet.storage, 'get_policy_review', lambda _: SimpleNamespace(
+        host_id='h', desired_config_digest=state.desired_digest))
+    fleet.policy_control.apply.return_value = SimpleNamespace(status='applied')
+    fleet.policy_control.attest.side_effect = PolicyControlUnavailable('unverified')
+    result = await fleet.apply('h', 'review', 'owner', confirmation_token='confirmation')
+    assert result.status == 'applied'
+    fleet.policy_control.apply.assert_awaited_once_with(
+        'h', 'review', 'owner', confirmation_token='confirmation')
+    assert fleet.get_state('h').effective_revision is None
+    assert fleet.get_state('h').status == 'apply_unknown'
+    fleet.assign('h', 'proxmox-admin', 'linux')
+    with pytest.raises(ValueError):
+        await fleet.apply('h', 'review', 'owner')
+
+
+@pytest.mark.asyncio
+async def test_windows_desired_only(fleet):
+    state = fleet.assign('h', 'admin', 'windows')
+    assert state.desired_revision == 1
+    assert state.status == 'pending'
+    assert state.desired_config['file_ops']['paths'][0]['path'] == 'C:\\'
+    assert yaml.safe_load(state.desired_yaml()) == state.desired_config
+    assert fleet.assign('h', 'super-admin', 'windows').desired_revision == 1
+    fleet.storage.initialize()
+    restarted = FleetConfigService(SQLiteStorage(fleet.storage.path), fleet.policy_control)
+    assert restarted.get_state('h') == fleet.get_state('h')
+    fleet.policy_control.attest.return_value = SimpleNamespace(
+        host_id='h', config_digest=state.desired_digest, attestation_digest='fake')
+    for operation in (fleet.review('h', 'owner'), fleet.apply('h', 'review', 'owner'),
+                      fleet.reconcile('h')):
+        with pytest.raises(PolicyControlUnavailable, match='S3'):
+            await operation
+    fleet.policy_control.attest.assert_not_awaited()
+    fleet.policy_control.review_config.assert_not_awaited()
+    fleet.policy_control.apply.assert_not_awaited()
+    assert fleet.get_state('h').effective_revision is None
+    assert fleet.get_state('h').status == 'pending'
+
+
+@pytest.mark.parametrize('section', [
+    'agent', 'allowed_commands', 'file_ops', 'services', 'features', 'limits',
+    'playbooks', 'security',
+])
+def test_windows_overrides_explicitly_deferred(section):
+    with pytest.raises(ValidationError):
+        WindowsHostOverrides.model_validate({section: {}})
+    with pytest.raises(ValueError, match='S3'):
+        compile_config('admin', 'windows', HostOverrides(agent={'label': 'custom'}))
+
+
+def test_services_and_playbooks_replace_sections():
+    config = compile_config('admin', 'linux', HostOverrides(
+        services={'custom': {'unit': 'custom.service', 'actions': ['status']}},
+        playbooks={'inspect': {'description': 'Inspect', 'when': 'Requested',
+                              'steps': ['hostname']}},
+    ))
+    assert set(config.services) == {'custom'}
+    assert set(config.playbooks) == {'inspect'}
+    assert compile_config('admin', 'linux', HostOverrides(services={})).services == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('profile', ['admin', 'proxmox-admin', 'proxmox-super-admin'])
+async def test_linux_profiles_review_and_reconcile(fleet, profile):
+    state = fleet.assign('h', profile, 'linux')
+    await fleet.review('h', 'owner')
+    fleet.policy_control.review_config.assert_awaited_once_with('h', state.desired_config, 'owner')
+    fleet.policy_control.attest.return_value = SimpleNamespace(
+        host_id='h', config_digest=state.desired_digest, attestation_digest='verified')
+    assert (await fleet.reconcile('h')).status == 'in_sync'
+
+
+def test_fleet_host_delete_cascades(fleet):
+    fleet.assign('h', 'admin', 'windows')
+    with fleet.storage.connect() as connection:
+        connection.execute('DELETE FROM hosts WHERE host_id=?', ('h',))
+    assert fleet.storage.get_fleet_config('h') is None
+
+
+@pytest.mark.asyncio
+async def test_platform_change_clears_previous_platform_evidence(fleet):
+    state = fleet.assign('h', 'admin', 'linux')
+    fleet.policy_control.attest.return_value = SimpleNamespace(
+        host_id='h', config_digest=state.desired_digest, attestation_digest='verified')
+    await fleet.reconcile('h')
+    windows = fleet.assign('h', 'admin', 'windows')
+    assert windows.desired_revision == 2
+    assert windows.effective_revision is None
+    assert windows.effective_digest is None
+    assert windows.observed_digest is None
+    assert windows.attestation_digest is None
+    fleet.storage.reconcile_fleet_config('h', 2, windows.desired_digest, 'fake')
+    assert fleet.get_state('h').status == 'pending'
