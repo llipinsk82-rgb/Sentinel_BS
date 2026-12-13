@@ -4,9 +4,8 @@ Overrides replace only the named, complete sections below. None inherits the
 profile, empty command/path tuples clear grants, and section defaults are those
 of the shared V1 models. There is no recursive merge or command append syntax.
 Admin and super-admin deliberately share the existing full-administrator grants.
-Windows built-ins are plain desired documents; Windows overrides and signed
-operations are deferred until S3. Document digests identify Hub desired state,
-not Windows LocalPolicy attestations.
+Windows desired state uses structural models and exact YAML digests. Windows
+review/apply/reconciliation remains deferred until S3b. The agent validates trust.
 
 Status is the last reconciliation result: unassigned has no desired config;
 pending has a changed desired digest without verification; in_sync and drifted
@@ -17,9 +16,7 @@ manual Policy Manager edits. No heartbeat/local revision is used here.
 """
 from __future__ import annotations
 
-import json
 import hashlib
-from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -29,6 +26,11 @@ from pydantic import BaseModel, ConfigDict
 from sentinel_bs_shared.policy_control import (
     AgentConfigV1, AgentSectionV1, CommandRuleV1, FeatureSetV1, FileOpsV1,
     LimitsV1, SecurityV1, ServiceRuleV1, PlaybookV1, canonical_bytes,
+)
+from sentinel_bs_shared.windows_config import (
+    WindowsManagedConfigV1, WindowsAgentSectionV1, WindowsFeaturesV1,
+    WindowsCommandRuleV1, Command, WindowsFileOpsV1, WindowsServiceRuleV1,
+    WindowsLimitsV1, Text, render_windows_config_yaml, windows_config_digest,
 )
 from .fleet_profiles import _BUILTINS
 from .policy_control import (
@@ -54,12 +56,18 @@ class HostOverrides(BaseModel):
 
 
 class WindowsHostOverrides(BaseModel):
-    """Windows overrides, including Linux-only fields, are deferred until S3."""
+    """Complete section replacements using only the Windows agent schema."""
     model_config = ConfigDict(extra='forbid', frozen=True)
+    agent: WindowsAgentSectionV1 | None = None
+    features: WindowsFeaturesV1 | None = None
+    allowed_commands: tuple[Command | WindowsCommandRuleV1, ...] | None = None
+    file_ops: WindowsFileOpsV1 | None = None
+    services: dict[Text, WindowsServiceRuleV1] | None = None
+    limits: WindowsLimitsV1 | None = None
 
 
 def compile_config(profile: Profile, platform: Platform,
-                   overrides: HostOverrides | WindowsHostOverrides | None = None) -> AgentConfigV1 | dict:
+                   overrides: HostOverrides | WindowsHostOverrides | None = None) -> AgentConfigV1 | WindowsManagedConfigV1:
     if profile not in {'admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin'}:
         raise ValueError('unknown fleet profile')
     if platform not in {'linux', 'windows'}:
@@ -67,9 +75,12 @@ def compile_config(profile: Profile, platform: Platform,
     if profile.startswith('proxmox-') and platform != 'linux':
         raise ValueError('Proxmox profiles require Linux')
     if platform == 'windows':
-        if overrides is not None and overrides.model_dump(exclude_none=True):
-            raise ValueError('Windows overrides are deferred until S3')
-        return deepcopy(_BUILTINS['windows'])
+        if overrides is not None and not isinstance(overrides, WindowsHostOverrides):
+            raise ValueError('Windows requires WindowsHostOverrides')
+        payload = WindowsManagedConfigV1.model_validate(_BUILTINS['windows']).model_dump(mode='json')
+        if overrides is not None:
+            payload.update(overrides.model_dump(mode='json', exclude_none=True))
+        return WindowsManagedConfigV1.model_validate(payload)
     if isinstance(overrides, WindowsHostOverrides):
         raise ValueError('Linux requires HostOverrides')
     base = AgentConfigV1.model_validate(
@@ -101,19 +112,21 @@ class FleetConfigState:
     status: DriftStatus = 'unassigned'
 
     @property
-    def desired_config(self) -> AgentConfigV1 | dict | None:
+    def desired_config(self) -> AgentConfigV1 | WindowsManagedConfigV1 | None:
         # Return a fresh model so mutable V1 service/playbook maps cannot alter state.
         if self.desired_config_json is None:
             return None
         if self.platform == 'windows':
-            return json.loads(self.desired_config_json)
+            return WindowsManagedConfigV1.model_validate_json(self.desired_config_json)
         return AgentConfigV1.model_validate_json(self.desired_config_json)
 
     def desired_yaml(self) -> str:
         config = self.desired_config
         if config is None:
             raise ValueError('host has no fleet assignment')
-        return yaml.safe_dump(config if isinstance(config, dict) else config.model_dump(mode='json'), sort_keys=True)
+        if isinstance(config, WindowsManagedConfigV1):
+            return render_windows_config_yaml(config)
+        return yaml.safe_dump(config.model_dump(mode='json'), sort_keys=True)
 
 
 class FleetConfigService:
@@ -134,29 +147,31 @@ class FleetConfigService:
     def assign(self, host_id: str, profile: Profile, platform: Platform,
                overrides: HostOverrides | WindowsHostOverrides | None = None) -> FleetConfigState:
         self.get_state(host_id)
-        overrides = overrides or HostOverrides()
+        override_type = WindowsHostOverrides if platform == 'windows' else HostOverrides
+        overrides = overrides or override_type()
         compiled = compile_config(profile, platform, overrides)
         base = compile_config(profile, platform)
         # Drop explicit defaults and canonicalize command order/normalization.
-        normalized = WindowsHostOverrides() if platform == 'windows' else HostOverrides.model_validate({
+        normalized = override_type.model_validate({
             name: compiled.model_dump(mode='json')[name]
-            for name in HostOverrides.model_fields
+            for name in override_type.model_fields
             if getattr(overrides, name) is not None
             and getattr(compiled, name) != getattr(base, name)
         })
-        document = (json.dumps(compiled, sort_keys=True, separators=(',', ':'),
-                               ensure_ascii=False).encode('utf-8')
-                    if isinstance(compiled, dict) else canonical_bytes(compiled))
+        document = canonical_bytes(compiled)
+        digest = (windows_config_digest(render_windows_config_yaml(compiled))
+                  if isinstance(compiled, WindowsManagedConfigV1)
+                  else hashlib.sha256(document).hexdigest())
         self.storage.assign_fleet_config(
             host_id, profile, platform, normalized.model_dump_json(),
-            document.decode(), hashlib.sha256(document).hexdigest(),
+            document.decode(), digest,
         )
         return self.get_state(host_id)
 
     def _require_policy_control(self, state: FleetConfigState) -> None:
         if state.platform == 'windows':
             raise PolicyControlUnavailable(
-                'Windows signed policy review/apply/reconciliation is unavailable until S3'
+                'Windows signed policy review/apply/reconciliation is unavailable until S3b'
             )
 
         if self.policy_control is None:

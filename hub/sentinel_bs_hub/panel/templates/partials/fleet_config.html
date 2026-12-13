@@ -12,7 +12,7 @@
   </dl>
   <h3>Overrides</h3>
   <pre class="config-yaml config-yaml-readonly">{{ fleet_overrides_yaml or 'No overrides' }}</pre>
-  {% if fleet_platform == 'windows' %}<p class="muted">Windows overrides and managed review/apply are deferred until S3.</p>{% endif %}
+  {% if fleet_platform == 'windows' %}<p class="muted">Windows section overrides are supported. Managed review/apply remains deferred until S3b.</p>{% endif %}
   {% if fleet_csrf_token %}
     {% if editing %}
     <form method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet">

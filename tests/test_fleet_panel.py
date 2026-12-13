@@ -73,17 +73,37 @@ def test_invalid_assignment_safe(tmp_path, fields):
     assert fleet.get_state(HOST_ID).profile is None and not audit.recent()
 
 
-def test_windows_assignment_and_review_fail_closed(tmp_path):
-    client, fleet, _, _ = setup_panel(tmp_path, windows=True)
-    assert assign(client, platform='linux').status_code == 303
-    assert fleet.get_state(HOST_ID).platform == 'windows'
-    assert assign(client, overrides_yaml='agent: null').status_code == 422
-    assert assign(client, profile='proxmox-admin').status_code == 422
-    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={
-        'csrf_token': _csrf(client.get(f'/hosts/{HOST_ID}/config/edit').text),
-    }, headers={'Origin': 'https://hub.example'})
-    assert response.status_code == 409 and 'S3' in response.text
-    fleet.policy_control.review_config.assert_not_awaited()
+@pytest.mark.asyncio
+async def test_windows_assignment_and_review_fail_closed(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    sync_client, fleet, _, _ = setup_panel(tmp_path, windows=True)
+    async with AsyncClient(transport=ASGITransport(app=sync_client.app), base_url='https://hub.example') as client:
+        async def windows_assign(**fields):
+            page = await client.get(f'/hosts/{HOST_ID}/config/edit')
+            return await client.post(f'/hosts/{HOST_ID}/config/fleet', data={
+                'csrf_token': _csrf(page.text), 'profile': 'admin', 'overrides_yaml': '', **fields,
+            }, headers={'Origin': 'https://hub.example'}, follow_redirects=False)
+
+        assert (await windows_assign(platform='linux')).status_code == 303
+        assert fleet.get_state(HOST_ID).platform == 'windows'
+        overrides = ('agent: {label: windows-owner}\nfeatures: {ping: true}\n'
+                     'allowed_commands: [hostname.exe]\nservices: {}\n'
+                     'file_ops: {paths: []}\nlimits: {max_parallel_jobs: 3}')
+        assert (await windows_assign(overrides_yaml=overrides)).status_code == 303
+        state = fleet.get_state(HOST_ID)
+        assert state.desired_config.agent.label == 'windows-owner'
+        assert state.desired_config.allowed_commands == ('hostname.exe',)
+        assert not state.desired_config.features.exec
+        for section in ('playbooks', 'security'):
+            assert (await windows_assign(overrides_yaml=f'{section}: {{}}')).status_code == 422
+        assert (await windows_assign(profile='proxmox-admin')).status_code == 422
+        page = await client.get(f'/hosts/{HOST_ID}/config/edit')
+        response = await client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={
+            'csrf_token': _csrf(page.text),
+        }, headers={'Origin': 'https://hub.example'})
+        assert response.status_code == 409 and 'S3' in response.text
+        fleet.policy_control.review_config.assert_not_awaited()
 
 
 def test_linux_review_uses_desired_and_keeps_current_editor(tmp_path):

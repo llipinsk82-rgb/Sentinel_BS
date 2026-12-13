@@ -11,6 +11,7 @@ from sentinel_bs_hub.models import HostRecord
 from sentinel_bs_hub.policy_control import PolicyControlUnavailable
 from sentinel_bs_hub.storage import SQLiteStorage
 from sentinel_bs_shared.policy_control import AgentConfigV1, PathRuleV1, sha256_digest
+from sentinel_bs_shared.windows_config import WindowsManagedConfigV1, parse_windows_config_yaml, windows_config_digest
 
 
 @pytest.mark.parametrize('profile,platform,example', [
@@ -21,7 +22,7 @@ from sentinel_bs_shared.policy_control import AgentConfigV1, PathRuleV1, sha256_
 def test_builtin_parity(profile, platform, example):
     path = Path(__file__).parents[1] / 'config' / 'examples' / f'{example}.yaml'
     raw = yaml.safe_load(path.read_text())
-    expected = raw if platform == 'windows' else AgentConfigV1.model_validate(raw)
+    expected = (WindowsManagedConfigV1 if platform == 'windows' else AgentConfigV1).model_validate(raw)
     assert compile_config(profile, platform) == expected
 
 
@@ -169,8 +170,9 @@ async def test_windows_desired_only(fleet):
     state = fleet.assign('h', 'admin', 'windows')
     assert state.desired_revision == 1
     assert state.status == 'pending'
-    assert state.desired_config['file_ops']['paths'][0]['path'] == 'C:\\'
-    assert yaml.safe_load(state.desired_yaml()) == state.desired_config
+    assert state.desired_config.file_ops.paths[0].path == 'C:\\'
+    assert parse_windows_config_yaml(state.desired_yaml()) == state.desired_config
+    assert state.desired_digest == windows_config_digest(state.desired_yaml())
     assert fleet.assign('h', 'super-admin', 'windows').desired_revision == 1
     fleet.storage.initialize()
     restarted = FleetConfigService(SQLiteStorage(fleet.storage.path), fleet.policy_control)
@@ -188,15 +190,31 @@ async def test_windows_desired_only(fleet):
     assert fleet.get_state('h').status == 'pending'
 
 
-@pytest.mark.parametrize('section', [
-    'agent', 'allowed_commands', 'file_ops', 'services', 'features', 'limits',
-    'playbooks', 'security',
-])
-def test_windows_overrides_explicitly_deferred(section):
+@pytest.mark.parametrize('section', ['playbooks', 'security', 'unknown'])
+def test_windows_unknown_overrides(section):
     with pytest.raises(ValidationError):
         WindowsHostOverrides.model_validate({section: {}})
-    with pytest.raises(ValueError, match='S3'):
-        compile_config('admin', 'windows', HostOverrides(agent={'label': 'custom'}))
+    with pytest.raises(ValueError, match='WindowsHostOverrides'):
+        compile_config('admin', 'windows', HostOverrides())
+
+
+def test_windows_section_replacement_and_stability(fleet):
+    first = fleet.assign('h', 'admin', 'windows')
+    explicit = WindowsHostOverrides.model_validate(first.desired_config.model_dump())
+    same = fleet.assign('h', 'super-admin', 'windows', explicit)
+    assert same.desired_revision == 1
+    assert same.overrides == WindowsHostOverrides()
+    overrides = WindowsHostOverrides(features={'ping': True}, allowed_commands=['whoami.exe', 'hostname.exe'],
+        services={}, file_ops={'paths': []}, agent={'label': 'żółć'}, limits={'max_parallel_jobs': 3})
+    changed = fleet.assign('h', 'admin', 'windows', overrides)
+    assert changed.desired_revision == 2
+    assert not changed.desired_config.features.exec
+    assert changed.desired_config.services == {}
+    assert changed.desired_config.file_ops.paths == ()
+    assert changed.desired_digest == windows_config_digest(changed.desired_yaml())
+    reordered = overrides.model_copy(update={'allowed_commands': tuple(reversed(overrides.allowed_commands))})
+    assert fleet.assign('h', 'admin', 'windows', reordered).desired_revision == 2
+    assert fleet.get_state('h').desired_config == changed.desired_config
 
 
 def test_services_and_playbooks_replace_sections():
