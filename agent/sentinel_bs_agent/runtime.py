@@ -107,7 +107,10 @@ async def _complete_pending_lifecycle_handoff(
     # The helper clears the root-owned marker only after both service handoff
     # commands have been accepted.  If that post-response step fails, fail the
     # startup so systemd retries rather than leaving stale unit state forever.
-    for _ in range(20):
+    # The transient finalizer waits for a synchronous systemd stop before
+    # clearing the marker. One second was too short for a healthy handoff and
+    # caused a needless restart on live OS2. Keep the wait bounded (15s).
+    for _ in range(300):
         if not marker.exists():
             return
         await asyncio.sleep(0.05)

@@ -1173,6 +1173,7 @@ def test_lifecycle_handoff_finalizer_is_queued_in_independent_systemd_unit(tmp_p
         "--property=ProtectHome=yes",
         "/opt/sentinel-bs/current/venv/bin/python",
         "-I",
+        "-B",
         "-m",
         "sentinel_bs_agent.privileged",
         "--finalize-lifecycle-handoff",

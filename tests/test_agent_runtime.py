@@ -1030,6 +1030,39 @@ async def test_pending_lifecycle_handoff_does_not_accept_success_until_marker_cl
 
 
 @pytest.mark.asyncio
+async def test_pending_lifecycle_handoff_allows_slow_systemd_finalizer(tmp_path, monkeypatch) -> None:
+    release_id = "c" * 40
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text(release_id + "\n", encoding="utf-8")
+    poll_count = 0
+
+    class FakePrivilegedClient:
+        async def execute(self, request):
+            assert request.operation == "lifecycle_handoff"
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS, exit_code=0,
+                stdout='{"release_id":"' + release_id + '","handoff_queued":true}',
+                stderr="", truncated=False, duration_ms=1,
+            )
+
+    async def simulated_sleep(delay):
+        nonlocal poll_count
+        assert delay == 0.05
+        poll_count += 1
+        # Simulate a finalizer that takes 1.5s to stop the old helper.
+        if poll_count == 30:
+            marker.unlink()
+
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: release_id)
+    monkeypatch.setattr(runtime_module.asyncio, "sleep", simulated_sleep)
+    await runtime_module._complete_pending_lifecycle_handoff(
+        marker_path=marker, privileged_client=FakePrivilegedClient()
+    )
+    assert poll_count == 30
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_pending_lifecycle_handoff_mismatch_still_fails_closed(tmp_path, monkeypatch) -> None:
     marker = tmp_path / ".lifecycle-handoff.pending"
     marker.write_text("a" * 40 + "\n", encoding="ascii")

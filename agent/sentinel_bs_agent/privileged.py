@@ -301,6 +301,7 @@ def _queue_lifecycle_handoff_finalizer(release_id: str, marker: Path) -> None:
             "--property=ProtectHome=yes",
             sys.executable,
             "-I",
+            "-B",  # Never mutate immutable release runtime with __pycache__.
             "-m",
             "sentinel_bs_agent.privileged",
             "--finalize-lifecycle-handoff",
