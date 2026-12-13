@@ -1992,6 +1992,19 @@ def _rollback_release_unlocked(
         if cohost_agent:
             _install_units(release_dir, root, "agent")
         _atomic_current(current, release_dir)
+        if role == "agent" or cohost_agent:
+            # Cutover must succeed before discarding the old handoff. Clear it
+            # durably under the release/policy locks, before starting the Agent.
+            _fsync_directory(current.parent)
+            marker = _under(root, LIFECYCLE_HANDOFF_MARKER)
+            try:
+                marker.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise InstallError("lifecycle handoff marker cleanup failed") from exc
+            else:
+                _fsync_directory(marker.parent)
         if _live_root(root) and not no_systemctl:
             if role == "agent":
                 _run(["systemctl", "daemon-reload"])

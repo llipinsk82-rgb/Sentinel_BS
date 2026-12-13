@@ -1252,6 +1252,8 @@ def test_agent_rollback_holds_policy_lock_through_service_handoff(tmp_path, monk
     config.write_text("features:\n  heartbeat: true\n", encoding="utf-8")
     install_release(first, target_root=root, role="agent", config_source=config, hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True, no_systemctl=True, venv_builder=_fake_venv_builder)
     install_release(second, target_root=root, role="agent", config_source=None, hub_ws_url="ws://192.168.1.200:8780/agent/ws", defer_enrollment=True, no_systemctl=True, venv_builder=_fake_venv_builder)
+    marker = root / "etc/sentinel-bs/.lifecycle-handoff.pending"
+    marker.write_text("c" * 40 + "\n", encoding="ascii")
 
     handoff_entered = threading.Event()
     release_handoff = threading.Event()
@@ -1259,6 +1261,8 @@ def test_agent_rollback_holds_policy_lock_through_service_handoff(tmp_path, monk
     monkeypatch.setattr(install_module, "_agent_policy_transaction_lock", lambda _root: policy_transaction_lock(root / "etc/sentinel-bs", expected_uid=os.geteuid()))
     def blocking_run(argv):
         if argv == ["systemctl", "try-restart", "sentinel-bs-agent.service"]:
+            assert (root / "opt/sentinel-bs/current").resolve().name == "b" * 40
+            assert not marker.exists()
             handoff_entered.set()
             assert release_handoff.wait(timeout=5)
     monkeypatch.setattr(install_module, "_run", blocking_run)

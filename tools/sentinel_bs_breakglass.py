@@ -297,12 +297,11 @@ def execute(
                         target = str(trial["target"])
                         selected = _current_release_name(target_root)
                         release_id = previous
-                        if selected == previous:
-                            _remove_ota_trial(trial_path)
-                            response = {"ok": True, "action": action, "rolled_back": False, "release_id": previous}
-                        elif selected != target:
+                        if selected not in {previous, target}:
                             raise BreakGlassError("OTA trial conflicts with selected release")
                         else:
+                            # Re-run shared cleanup even if a prior attempt
+                            # stopped after cutover but before marker removal.
                             _verify_release(target_root, previous)
                             try:
                                 rollback_release(
@@ -312,7 +311,7 @@ def execute(
                             except InstallError as exc:
                                 raise BreakGlassError("automatic OTA rollback failed") from exc
                             _remove_ota_trial(trial_path)
-                            response = {"ok": True, "action": action, "rolled_back": True, "release_id": previous}
+                            response = {"ok": True, "action": action, "rolled_back": selected != previous, "release_id": previous}
         else:  # argparse makes this unreachable
             raise BreakGlassError("unsupported action")
     except Exception:

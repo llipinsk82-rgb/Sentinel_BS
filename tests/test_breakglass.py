@@ -255,13 +255,16 @@ def test_breakglass_executable_help_does_not_write_bytecode(tmp_path) -> None:
     assert not (tmp_path / "__pycache__").exists()
 
 
-def test_internal_ota_guard_rolls_back_exact_pending_target(tmp_path) -> None:
+@pytest.mark.parametrize("outcome", ["success", "already_previous", "cutover_failure", "cleanup_failure"])
+def test_internal_ota_guard_rolls_back_exact_pending_target(tmp_path, monkeypatch, outcome) -> None:
+    from tools import install as installer
+
     old_id = "1" * 40
     new_id = "2" * 40
     old = _release(tmp_path, old_id)
     new = _release(tmp_path, new_id)
     current = tmp_path / "opt/sentinel-bs/current"
-    current.symlink_to(new)
+    current.symlink_to(old if outcome == "already_previous" else new)
     state = tmp_path / "etc/sentinel-bs/.ota-trial.json"
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({
@@ -272,13 +275,36 @@ def test_internal_ota_guard_rolls_back_exact_pending_target(tmp_path) -> None:
         "deadline": 2.0,
     }), encoding="utf-8")
     state.chmod(0o600)
+    marker = state.with_name(".lifecycle-handoff.pending")
+    marker.write_text(new_id + "\n", encoding="ascii")
+
+    if outcome == "cutover_failure":
+        def fail_cutover(*args):
+            raise installer.InstallError("cutover failed")
+        monkeypatch.setattr(installer, "_atomic_current", fail_cutover)
+    elif outcome == "cleanup_failure":
+        unlink = Path.unlink
+        def fail_cleanup(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError("cleanup failed")
+            return unlink(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "unlink", fail_cleanup)
+
+    if outcome.endswith("failure"):
+        with pytest.raises(bg.BreakGlassError, match="automatic OTA rollback failed"):
+            bg.execute(["_ota-auto-rollback"], root=tmp_path, euid=0)
+        assert marker.read_text(encoding="ascii") == new_id + "\n"
+        assert state.exists()
+        assert current.resolve() == (new if outcome == "cutover_failure" else old)
+        return
 
     result = bg.execute(["_ota-auto-rollback"], root=tmp_path, euid=0)
 
-    assert result["rolled_back"] is True
+    assert result["rolled_back"] is (outcome != "already_previous")
     assert result["release_id"] == old_id
     assert current.resolve() == old.resolve()
     assert not state.exists()
+    assert not marker.exists()
     lock = state.with_name(".ota-trial.lock")
     assert lock.is_file()
     assert lock.stat().st_mode & 0o777 == 0o600

@@ -1030,6 +1030,23 @@ async def test_pending_lifecycle_handoff_does_not_accept_success_until_marker_cl
 
 
 @pytest.mark.asyncio
+async def test_pending_lifecycle_handoff_mismatch_still_fails_closed(tmp_path, monkeypatch) -> None:
+    marker = tmp_path / ".lifecycle-handoff.pending"
+    marker.write_text("a" * 40 + "\n", encoding="ascii")
+    monkeypatch.setattr(runtime_module, "current_release_id", lambda _root: "b" * 40)
+
+    class UnexpectedClient:
+        async def execute(self, request):
+            pytest.fail("mismatched handoff must not reach the helper")
+
+    with pytest.raises(RuntimeError, match="lifecycle handoff marker mismatch"):
+        await runtime_module._complete_pending_lifecycle_handoff(
+            marker_path=marker, privileged_client=UnexpectedClient(),
+        )
+    assert marker.read_text(encoding="ascii") == "a" * 40 + "\n"
+
+
+@pytest.mark.asyncio
 async def test_confirm_current_lifecycle_update_uses_exact_selected_release(monkeypatch) -> None:
     release_id = "8" * 40
     calls = []
