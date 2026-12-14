@@ -63,6 +63,8 @@ def test_built_wheel_contains_panel_templates_and_static_assets(tmp_path) -> Non
         "sentinel_bs_hub/panel/templates/partials/jobs_table.html",
         "sentinel_bs_hub/panel/templates/partials/audit_table.html",
         "sentinel_bs_hub/panel/templates/partials/operation_job.html",
+        "sentinel_bs_hub/panel/templates/partials/editor_runtime_review.html",
+        "sentinel_bs_hub/panel/static/panel-v6.css",
         "sentinel_bs_hub/panel/static/htmx.min.js",
         "sentinel_bs_hub/panel/static/panel.css",
         "sentinel_bs_hub/panel/static/panel.js",
