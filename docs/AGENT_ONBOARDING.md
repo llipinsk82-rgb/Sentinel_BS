@@ -13,8 +13,21 @@ credential. The label defaults to the actual hostname.
 ## Release and deployment
 
 Build and verify the raw Linux and Windows packages from the same clean Git
-revision using the existing release builders. Use the successful push run for that exact SHA, not a pull-request synthetic merge build. Do not use a synthetic smoke-test
-release or a package of unknown provenance. On a development machine with the
+revision using the existing release builders. GitHub Actions is optional, not a release prerequisite. For a locally
+verified release, record the exact clean Git HEAD and run the full relevant
+Linux regression on OS2 and Windows regression on DELL against that revision.
+Build both raw platform artifacts from that same revision, verify manifests
+and SHA-256 of inner and outer packages, and retain an independently
+recoverable Hub backup plus the previous known-good release. Before fleet
+rollout, run actual Linux OTA/reconnect/failed-update rollback on a disposable
+canary and Windows SCM upgrade/rollback in an isolated Windows environment;
+never run the destructive Windows lifecycle smoke on the production DELL.
+Record the actual results and release identities through Sentinel Project
+Memory; a passing regression alone does not make an untested OTA stage PASS.
+GitHub-hosted CI, if available, may provide additional evidence but must not
+be silently substituted for these real acceptance checks. Do not use a
+synthetic smoke-test release, a pull-request synthetic merge build or a
+package of unknown provenance. On a development machine with the
 project installed, assemble both raw artifacts:
 
 ```text
