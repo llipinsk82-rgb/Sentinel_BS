@@ -335,3 +335,35 @@ def test_internal_ota_guard_refuses_unrelated_selected_release(tmp_path) -> None
 
     assert current.resolve() == other.resolve()
     assert state.exists()
+
+
+@pytest.mark.parametrize("start_code", [0, 1])
+def test_live_guard_starts_stopped_agent_before_retiring_trial(monkeypatch, tmp_path, start_code):
+    from contextlib import nullcontext
+
+    previous, target = "1" * 40, "2" * 40
+    trial = tmp_path / "trial"
+    trial.touch()
+    events = []
+    monkeypatch.setattr(bg, "_read_ota_trial", lambda root: (trial, {
+        "trial_id": "3" * 32, "previous": previous, "target": target, "deadline": 1.0,
+    }))
+    monkeypatch.setattr(bg, "_ota_trial_lock", lambda root: nullcontext())
+    monkeypatch.setattr(bg, "_current_release_name", lambda root: target)
+    monkeypatch.setattr(bg, "_verify_release", lambda root, release: None)
+    monkeypatch.setattr(bg, "rollback_release", lambda *a, **kw: events.append("rollback"))
+
+    def run(argv):
+        assert trial.exists()
+        events.append(argv)
+        return bg.CommandResult(start_code, "", "")
+
+    kwargs = dict(root="/", euid=0, runner=run, audit_path=tmp_path / "audit")
+    if start_code:
+        with pytest.raises(bg.BreakGlassError, match="agent start failed"):
+            bg.execute(["_ota-auto-rollback"], **kwargs)
+        assert trial.exists()
+    else:
+        assert bg.execute(["_ota-auto-rollback"], **kwargs)["rolled_back"]
+        assert not trial.exists()
+    assert events == ["rollback", ["systemctl", "start", "sentinel-bs-agent.service"]]

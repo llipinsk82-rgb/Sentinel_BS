@@ -310,6 +310,12 @@ def execute(
                                 )
                             except InstallError as exc:
                                 raise BreakGlassError("automatic OTA rollback failed") from exc
+                            # try-restart leaves an inactive or failed agent down.
+                            # Explicit start is idempotent for an already running unit.
+                            if target_root == Path("/"):
+                                started = runner(["systemctl", "start", "sentinel-bs-agent.service"])
+                                if started.returncode != 0:
+                                    raise BreakGlassError("automatic OTA agent start failed")
                             _remove_ota_trial(trial_path)
                             response = {"ok": True, "action": action, "rolled_back": selected != previous, "release_id": previous}
         else:  # argparse makes this unreachable
