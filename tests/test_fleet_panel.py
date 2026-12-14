@@ -13,6 +13,7 @@ from sentinel_bs_hub.fleet_config import FleetConfigService
 from sentinel_bs_hub.models import HostRecord
 from sentinel_bs_hub.panel.config_editor import render_annotated_config
 from sentinel_bs_hub.panel.routes import build_panel_app
+from sentinel_bs_hub.panel.policy_security import issue_csrf_token
 from sentinel_bs_hub.policy_control import PolicyControlUnavailable
 from sentinel_bs_hub.storage import SQLiteStorage
 from test_policy_panel_routes import (
@@ -38,10 +39,13 @@ def setup_panel(tmp_path, *, windows=False, os_name=None, enabled=True, subject=
     return client, fleet, backend, audit
 
 
+def _api_csrf(client):
+    return issue_csrf_token(client.app.app.state.policy_security, 'owner-sub')
+
+
 def assign(client, **fields):
-    page = client.get(f'/hosts/{HOST_ID}/config/edit')
     return client.post(f'/hosts/{HOST_ID}/config/fleet', data={
-        'csrf_token': _csrf(page.text), 'profile': 'admin', 'overrides_yaml': '', **fields,
+        'csrf_token': _api_csrf(client), 'profile': 'admin', 'overrides_yaml': '', **fields,
     }, headers={'Origin': 'https://hub.example'}, follow_redirects=False)
 
 
@@ -82,7 +86,7 @@ async def test_windows_assignment_and_review_fail_closed(tmp_path):
         async def windows_assign(**fields):
             page = await client.get(f'/hosts/{HOST_ID}/config/edit')
             return await client.post(f'/hosts/{HOST_ID}/config/fleet', data={
-                'csrf_token': _csrf(page.text), 'profile': 'admin', 'overrides_yaml': '', **fields,
+                'csrf_token': _api_csrf(sync_client), 'profile': 'admin', 'overrides_yaml': '', **fields,
             }, headers={'Origin': 'https://hub.example'}, follow_redirects=False)
 
         assert (await windows_assign(platform='linux')).status_code == 303
@@ -112,7 +116,7 @@ def test_linux_review_uses_desired_and_keeps_current_editor(tmp_path):
     page = client.get(f'/hosts/{HOST_ID}/config/edit')
     editor = re.search(r'<textarea id="config-yaml"[^>]*>(.*?)</textarea>', page.text, re.S)
     assert html.unescape(editor.group(1)) == render_annotated_config(backend.snapshot_value.config)
-    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _csrf(page.text)},
+    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _api_csrf(client)},
         headers={'Origin': 'https://hub.example'})
     assert response.status_code == 200 and f'/policy/{HOST_ID}/apply' in response.text
     fleet.policy_control.review_config.assert_awaited_once_with(HOST_ID, fleet.get_state(HOST_ID).desired_config, 'cf-access:owner-sub')
@@ -182,7 +186,7 @@ def test_fleet_review_respects_existing_read_only_policy_state(tmp_path):
     assign(client)
     backend.snapshot_value = replace(backend.snapshot_value, editable=False)
     page = client.get(f'/hosts/{HOST_ID}/config/edit')
-    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _csrf(page.text)},
+    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _api_csrf(client)},
         headers={'Origin': 'https://hub.example'})
     assert response.status_code == 409
     fleet.policy_control.review_config.assert_not_awaited()
@@ -192,7 +196,7 @@ def test_fleet_review_unavailable_without_engine(tmp_path):
     client, fleet, _, _ = setup_panel(tmp_path, engine=False)
     assign(client)
     page = client.get(f'/hosts/{HOST_ID}/config/edit')
-    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _csrf(page.text)},
+    response = client.post(f'/hosts/{HOST_ID}/config/fleet/review', data={'csrf_token': _api_csrf(client)},
         headers={'Origin': 'https://hub.example'})
     assert response.status_code == 503
 
@@ -220,9 +224,9 @@ def test_windows_fleet_apply_route_and_button(tmp_path, outcome, code):
             observed_config_digest=desired.desired_digest if outcome == 'desired' else 'a'*64)),
         save_runtime_config=AsyncMock(return_value=SimpleNamespace(status='conflict', observed_config_digest='b'*64)))
     page = client.get(f'/hosts/{HOST_ID}/config/edit')
-    assert 'Apply saved desired state' in page.text
-    assert 'name="overrides_yaml"' in page.text
-    assert 'Review saved desired state' not in page.text
+    assert 'Apply saved desired state' not in page.text
+    assert 'name="overrides_yaml"' not in page.text
+    assert page.text.count('name="desired_config_yaml"') == 1
     response = client.post(f'/hosts/{HOST_ID}/config/fleet/apply',
         data={'csrf_token': _csrf(page.text)}, headers={'Origin': 'https://hub.example'}, follow_redirects=False)
     assert response.status_code == code

@@ -22,8 +22,12 @@
   };
 
   const focusPolicyDialog = (root) => {
-    const dialog = root.querySelector && root.querySelector('[data-policy-dialog][open]');
+    const dialog = root.querySelector && root.querySelector('[data-policy-dialog]');
     if (!dialog) return;
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    }
     const cancel = dialog.querySelector('[data-policy-dialog-cancel]');
     if (cancel) cancel.focus();
   };
@@ -46,9 +50,11 @@
   document.body.addEventListener('htmx:timeout', showWarning);
   document.body.addEventListener('htmx:beforeSwap', (event) => {
     const xhr = event.detail && event.detail.xhr;
-    if (xhr && xhr.status === 422 && xhr.getResponseHeader('HX-Retarget') === '#config-validation') {
+    if (xhr && [409, 422, 503].includes(xhr.status) && xhr.getResponseHeader('HX-Retarget') === '#config-validation') {
       event.detail.shouldSwap = true;
       event.detail.isError = false;
+      const pending = document.querySelector('#policy-review');
+      if (pending) pending.replaceChildren();
     }
   });
   document.body.addEventListener('htmx:beforeOnLoad', (event) => {
@@ -83,8 +89,20 @@
   document.body.addEventListener('input', (event) => {
     markConfigDirty(event.target);
   });
+  const editorYaml = document.querySelector('[data-config-yaml]');
+  const initialEditorYaml = editorYaml ? editorYaml.value : '';
   document.body.addEventListener('change', (event) => {
+    if (event.target.matches('[data-editor-profile]') && editorYaml) {
+      const option = event.target.options[event.target.selectedIndex];
+      editorYaml.value = option.value === 'current' ? initialEditorYaml : option.getAttribute('data-editor-yaml') || initialEditorYaml;
+    }
     markConfigDirty(event.target);
+  });
+  document.body.addEventListener('click', (event) => {
+    if (event.target.closest('[data-editor-current]') && editorYaml) {
+      editorYaml.value = initialEditorYaml;
+      markConfigDirty(editorYaml);
+    }
   });
   const syncPolicyServiceActions = (form) => {
     const service = form.querySelector('[data-policy-service-select]');

@@ -1,0 +1,37 @@
+<dialog class="policy-dialog v6-editor-review" data-policy-dialog aria-labelledby="editor-review-title">
+  <div class="policy-dialog-card">
+    <h2 id="editor-review-title">{% if outcome %}Configuration result{% else %}Review configuration changes{% endif %}</h2>
+    <p class="muted">{{ snapshot.display_name }} ? {% if selected_profile %}{{ selected_profile }}{% else %}Current configuration{% endif %}</p>
+    {% if outcome %}
+    <div class="policy-banner {% if outcome == 'applied' %}policy-banner-success{% else %}policy-banner-error{% endif %}" role="status" data-policy-state="{{ outcome }}">
+      <strong>{% if outcome == 'applied' %}Applied and verified{% elif outcome == 'unknown' %}Apply outcome is unknown{% elif outcome == 'conflict' %}Configuration changed since review{% else %}Apply failed{% endif %}</strong>
+      <span>{{ message }}</span>
+    </div>
+    {% else %}
+    <p class="muted">Base revision {{ snapshot.config_revision or 'unknown' }}. The agent validates and backs up the configuration when applying.</p>
+    {% endif %}
+    {% if diff %}
+    <pre class="v6-editor-diff">{{ diff }}</pre>
+    {% else %}
+    <p class="policy-empty">No semantic YAML changes.{% if rewrite_required and not outcome %} The file will be saved in the reviewed format.{% endif %}{% if selected_profile %} The chosen profile can still be recorded.{% endif %}</p>
+    {% endif %}
+    {% if not outcome %}
+    <div class="policy-dialog-actions">
+      <button type="button" class="button-secondary" autofocus data-policy-dialog-cancel>Cancel</button>
+      <form novalidate hx-post="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/runtime/confirm" hx-target="#policy-review" hx-swap="innerHTML">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="expected_config_digest" value="{{ expected_digest }}">
+        <input type="hidden" name="editor_profile" value="{{ selected_profile or 'current' }}">
+        <input type="hidden" name="editor_fleet_rev" value="{{ fleet_revision }}">
+        <input type="hidden" name="editor_token" value="{{ review_token }}">
+        <input type="hidden" name="desired_config_yaml" value="{{ desired_yaml }}">
+        <button type="submit" class="button-primary">Confirm &amp; Apply</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="policy-dialog-actions">
+      {% if outcome == 'applied' %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Done</a>{% else %}<button type="button" class="button-secondary" data-policy-dialog-cancel>Close</button>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</dialog>

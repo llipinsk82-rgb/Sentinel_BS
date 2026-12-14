@@ -263,7 +263,7 @@ def test_policy_mode_off_has_read_only_canonical_config_and_no_mutation_routes(t
     page = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert page.status_code == 200
     assert "Policy Manager is disabled" in page.text
-    assert "Review changes" not in page.text
+    assert "Save config" not in page.text
     assert 'name="desired_config_yaml"' not in page.text
     assert "View config" in page.text
 
@@ -298,9 +298,9 @@ def test_edit_config_is_one_yaml_surface_with_review_and_cancel(tmp_path):
     assert response.text.count('name="desired_config_yaml"') == 1
     assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
     assert "<img src=x onerror=alert(1)>" not in response.text
-    assert "Review changes" in response.text
+    assert "Save config" in response.text
     assert "Cancel" in response.text
-    assert "Review validates the full YAML before apply." in response.text
+    assert "Save opens a review of the proposed changes" in response.text
     assert 'data-config-yaml' in response.text
     assert 'class="config-meta"' not in response.text
 
@@ -315,7 +315,7 @@ def test_legacy_host_is_visible_but_read_only_with_reason(tmp_path):
     assert response.status_code == 200
     assert "Read only" in response.text
     assert "Agent does not support policy_manager_v1" in response.text
-    assert "Review changes" not in response.text
+    assert "Save config" not in response.text
 
 
 def test_review_requires_owner_exact_origin_and_csrf(tmp_path):
@@ -557,7 +557,7 @@ def test_active_policy_incident_blocks_forged_review_post(tmp_path):
     page = client.get(f"/policy/{HOST_ID}/commands")
     assert page.status_code == 200
     assert "Active policy apply is unresolved" in page.text
-    assert "Review changes" not in page.text
+    assert "Save config" not in page.text
 
     response = client.post(
         f"/policy/{HOST_ID}/review",
@@ -1087,7 +1087,7 @@ def test_canonical_config_page_uses_simple_host_config_shell(tmp_path):
     assert "← Back to host" in page.text
     assert f'href="/hosts/{HOST_ID}"' in page.text
     assert "Edit config — Alpha" in page.text
-    assert "Review validates the full YAML before apply." in page.text
+    assert "Save opens a review of the proposed changes" in page.text
     assert "Policy version" not in page.text
     assert 'name="desired_config_yaml"' in page.text
     assert "Overview" not in page.text
@@ -1115,7 +1115,7 @@ def test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface(tmp_path)
     assert edit.status_code == 200
     assert "Edit config — Alpha" in edit.text
     assert edit.text.count('name="desired_config_yaml"') == 1
-    assert "Review changes" in edit.text
+    assert "Save config" in edit.text
     assert "Cancel" in edit.text
     assert "allowed_commands:" in edit.text
     assert "# COMMANDS" not in edit.text
@@ -1146,7 +1146,7 @@ def test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml(tmp_pat
     assert "allowed_commands:" in view.text
     assert "editing requires root-attested" in view.text
     assert 'name="desired_config_yaml"' not in edit.text
-    assert "Review changes" not in edit.text
+    assert "Save config" not in edit.text
 
     legacy, _ = _client(
         tmp_path,

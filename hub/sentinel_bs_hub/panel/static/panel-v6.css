@@ -521,3 +521,20 @@ a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,t
   .v6-fleet-facts {grid-template-columns:minmax(0,1fr)}
   .v6-fleet-rollout-body form,.v6-fleet-rollout-body label,.v6-fleet-rollout-body input:not([type=hidden]),.v6-fleet-rollout-body button {width:100%}
 }
+
+/* S8 unified configuration editor. */
+.v6-editor-profile-row {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.v6-editor-profile-row label {font-size:.75rem;color:#b3ccd8;font-weight:650}
+.v6-editor-profile-row select {min-height:34px;min-width:200px;max-width:100%;padding:6px 9px;border:1px solid #365365;border-radius:7px;background:#08141d;color:#d9e9ee;font:inherit}
+.v6-editor-hint {margin:0;font-size:.73rem}
+.v6-fleet-config-info {margin:12px 0;padding:10px 14px;border:1px solid #304959;border-radius:8px;background:#10212d;font-size:.77rem}
+.v6-fleet-config-info>summary {font-weight:650}
+.v6-fleet-config-info .v6-fleet-facts {margin-top:10px}
+.v6-fleet-config-info pre {max-height:180px;overflow:auto}
+.policy-dialog.v6-editor-review {max-width:840px;max-height:calc(100dvh - 40px);overflow:auto}
+.v6-editor-review .policy-dialog-card>h2 {font-size:1rem;margin:0 0 8px}
+.v6-editor-review .policy-review {border:0;background:none;padding:0}
+.v6-editor-review .policy-diff-list {max-height:44vh;overflow:auto}
+.v6-editor-review .policy-dialog-actions {position:sticky;bottom:0;background:#141a22;padding:10px 0 0}
+.v6-editor-diff {font-size:.76rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+@media(max-width:520px) {.v6-editor-profile-row select {width:100%}.v6-editor-profile-row button {width:100%}}

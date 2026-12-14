@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import asyncio
 import logging
 import secrets
@@ -16,13 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
-from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path
+from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path, sha256_digest
 from sentinel_bs_shared.release_runtime import running_release_id
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
-from ..fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides
+from ..fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides, compile_config
 from ..host_update import HostUpdateError, prepare_host_update, package_download
 from ..fleet_update import FleetUpdateError, FleetUpdateItem
 from ..update_verification import verify_update
@@ -59,7 +60,12 @@ from .operations import (
     verify_operations_csrf,
 )
 from sentinel_bs_shared.protocol import WindowsRuntimeConfigV1, WindowsManagedRuntimeConfigV1
-from sentinel_bs_shared.windows_config import parse_windows_config_yaml
+from sentinel_bs_shared.windows_config import parse_windows_config_yaml, render_windows_config_yaml, windows_config_digest
+
+from .editor_review import (
+    complete_windows_draft, editor_diff, editor_profile_templates,
+    editor_token, full_config_overrides, verify_editor_token,
+)
 
 from .policy_views import (
     POLICY_DOMAINS,
@@ -1760,6 +1766,21 @@ def build_panel_app(
             if snapshot.config is not None
             else ""
         )
+        editor_profiles = []
+        editor_profile_unavailable = None
+        if snapshot.editable and fleet_mutable:
+            if snapshot.runtime_config_unattested:
+                sessions = getattr(getattr(backend, "service", None), "sessions", None)
+                if windows_config and sessions is not None and all(
+                    sessions.supports(host_id, feature) for feature in (
+                        "windows_managed_config_v1", "runtime_config_read_v1", "runtime_config_save_v1",
+                    )
+                ):
+                    editor_profiles = editor_profile_templates("windows")
+                else:
+                    editor_profile_unavailable = "Managed profiles require a compatible agent. Current configuration can still be reviewed."
+            elif fleet_platform == "linux":
+                editor_profiles = editor_profile_templates("linux")
         config_summary = (
             build_config_summary(snapshot.config)
             if snapshot.config is not None and not windows_config
@@ -1774,6 +1795,8 @@ def build_panel_app(
                 if fleet_state and fleet_state.overrides.model_dump(exclude_none=True) else ""
             ),
             "windows_config": windows_config,
+            "editor_profiles": editor_profiles,
+            "editor_profile_unavailable": editor_profile_unavailable,
             "host": host,
             "snapshot": snapshot,
             "editing": editing,
@@ -1925,6 +1948,57 @@ def build_panel_app(
             status_code=307,
         )
 
+    def _editor_profile_choice(host_id, fields, snapshot, *, allow_profiles):
+        fleet = app.state.fleet_config_service
+        state = fleet.get_state(host_id) if fleet is not None else None
+        revision = state.desired_revision if state is not None else 0
+        requested = _one_field(fields, "editor_profile")
+        host = _find_host(registry.public_hosts(), host_id)
+        platform = _fleet_platform_for_host(host) if host is not None else None
+        if requested == "current":
+            profile = state.profile if state is not None and state.platform == platform and allow_profiles else None
+        else:
+            if not allow_profiles or fleet is None or platform is None:
+                raise HTTPException(status_code=409, detail="Managed profiles require a compatible agent")
+            profile = requested
+        if profile is not None:
+            try:
+                compile_config(profile, platform)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid profile for host platform") from None
+        return profile, revision, platform
+
+    async def _record_editor_profile(host_id, actor, profile, revision, platform, config):
+        """Record the exact verified config, not an unconfirmed draft."""
+        fleet = app.state.fleet_config_service
+        if profile is None or fleet is None:
+            return None
+        try:
+            previous = fleet.get_state(host_id)
+            if previous.desired_revision != revision:
+                return "Host applied; profile assignment changed concurrently and was not overwritten."
+            overrides = full_config_overrides(config)
+            if compile_config(profile, platform, overrides) != config:
+                return "Host applied; profile compilation could not reproduce the verified configuration."
+            state = fleet.assign(host_id, profile, platform, overrides)
+            event_id = secrets.token_hex(16)
+            audit.append(AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(), actor=actor, host_id=host_id,
+                operation="fleet_config_assign", args_summary={
+                    "profile": state.profile, "platform": state.platform,
+                    "desired_revision": state.desired_revision, "desired_digest": state.desired_digest,
+                    "status": state.status,
+                    "semantic_config_changed": previous.desired_digest != state.desired_digest,
+                }, job_id=event_id, result="assigned", duration_ms=0, correlation_id=event_id,
+            ))
+            verified = await fleet.reconcile(host_id)
+            if verified.status == "in_sync":
+                return f"Profile {profile} ? desired/effective revision {verified.effective_revision} verified."
+            return "Host applied; profile recorded but effective revision is not verified."
+        except Exception:
+            logger.warning("Verified editor apply could not reconcile fleet profile")
+            return "Host applied; fleet profile assignment or verification requires attention."
+
     if app.state.policy_security.mode == "enabled":
 
         @app.post("/policy/{host_id}/ack")
@@ -1974,6 +2048,18 @@ def build_panel_app(
             full_config_yaml = "desired_config_yaml" in fields
             full_config_json = "desired_config_json" in fields
             full_config_review = full_config_yaml or full_config_json
+            unified_editor = fields.get("editor_mode") == ["unified"]
+            editor_profile = None
+            editor_fleet_rev = 0
+            if unified_editor:
+                if not full_config_yaml or snapshot.runtime_config_unattested:
+                    raise HTTPException(status_code=409, detail="Full root-attested config review required")
+                expected = _one_field(fields, "expected_config_digest")
+                if snapshot.config_digest is None or expected != snapshot.config_digest:
+                    raise HTTPException(status_code=409, detail="Config changed on host; reload before reviewing")
+                editor_profile, editor_fleet_rev, _ = _editor_profile_choice(
+                    host_id, fields, snapshot, allow_profiles=True,
+                )
             try:
                 if full_config_yaml:
                     raw_config = _one_field(fields, "desired_config_yaml")
@@ -2014,6 +2100,14 @@ def build_panel_app(
                     detail="policy not compatible with supported rollback target",
                 ) from exc
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
+            review_token = None
+            if unified_editor:
+                if review.base_config_digest != expected:
+                    raise HTTPException(status_code=409, detail="Config changed during review; reload")
+                review_token = editor_token(app.state.policy_security.csrf_secret, [
+                    "policy", actor, host_id, review.review_id, review.desired_config_digest,
+                    editor_profile or "", editor_fleet_rev,
+                ])
             return _TEMPLATES.TemplateResponse(
                 request,
                 "partials/policy_review.html",
@@ -2021,8 +2115,144 @@ def build_panel_app(
                     "review": review,
                     "apply_state": None,
                     "csrf_token": token,
+                    "unified_editor": unified_editor,
+                    "editor_profile": editor_profile,
+                    "editor_fleet_rev": editor_fleet_rev,
+                    "editor_token": review_token,
                 },
             )
+
+        def _editor_validation(request, message, *, path=None, status=422):
+            return _TEMPLATES.TemplateResponse(
+                request, "partials/config_validation.html",
+                {"error_message": message, "error_path": path}, status_code=status,
+                headers={"HX-Retarget": "#config-validation", "HX-Reswap": "innerHTML"},
+            )
+
+        async def _runtime_editor_inputs(request, host_id, fields):
+            backend = app.state.policy_backend
+            if backend is None or _find_host(registry.public_hosts(), host_id) is None:
+                raise HTTPException(status_code=404, detail="Config unavailable")
+            snapshot = await backend.snapshot(host_id, allow_runtime_config=True)
+            if not snapshot.editable or not snapshot.runtime_config_unattested or snapshot.config is None:
+                raise HTTPException(status_code=409, detail="Runtime configuration cannot be edited")
+            expected = _one_field(fields, "expected_config_digest")
+            if snapshot.config_digest is None or expected != snapshot.config_digest:
+                raise HTTPException(status_code=409, detail="Config changed on host; reload before reviewing")
+            sessions = getattr(getattr(backend, "service", None), "sessions", None)
+            if sessions is None:
+                raise HTTPException(status_code=503, detail="Config save unavailable")
+            raw = _one_field(fields, "desired_config_yaml").replace("\r\n", "\n").replace("\r", "\n")
+            windows = isinstance(snapshot.config, WindowsRuntimeConfigV1)
+            if windows:
+                typed = sessions.supports(host_id, "windows_managed_config_v1")
+                can_assign = typed and all(sessions.supports(host_id, feature) for feature in (
+                    "runtime_config_read_v1", "runtime_config_save_v1",
+                ))
+                active, desired = complete_windows_draft(raw, snapshot.config.yaml_text)
+                if typed:
+                    transport = WindowsManagedRuntimeConfigV1(config=desired)
+                    target_digest = windows_config_digest(render_windows_config_yaml(desired))
+                else:
+                    transport = WindowsRuntimeConfigV1(yaml_text=raw)
+                    target_digest = windows_config_digest(raw)
+            else:
+                can_assign = False
+                active = snapshot.config
+                desired = parse_config_yaml(raw)
+                transport = desired
+                target_digest = sha256_digest(desired)
+            profile, revision, platform = _editor_profile_choice(
+                host_id, fields, snapshot, allow_profiles=can_assign,
+            )
+            return snapshot, sessions, raw, desired, transport, expected, target_digest, profile, revision, platform, editor_diff(active, desired)
+
+        def _runtime_editor_binding(actor, host_id, expected, raw, profile, revision):
+            return ["runtime", actor, host_id, expected, hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                    profile or "", revision]
+
+        @app.post("/hosts/{host_id}/config/runtime/review", response_class=HTMLResponse)
+        async def runtime_editor_review(request: Request, host_id: str):
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            try:
+                snapshot, sessions, raw, desired, transport, expected, target, profile, revision, platform, diff = await _runtime_editor_inputs(request, host_id, fields)
+            except ConfigEditorError as exc:
+                return _editor_validation(request, exc.public_message, path=exc.path)
+            except (ValidationError, ValueError, yaml.YAMLError, RecursionError):
+                return _editor_validation(request, "Invalid configuration")
+            except HTTPException as exc:
+                if exc.status_code in (409, 422, 503):
+                    return _editor_validation(request, exc.detail, status=exc.status_code)
+                raise
+            review_token = editor_token(app.state.policy_security.csrf_secret,
+                                        _runtime_editor_binding(actor, host_id, expected, raw, profile, revision))
+            return _TEMPLATES.TemplateResponse(request, "partials/editor_runtime_review.html", {
+                "snapshot": snapshot, "selected_profile": profile, "fleet_revision": revision,
+                "expected_digest": expected, "desired_yaml": raw, "diff": diff,
+                "rewrite_required": target != expected,
+                "csrf_token": issue_csrf_token(app.state.policy_security, _request_subject(request)),
+                "review_token": review_token,
+            })
+
+        @app.post("/hosts/{host_id}/config/runtime/confirm", response_class=HTMLResponse)
+        async def runtime_editor_confirm(request: Request, host_id: str):
+            fields = await _urlencoded_fields(request)
+            actor = _mutation_actor(request, fields, app.state.policy_security)
+            try:
+                snapshot, sessions, raw, desired, transport, expected, target, profile, revision, platform, diff = await _runtime_editor_inputs(request, host_id, fields)
+            except ConfigEditorError as exc:
+                return _editor_validation(request, exc.public_message, path=exc.path)
+            except (ValidationError, ValueError, yaml.YAMLError, RecursionError):
+                return _editor_validation(request, "Invalid configuration")
+            except HTTPException as exc:
+                if exc.status_code in (409, 422, 503):
+                    return _editor_validation(request, exc.detail, status=exc.status_code)
+                raise
+            if _one_field(fields, "editor_fleet_rev") != str(revision) or not verify_editor_token(
+                app.state.policy_security.csrf_secret, _one_field(fields, "editor_token"),
+                _runtime_editor_binding(actor, host_id, expected, raw, profile, revision),
+            ):
+                return _editor_validation(request, "Review expired or changed; review again", status=409)
+            outcome = "unknown"
+            message = "The active configuration could not be verified; inspect the host before retrying."
+            observed = None
+            try:
+                result = None
+                if target != expected:
+                    result = await sessions.save_runtime_config(host_id, expected_config_digest=expected, config=transport)
+                backend = app.state.policy_backend
+                observed = await backend.snapshot(host_id, allow_runtime_config=True)
+                if result is not None and result.status == "conflict":
+                    outcome = "conflict"
+                    message = "Host configuration changed. No reviewed write was accepted."
+                elif result is not None and result.status != "saved":
+                    outcome = "failed"
+                    message = ("Host rejected the change; previous configuration verified unchanged."
+                               if observed.config_digest == expected
+                               else "Host rejected the change; previous configuration could not be verified.")
+                elif observed.config_digest == target:
+                    outcome = "applied"
+                    message = ("Fresh host observation matches the reviewed configuration."
+                               if result is not None else "Active configuration verified; no host write needed.")
+            except (SessionUnavailable, TimeoutError, asyncio.TimeoutError, PolicyControlUnavailable):
+                pass
+            if outcome == "applied" and profile is not None:
+                assignment = await _record_editor_profile(host_id, actor, profile, revision, platform, desired)
+                if assignment:
+                    message += " " + assignment
+            event_id = secrets.token_hex(16)
+            audit.append(AuditEvent(
+                timestamp=datetime.now(UTC).isoformat(), actor=actor, host_id=host_id,
+                operation="runtime_config_editor_apply", args_summary={
+                    "base_digest": expected, "desired_digest": target,
+                    "profile": profile, "result": outcome,
+                }, job_id=event_id, result=outcome, duration_ms=0, correlation_id=event_id,
+            ))
+            return _TEMPLATES.TemplateResponse(request, "partials/editor_runtime_review.html", {
+                "snapshot": observed or snapshot, "selected_profile": profile, "diff": diff,
+                "outcome": outcome, "message": message,
+            })
 
         @app.post("/hosts/{host_id}/config/save", response_class=HTMLResponse)
         async def runtime_config_save(request: Request, host_id: str):
@@ -2114,6 +2344,32 @@ def build_panel_app(
             review = await backend.get_review(review_id)
             if review is None or review.host_id != host_id:
                 raise HTTPException(status_code=404, detail="unknown policy review")
+            unified_editor = fields.get("editor_mode") == ["unified"]
+            editor_profile = None
+            editor_fleet_rev = 0
+            editor_platform = None
+            editor_config = None
+            if unified_editor:
+                editor_profile, editor_fleet_rev, editor_platform = _editor_profile_choice(
+                    host_id, fields, snapshot, allow_profiles=True,
+                )
+                if _one_field(fields, "editor_fleet_rev") != str(editor_fleet_rev) or not verify_editor_token(
+                    app.state.policy_security.csrf_secret, _one_field(fields, "editor_token"),
+                    ["policy", actor, host_id, review.review_id, review.desired_config_digest,
+                     editor_profile or "", editor_fleet_rev],
+                ):
+                    raise HTTPException(status_code=409, detail="Review expired or changed; review again")
+                if editor_profile is not None:
+                    fleet = app.state.fleet_config_service
+                    record = fleet.storage.get_policy_review(review_id)
+                    try:
+                        if record is None or record.host_id != host_id or not record.desired_config_json:
+                            raise ValueError("missing reviewed document")
+                        editor_config = AgentConfigV1.model_validate_json(record.desired_config_json)
+                        if sha256_digest(editor_config) != review.desired_config_digest:
+                            raise ValueError("reviewed document mismatch")
+                    except (ValidationError, ValueError):
+                        raise HTTPException(status_code=409, detail="Reviewed configuration is unavailable") from None
             confirmation = (
                 _one_field(fields, "confirmation", required=False)
                 if "confirmation" in fields
@@ -2145,6 +2401,14 @@ def build_panel_app(
                     except Exception:
                         # Reconciliation must never replace the signed apply result.
                         logger.warning("Fleet reconciliation unavailable after policy apply")
+            assignment_message = None
+            if unified_editor and editor_profile is not None and apply_state.status == "applied":
+                if apply_state.observed_config_digest == review.desired_config_digest:
+                    assignment_message = await _record_editor_profile(
+                        host_id, actor, editor_profile, editor_fleet_rev, editor_platform, editor_config,
+                    )
+                else:
+                    assignment_message = "Profile assignment withheld: applied digest not verified."
             token = issue_csrf_token(app.state.policy_security, _request_subject(request))
             return _TEMPLATES.TemplateResponse(
                 request,
@@ -2153,6 +2417,9 @@ def build_panel_app(
                     "review": review,
                     "apply_state": apply_state,
                     "csrf_token": token,
+                    "unified_editor": unified_editor,
+                    "editor_profile": editor_profile,
+                    "editor_assignment_message": assignment_message,
                 },
             )
 

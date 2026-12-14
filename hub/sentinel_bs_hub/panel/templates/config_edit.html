@@ -28,20 +28,29 @@
 </form>
 {% endif %}
 
-{% include "partials/fleet_config.html" %}
-
 {% if snapshot.config is none %}
 <section class="config-editor-shell"><p class="policy-empty">No authoritative config is available for this host.</p></section>
 {% elif snapshot.editable and csrf_token %}
 <section class="config-editor-shell v6-runtime-config" id="runtime-config">
-  <h2>Active runtime YAML</h2>
-  <p class="v6-runtime-warning">This is the full host configuration. For profile overrides, use Fleet desired state above. Do not paste a partial overrides document here.</p>
+  <h2>Configuration</h2>
   <form class="config-form" data-config-form data-dirty-config="false" novalidate
-        hx-post="{% if snapshot.runtime_config_unattested %}{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/save{% else %}{{ panel_base }}/policy/{{ snapshot.host_id }}/review{% endif %}"
+        hx-post="{% if snapshot.runtime_config_unattested %}{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/runtime/review{% else %}{{ panel_base }}/policy/{{ snapshot.host_id }}/review{% endif %}"
         hx-target="#policy-review" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% if snapshot.runtime_config_unattested %}<input type="hidden" name="expected_config_digest" value="{{ snapshot.config_digest }}">{% endif %}
-    <p class="muted">{% if snapshot.runtime_config_unattested %}Save validates the full YAML on the host and creates a backup before writing.{% else %}Review validates the full YAML before apply.{% endif %}</p>
+    <input type="hidden" name="expected_config_digest" value="{{ snapshot.config_digest }}">
+    <input type="hidden" name="editor_mode" value="unified">
+    <p class="muted">Edit the full YAML. Save opens a review of the proposed changes; nothing is written until you confirm.</p>
+    <div class="v6-editor-profile-row">
+      <label for="editor-profile">Configuration profile</label>
+      <select id="editor-profile" name="editor_profile" data-editor-profile>
+        <option value="current">Current configuration{% if fleet_state and fleet_state.profile %} ({{ fleet_state.profile }}){% endif %}</option>
+        {% for item in editor_profiles %}
+        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}">{{ item.name }}</option>
+        {% endfor %}
+      </select>
+      {% if editor_profiles %}<button type="button" class="button-secondary" data-editor-current>Use current YAML</button>{% endif %}
+    </div>
+    {% if editor_profiles %}<p class="muted v6-editor-hint">Selecting a profile loads its defaults. Use current YAML to keep all existing host settings under the selected profile. Review shows exactly what will change.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
     <label class="config-editor-label" for="config-yaml">YAML</label>
     <textarea id="config-yaml" class="config-yaml resize-none" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
     <div id="config-validation" class="config-validation" aria-live="polite"></div>
@@ -49,7 +58,7 @@
       <span class="muted" data-dirty-count>Current config loaded</span>
       <div>
         <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">Cancel</a>
-        <button type="submit" class="button-primary">{% if snapshot.runtime_config_unattested %}Save config{% else %}Review changes{% endif %}</button>
+        <button type="submit" class="button-primary">Save config</button>
       </div>
     </div>
   </form>
@@ -58,6 +67,20 @@
 <section class="config-editor-shell config-editor-readonly">
   <p class="policy-empty">This config is read only.</p>
 </section>
+{% endif %}
+
+{% if fleet_state %}
+<details class="v6-fleet-config-info">
+  <summary>Fleet desired state ? {% if fleet_state.profile %}{{ fleet_state.profile }} ? {{ fleet_state.status }}{% else %}Unassigned{% endif %}</summary>
+  <dl class="v6-fleet-facts">
+    <div><dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd></div>
+    <div><dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd></div>
+    <div><dt>Effective revision</dt><dd>{{ fleet_state.effective_revision if fleet_state.effective_revision is not none else 'Not verified' }}</dd></div>
+    <div><dt>Status</dt><dd>{{ fleet_state.status }}</dd></div>
+    <div class="v6-fleet-digest"><dt>Desired digest</dt><dd><code>{{ fleet_state.desired_digest or 'Unassigned' }}</code></dd></div>
+  </dl>
+  {% if fleet_overrides_yaml %}<details><summary>Stored overrides (read only)</summary><pre>{{ fleet_overrides_yaml }}</pre></details>{% endif %}
+</details>
 {% endif %}
 
 <div id="policy-review" class="policy-review-slot" aria-live="polite"></div>

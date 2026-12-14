@@ -11,42 +11,9 @@
       <div><dt>Drift / status</dt><dd>{{ fleet_state.status }}</dd></div>
       <div class="v6-fleet-digest"><dt>Desired digest</dt><dd><code>{{ fleet_state.desired_digest or 'Unassigned' }}</code></dd></div>
     </dl>
-    {% if fleet_csrf_token and editing %}
-    <form class="v6-fleet-form" method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet">
-      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
-      <label for="fleet-profile">Logical profile</label>
-      <select id="fleet-profile" name="profile">
-        {% for profile in ['admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin'] %}
-        <option value="{{ profile }}"{% if fleet_state.profile == profile %} selected{% endif %}{% if fleet_platform == 'windows' and profile.startswith('proxmox-') %} disabled{% endif %}>{{ profile }}</option>
-        {% endfor %}
-      </select>
-      <label for="fleet-overrides">Overrides YAML (complete section replacements; empty means no overrides)</label>
-      <textarea id="fleet-overrides" class="config-yaml v6-fleet-overrides" name="overrides_yaml" rows="6" spellcheck="false">{{ fleet_overrides_yaml }}</textarea>
-      <div class="v6-fleet-form-actions">
-        <p class="muted">Saving desired state records the profile and overrides in Hub; it does not apply them to the host.</p>
-        <button type="submit" class="button-primary">Save desired state</button>
-      </div>
-    </form>
-    {% if fleet_state.profile and fleet_state.platform == 'windows' %}
-    <form class="v6-fleet-apply" method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/apply">
-      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
-      <p class="muted">Apply the saved desired state to the Windows host.</p>
-      <button type="submit" class="button-secondary">Apply saved desired state</button>
-    </form>
-    {% endif %}
-    {% if fleet_state.profile and fleet_state.platform == 'linux' %}
-    <form class="v6-fleet-apply" method="post" action="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review"
-          hx-post="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/fleet/review" hx-target="#policy-review" hx-swap="innerHTML">
-      <input type="hidden" name="csrf_token" value="{{ fleet_csrf_token }}">
-      <p class="muted">Review the saved desired state before applying it to the Linux host.</p>
-      <button type="submit" class="button-secondary">Review saved desired state</button>
-    </form>
-    {% endif %}
-    {% else %}
     <h3>Overrides</h3>
     <pre class="config-yaml config-yaml-readonly v6-fleet-overrides-preview">{{ fleet_overrides_yaml or 'No overrides' }}</pre>
-    {% if fleet_csrf_token %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit#fleet-config">Edit desired state</a>{% endif %}
-    {% endif %}
+    {% if fleet_csrf_token %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit configuration</a>{% endif %}
   </div>
 </section>
 {% endif %}
