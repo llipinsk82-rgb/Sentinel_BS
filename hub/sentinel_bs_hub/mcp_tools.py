@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import re
 from typing import Any
@@ -455,11 +455,18 @@ class MCPToolService:
         if history:
             try:
                 started_at = datetime.fromisoformat(str(history[0]["recorded_at"]))
-            except (KeyError, TypeError, ValueError):
+                # The first retained sample may be well into a long job.
+                offset = history[0].get("execution_ms")
+                if isinstance(offset, int) and offset >= 0:
+                    started_at -= timedelta(milliseconds=offset)
+                elif history[0].get("sequence", 1) > 1:
+                    started_at = None
+            except (KeyError, TypeError, ValueError, OverflowError):
                 started_at = None
         if started_at is not None and started_at.tzinfo is None:
             started_at = started_at.replace(tzinfo=UTC)
         if started_at is not None:
+            started_at = max(started_at, job.created_at)
             queue_wait_ms = max(0, int((started_at - job.created_at).total_seconds() * 1000))
         elif job.status.value in {"queued", "dispatched"}:
             queue_wait_ms = max(0, int((now - job.created_at).total_seconds() * 1000))
@@ -488,9 +495,29 @@ class MCPToolService:
             live_state = "waiting"
         else:
             live_state = "active"
+        metrics = progress or {}
+        elapsed_ms = metrics.get("execution_ms")
+        if live_state == "finished" and job.duration_ms is not None:
+            elapsed_ms = job.duration_ms
+        stage = metrics.get("stage") or ""
+        item = stage.removeprefix("copy:") if stage.startswith("copy:") else None
+        # Common job units: seconds, bytes and bytes per second. Keep the
+        # original progress samples and millisecond fields for existing clients.
         result.update(
             {
                 "found": True,
+                "started_at": self._json_value(started_at) if started_at else None,
+                "elapsed": elapsed_ms / 1000 if elapsed_ms is not None else None,
+                "heartbeat": metrics.get("recorded_at"),
+                "current_item": item or None,
+                "current": metrics.get("bytes_done"),
+                "total": metrics.get("bytes_total"),
+                "bytes_done": metrics.get("bytes_done"),
+                "bytes_total": metrics.get("bytes_total"),
+                "percent": metrics.get("percent"),
+                "speed": metrics.get("speed_bps"),
+                "eta": metrics.get("eta_seconds"),
+                "error": result.get("error_code"),
                 "live_state": live_state,
                 "queue_wait_ms": queue_wait_ms,
                 "execution_ms": (

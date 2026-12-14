@@ -236,6 +236,22 @@ async def test_broker_progress_job_get_and_cancel_flow(tmp_path):
     assert current["progress"]["stage"] == "download"
     assert current["progress"]["bytes_done"] == 25
     assert current["execution_ms"] == 2500
+    assert current["elapsed"] == 2.5
+    assert current["current"] == current["bytes_done"] == 25
+    assert current["total"] == current["bytes_total"] == 100
+    assert current["percent"] == 25
+    assert current["speed"] == 10 and current["eta"] == 7.5
+    assert current["heartbeat"] == current["last_activity_at"]
+    assert current["started_at"] and current["current_item"] is None
+    recent = dict(current["progress"], sequence=95, stage="copy:file.bin", execution_ms=0)
+    recent["recorded_at"] = (job.created_at + timedelta(seconds=90)).isoformat()
+    recent["execution_ms"] = 87000
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(broker, "progress_history", lambda *a, **kw: [recent])
+        bounded = service.job_get(job.job_id)
+        assert bounded["current_item"] == "file.bin"
+        assert bounded["queue_wait_ms"] == 3000
+        assert bounded["elapsed"] == 87
     assert current["queue_wait_ms"] is not None
 
     cancelled = await service.job_cancel(job.job_id)
@@ -425,6 +441,9 @@ def test_job_get_waiting_job_reports_queue_time_without_fake_progress(tmp_path):
     assert current["queue_wait_ms"] >= 0
     assert current["progress"] is None
     assert current["execution_ms"] is None
+    for key in ("elapsed", "heartbeat", "current_item", "started_at", "current",
+                "total", "bytes_done", "bytes_total", "percent", "speed", "eta"):
+        assert current[key] is None
 
 
 def test_failed_job_keeps_progress_history_and_final_diagnostics(tmp_path):
@@ -480,7 +499,7 @@ def test_failed_job_keeps_progress_history_and_final_diagnostics(tmp_path):
     assert current["live_state"] == "finished"
     assert current["status"] == "failed"
     assert current["exit_code"] == 17
-    assert current["error_code"] == "exit_nonzero"
+    assert current["error_code"] == current["error"] == "exit_nonzero"
     assert current["progress_history"][-1]["stage"] == "install"
 
 
