@@ -94,7 +94,7 @@
   document.body.addEventListener('change', (event) => {
     if (event.target.matches('[data-editor-profile]') && editorYaml) {
       const option = event.target.options[event.target.selectedIndex];
-      editorYaml.value = option.value === 'current' ? initialEditorYaml : option.getAttribute('data-editor-yaml') || initialEditorYaml;
+      editorYaml.value = (option.value === 'current' || option.value === 'custom') ? initialEditorYaml : option.getAttribute('data-editor-yaml') || initialEditorYaml;
     }
     markConfigDirty(event.target);
   });

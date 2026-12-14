@@ -137,7 +137,7 @@ def test_single_windows_editor_preserves_current_config_when_assigning_profile(t
     assert "Applied and verified" in response.text
     assert sessions.writes == 0 and sessions.raw == original
     state = fleet.get_state(HOST_ID)
-    assert state.profile == "admin" and state.status == "in_sync"
+    assert state.profile == "routine-admin" and state.status == "in_sync"
     assert state.desired_config == parse_windows_config_yaml(original)
     assert state.desired_revision == state.effective_revision
 
@@ -200,3 +200,49 @@ def test_linux_signed_review_opens_modal_and_confirms_existing_policy(tmp_path):
     result = client.post(f"/policy/{HOST_ID}/apply", headers=ORIGIN, data=fields)
     assert result.status_code == 200 and "Configuration result" in result.text
     assert len(backend.apply_calls) == 1
+
+def test_two_profiles_platform_specific_and_legacy_unchanged():
+    from sentinel_bs_hub.panel.editor_review import editor_profile_templates, editor_profile_key
+    from sentinel_bs_hub.fleet_config import compile_config
+    for platform, proxmox in [("windows", False), ("linux", False), ("linux", True)]:
+        assert [x["name"] for x in editor_profile_templates(platform, proxmox=proxmox)] == ["admin", "superuser"]
+        admin = compile_config(editor_profile_key("admin", platform, proxmox=proxmox), platform)
+        elevated = compile_config(editor_profile_key("superuser", platform, proxmox=proxmox), platform)
+        assert admin != elevated
+        def names(config):
+            return {r if isinstance(r, str) else r.command for r in config.allowed_commands}
+        assert not names(admin) & {"bash", "sudo", "powershell.exe", "cmd.exe"}
+        assert names(elevated) & {"bash", "powershell.exe"}
+        assert admin.features.lifecycle_update
+        if proxmox:
+            assert {"pct", "qm"} <= names(admin)
+            assert all(r.allowed_subcommands for r in admin.allowed_commands if r.command in ("pct", "qm"))
+        assert compile_config("custom", platform, full_config_overrides(elevated)) == elevated
+    assert compile_config("admin", "windows") == compile_config("super-admin", "windows")
+    assert compile_config("admin", "linux") == compile_config("super-admin", "linux")
+
+
+def test_custom_records_exact_current_config_and_legacy_profile_survives(tmp_path):
+    client, backend, fleet, sessions = make_app(tmp_path)
+    original = sessions.raw
+    current = parse_windows_config_yaml(original)
+    old = fleet.assign(HOST_ID, "admin", "windows", full_config_overrides(current))
+    # Existing assignments are not recompiled or changed on read.
+    assert fleet.get_state(HOST_ID).desired_digest == old.desired_digest
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
+    assert page.text.count('value="custom"') == 1
+    assert 'value="admin"' in page.text and 'value="superuser"' in page.text
+    assert 'value="super-admin"' not in page.text
+    # Old current requests preserve the recorded legacy profile through review.
+    review = runtime_review(client, backend, original, "current")
+    assert review.status_code == 200
+    assert confirm(client, Inputs(review.text).fields).status_code == 200
+    assert fleet.get_state(HOST_ID).profile == "admin"
+    review = runtime_review(client, backend, original, "custom")
+    assert review.status_code == 200 and sessions.writes == 0
+    result = confirm(client, Inputs(review.text).fields)
+    assert result.status_code == 200 and "Applied and verified" in result.text
+    state = fleet.get_state(HOST_ID)
+    assert state.profile == "custom" and state.status == "in_sync"
+    assert state.desired_config == current and state.desired_revision == old.desired_revision
+    assert sessions.writes == 0

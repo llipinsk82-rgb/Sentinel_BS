@@ -3,7 +3,8 @@
 Overrides replace only the named, complete sections below. None inherits the
 profile, empty command/path tuples clear grants, and section defaults are those
 of the shared V1 models. There is no recursive merge or command append syntax.
-Admin and super-admin deliberately share the existing full-administrator grants.
+Legacy admin and super-admin retain their original grants for compatibility.
+The simplified editor uses routine-admin and the corresponding platform variant.
 Windows desired state uses structural models and exact YAML digests. Windows
 apply/reconciliation uses authenticated typed runtime observations.
 
@@ -40,7 +41,8 @@ from .policy_control import (
 from .storage import SQLiteStorage
 from .sessions import AgentSessionRegistry, SessionUnavailable
 
-Profile = Literal['admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin']
+Profile = Literal['admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin',
+                  'routine-admin', 'proxmox-routine-admin', 'custom']
 Platform = Literal['linux', 'windows']
 DriftStatus = Literal['unassigned', 'pending', 'in_sync', 'drifted', 'apply_unknown']
 
@@ -70,7 +72,8 @@ class WindowsHostOverrides(BaseModel):
 
 def compile_config(profile: Profile, platform: Platform,
                    overrides: HostOverrides | WindowsHostOverrides | None = None) -> AgentConfigV1 | WindowsManagedConfigV1:
-    if profile not in {'admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin'}:
+    if profile not in {'admin', 'super-admin', 'proxmox-admin', 'proxmox-super-admin',
+                       'routine-admin', 'proxmox-routine-admin', 'custom'}:
         raise ValueError('unknown fleet profile')
     if platform not in {'linux', 'windows'}:
         raise ValueError('unknown fleet platform')
@@ -79,15 +82,54 @@ def compile_config(profile: Profile, platform: Platform,
     if platform == 'windows':
         if overrides is not None and not isinstance(overrides, WindowsHostOverrides):
             raise ValueError('Windows requires WindowsHostOverrides')
-        payload = WindowsManagedConfigV1.model_validate(_BUILTINS['windows']).model_dump(mode='json')
+        if profile == 'custom':
+            base = WindowsManagedConfigV1()
+        elif profile == 'routine-admin':
+            base = WindowsManagedConfigV1.model_validate({
+                **_BUILTINS['windows'],
+                'allowed_commands': [
+                    'hostname.exe', 'whoami.exe', 'systeminfo.exe', 'tasklist.exe',
+                    'driverquery.exe', 'netstat.exe',
+                    {'command': 'ipconfig.exe', 'allowed_argv': [[], ['/all']]},
+                ],
+                'file_ops': {'paths': [
+                    {'path': 'C:\\', 'access': 'r'},
+                    {'path': 'C:\\ProgramData\\SentinelBS\\workspace', 'access': 'rw'},
+                ]},
+                'features': {**_BUILTINS['windows']['features'], 'git': False, 'script_run': False},
+            })
+        else:
+            base = WindowsManagedConfigV1.model_validate(_BUILTINS['windows'])
+        payload = base.model_dump(mode='json')
         if overrides is not None:
             payload.update(overrides.model_dump(mode='json', exclude_none=True))
         return WindowsManagedConfigV1.model_validate(payload)
     if isinstance(overrides, WindowsHostOverrides):
         raise ValueError('Linux requires HostOverrides')
-    base = AgentConfigV1.model_validate(
-        _BUILTINS['proxmox' if profile == 'proxmox-admin' else platform]
-    )
+    if profile == 'custom':
+        base = AgentConfigV1()
+    elif profile in ('routine-admin', 'proxmox-routine-admin'):
+        bounded = {
+            **_BUILTINS['linux'],
+            'allowed_commands': ['hostname', 'uptime', 'free', 'df', 'id', 'ls',
+                                 'stat', 'ps', 'uname', 'whoami',
+                                 {'command': 'ip', 'allowed_subcommands': ['address show', 'route show', 'link show']},
+                                 {'command': 'journalctl', 'allowed_subcommands': ['--no-pager']}],
+            'file_ops': {'paths': [
+                {'path': '/var/log', 'access': 'r'},
+                {'path': '/etc/sentinel-bs/config.yaml', 'access': 'r'},
+                {'path': '/srv', 'access': 'rw'},
+            ]},
+        }
+        if profile == 'proxmox-routine-admin':
+            bounded['agent'] = _BUILTINS['proxmox']['agent']
+            bounded['allowed_commands'] += _BUILTINS['proxmox']['allowed_commands']
+            bounded['file_ops']['paths'] += [{'path': '/etc/pve', 'access': 'r'}]
+        base = AgentConfigV1.model_validate(bounded)
+    else:
+        base = AgentConfigV1.model_validate(
+            _BUILTINS['proxmox' if profile == 'proxmox-admin' else platform]
+        )
     payload = base.model_dump(mode='json')
     if profile == 'proxmox-super-admin':
         proxmox = AgentConfigV1.model_validate(_BUILTINS['proxmox'])

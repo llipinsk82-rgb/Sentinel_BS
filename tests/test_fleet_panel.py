@@ -21,7 +21,7 @@ from test_policy_panel_routes import (
 )
 
 
-def setup_panel(tmp_path, *, windows=False, os_name=None, enabled=True, subject='owner-sub', engine=True):
+def setup_panel(tmp_path, *, windows=False, os_name=None, enabled=True, subject='owner-sub', engine=True, label=None):
     storage = SQLiteStorage(tmp_path / 'fleet.db')
     storage.initialize()
     storage.create_host(HostRecord(HOST_ID, 'test.invalid', None, 'test', 'hash'))
@@ -31,6 +31,8 @@ def setup_panel(tmp_path, *, windows=False, os_name=None, enabled=True, subject=
     policy = SimpleNamespace(review_config=AsyncMock(return_value=backend.review_value), attest=AsyncMock())
     fleet = FleetConfigService(storage, policy if engine else None)
     hosts = _Registry().public_hosts()
+    if label is not None:
+        hosts[0]['label'] = label
     hosts[0]['telemetry'] = {'os_name': os_name if os_name is not None else ('Windows' if windows else 'Linux')}
     app = build_panel_app(registry=SimpleNamespace(public_hosts=lambda: hosts), jobs=_Jobs(),
         audit=audit, storage=storage, policy_security=_security(tmp_path, enabled=enabled),
@@ -248,3 +250,16 @@ def test_windows_apply_requires_owner_and_csrf(tmp_path, enabled, subject, csrf)
     assert response.status_code == 403
     fleet.apply_windows.assert_not_awaited()
     assert not audit.recent()
+
+@pytest.mark.parametrize("label,expect_proxmox", [("os2", False), ("proxmox", True)])
+def test_editor_chooses_host_specific_template_without_extra_options(tmp_path, label, expect_proxmox):
+    import yaml
+    client, fleet, backend, _ = setup_panel(tmp_path, label=label)
+    page = client.get(f'/hosts/{HOST_ID}/config/edit')
+    select = re.search(r'<select id="editor-profile"[^>]*>(.*?)</select>', page.text, re.S).group(1)
+    assert re.findall(r'<option value="([^"]+)"', select) == ["custom", "admin", "superuser"]
+    admin = yaml.safe_load(html.unescape(re.search(r'<option value="admin" data-editor-yaml="([^"]*)"', select, re.S).group(1)))
+    commands = {x if isinstance(x, str) else x['command'] for x in admin['allowed_commands']}
+    assert ("qm" in commands and "pct" in commands) == expect_proxmox
+    assert "bash" not in commands
+    assert fleet.get_state(HOST_ID).profile is None

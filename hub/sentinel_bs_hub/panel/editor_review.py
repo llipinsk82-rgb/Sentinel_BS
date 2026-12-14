@@ -38,13 +38,41 @@ def verify_editor_token(secret: bytes, token: str, binding: list,
         return False
 
 
-def editor_profile_templates(platform: str) -> list[dict[str, str]]:
-    names = ["admin", "super-admin"]
-    if platform == "linux":
-        names += ["proxmox-admin", "proxmox-super-admin"]
+def editor_profile_key(name: str, platform: str, *, proxmox: bool = False) -> str:
+    # Existing stored profile names remain valid for rollback/current configuration.
+    if name == "admin":
+        return "proxmox-routine-admin" if platform == "linux" and proxmox else "routine-admin"
+    if name == "superuser":
+        return "proxmox-super-admin" if platform == "linux" and proxmox else "super-admin"
+    if name == "custom":
+        return "custom"
+    # Confirm posts the already reviewed internal key. Bind it to the actual host kind.
+    if name in ("routine-admin", "proxmox-routine-admin"):
+        if name != editor_profile_key("admin", platform, proxmox=proxmox):
+            raise ValueError("profile does not match host kind")
+        return name
+    if name in ("super-admin", "proxmox-super-admin"):
+        if name != editor_profile_key("superuser", platform, proxmox=proxmox):
+            raise ValueError("profile does not match host kind")
+        return name
+    if name == "proxmox-admin" and platform == "linux" and proxmox:
+        return name
+    raise ValueError("unknown editor profile")
+
+
+def editor_profile_label(name: str | None) -> str:
+    if name in ("admin", "routine-admin", "proxmox-admin", "proxmox-routine-admin"):
+        return "Admin"
+    if name in ("super-admin", "proxmox-super-admin"):
+        return "Superuser"
+    return "Custom" if name == "custom" else "Unassigned"
+
+
+def editor_profile_templates(platform: str, *, proxmox: bool = False) -> list[dict[str, str]]:
     return [
-        {"name": name, "yaml": render_editor_config(compile_config(name, platform))}
-        for name in names
+        {"name": name, "label": label, "yaml": render_editor_config(
+            compile_config(editor_profile_key(name, platform, proxmox=proxmox), platform))}
+        for name, label in [("admin", "Admin"), ("superuser", "Superuser")]
     ]
 
 

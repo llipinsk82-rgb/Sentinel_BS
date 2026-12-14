@@ -65,6 +65,7 @@ from sentinel_bs_shared.windows_config import parse_windows_config_yaml, render_
 from .editor_review import (
     complete_windows_draft, editor_diff, editor_profile_templates,
     editor_token, full_config_overrides, verify_editor_token,
+    editor_profile_key, editor_profile_label,
 )
 
 from .policy_views import (
@@ -229,6 +230,11 @@ class PolicyPanelBackend(Protocol):
 def _request_subject(request: Request) -> str:
     value = request.scope.get("sentinel_bs.panel_subject")
     return value if isinstance(value, str) else ""
+
+
+def _editor_proxmox(host: dict[str, object] | None) -> bool:
+    return bool(host and _fleet_platform_for_host(host) == "linux"
+                and str(host.get("label") or "").casefold() == "proxmox")
 
 
 def _fleet_platform_for_host(host: dict[str, object]) -> str | None:
@@ -1780,7 +1786,7 @@ def build_panel_app(
                 else:
                     editor_profile_unavailable = "Managed profiles require a compatible agent. Current configuration can still be reviewed."
             elif fleet_platform == "linux":
-                editor_profiles = editor_profile_templates("linux")
+                editor_profiles = editor_profile_templates("linux", proxmox=_editor_proxmox(host))
         config_summary = (
             build_config_summary(snapshot.config)
             if snapshot.config is not None and not windows_config
@@ -1796,6 +1802,7 @@ def build_panel_app(
             ),
             "windows_config": windows_config,
             "editor_profiles": editor_profiles,
+            "editor_current_label": editor_profile_label(fleet_state.profile if fleet_state else None),
             "editor_profile_unavailable": editor_profile_unavailable,
             "host": host,
             "snapshot": snapshot,
@@ -1957,10 +1964,15 @@ def build_panel_app(
         platform = _fleet_platform_for_host(host) if host is not None else None
         if requested == "current":
             profile = state.profile if state is not None and state.platform == platform and allow_profiles else None
+        elif requested == "custom" and (not allow_profiles or fleet is None or platform is None):
+            profile = None
         else:
             if not allow_profiles or fleet is None or platform is None:
                 raise HTTPException(status_code=409, detail="Managed profiles require a compatible agent")
-            profile = requested
+            try:
+                profile = editor_profile_key(requested, platform, proxmox=_editor_proxmox(host))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid profile for host") from None
         if profile is not None:
             try:
                 compile_config(profile, platform)
@@ -1993,7 +2005,7 @@ def build_panel_app(
             ))
             verified = await fleet.reconcile(host_id)
             if verified.status == "in_sync":
-                return f"Profile {profile} ? desired/effective revision {verified.effective_revision} verified."
+                return f"Profile {editor_profile_label(profile)} - desired/effective revision {verified.effective_revision} verified."
             return "Host applied; profile recorded but effective revision is not verified."
         except Exception:
             logger.warning("Verified editor apply could not reconcile fleet profile")
@@ -2117,8 +2129,10 @@ def build_panel_app(
                     "csrf_token": token,
                     "unified_editor": unified_editor,
                     "editor_profile": editor_profile,
+                    "editor_display_profile": editor_profile_label(editor_profile) if editor_profile else "Custom",
                     "editor_fleet_rev": editor_fleet_rev,
                     "editor_token": review_token,
+                    "editor_requested": _one_field(fields, "editor_profile") if unified_editor else None,
                 },
             )
 
@@ -2188,7 +2202,8 @@ def build_panel_app(
             review_token = editor_token(app.state.policy_security.csrf_secret,
                                         _runtime_editor_binding(actor, host_id, expected, raw, profile, revision))
             return _TEMPLATES.TemplateResponse(request, "partials/editor_runtime_review.html", {
-                "snapshot": snapshot, "selected_profile": profile, "fleet_revision": revision,
+                "snapshot": snapshot, "selected_profile": profile, "editor_display_profile": editor_profile_label(profile) if profile else "Custom", "fleet_revision": revision,
+                "editor_requested": _one_field(fields, "editor_profile"),
                 "expected_digest": expected, "desired_yaml": raw, "diff": diff,
                 "rewrite_required": target != expected,
                 "csrf_token": issue_csrf_token(app.state.policy_security, _request_subject(request)),
@@ -2250,7 +2265,7 @@ def build_panel_app(
                 }, job_id=event_id, result=outcome, duration_ms=0, correlation_id=event_id,
             ))
             return _TEMPLATES.TemplateResponse(request, "partials/editor_runtime_review.html", {
-                "snapshot": observed or snapshot, "selected_profile": profile, "diff": diff,
+                "snapshot": observed or snapshot, "selected_profile": profile, "editor_display_profile": editor_profile_label(profile) if profile else "Custom", "diff": diff,
                 "outcome": outcome, "message": message,
             })
 
@@ -2419,6 +2434,7 @@ def build_panel_app(
                     "csrf_token": token,
                     "unified_editor": unified_editor,
                     "editor_profile": editor_profile,
+                    "editor_display_profile": editor_profile_label(editor_profile) if editor_profile else "Custom",
                     "editor_assignment_message": assignment_message,
                 },
             )

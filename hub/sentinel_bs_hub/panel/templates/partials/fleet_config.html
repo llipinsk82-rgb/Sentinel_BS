@@ -4,7 +4,7 @@
   <div class="v6-fleet-config-body">
     <p class="muted">Hub-owned profile and overrides, separate from the active runtime YAML.</p>
     <dl class="v6-fleet-facts">
-      <div><dt>Logical profile</dt><dd>{{ fleet_state.profile or 'Unassigned' }}</dd></div>
+      <div><dt>Logical profile</dt><dd>{{ editor_current_label or fleet_state.profile or 'Unassigned' }}</dd></div>
       <div><dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd></div>
       <div><dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd></div>
       <div><dt>Effective revision</dt><dd>{{ fleet_state.effective_revision if fleet_state.effective_revision is not none else 'Not verified' }}</dd></div>

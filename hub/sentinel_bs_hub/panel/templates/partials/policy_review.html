@@ -1,4 +1,4 @@
-{% if unified_editor %}<dialog class="policy-dialog v6-editor-review" data-policy-dialog aria-labelledby="editor-policy-title"><div class="policy-dialog-card"><h2 id="editor-policy-title">{% if apply_state %}Configuration result{% else %}Review configuration changes{% endif %}</h2>{% if editor_profile %}<p class="muted">Profile: {{ editor_profile }}</p>{% endif %}{% endif %}
+{% if unified_editor %}<dialog class="policy-dialog v6-editor-review" data-policy-dialog aria-labelledby="editor-policy-title"><div class="policy-dialog-card"><h2 id="editor-policy-title">{% if apply_state %}Configuration result{% else %}Review configuration changes{% endif %}</h2>{% if editor_profile %}<p class="muted">Profile: {{ editor_display_profile or editor_profile }}</p>{% endif %}{% endif %}
 <section class="policy-review" data-policy-state="{% if apply_state %}{{ apply_state.status }}{% else %}review{% endif %}">
 {% if apply_state %}
   {% if apply_state.status == 'applied' %}
@@ -48,7 +48,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="review_id" value="{{ review.review_id }}">
       <input type="hidden" name="editor_mode" value="unified">
-      <input type="hidden" name="editor_profile" value="{{ editor_profile or 'current' }}">
+      <input type="hidden" name="editor_profile" value="{{ editor_requested or 'current' }}">
       <input type="hidden" name="editor_fleet_rev" value="{{ editor_fleet_rev }}">
       <input type="hidden" name="editor_token" value="{{ editor_token }}">
       {% if review.risk != 'no_expansion' %}
@@ -89,7 +89,7 @@
   {% if apply_state.status == 'applied' %}
     <div class="policy-diff-list">
     {% for row in review.diff %}
-      <article class="policy-diff-row"><div><span class="status-pill">{{ row.domain }}</span><strong>{{ row.action }} ? {{ row.key }}</strong></div><div class="policy-diff-values"><span>{{ row.before }}</span><span>?</span><strong>{{ row.after }}</strong></div></article>
+      <article class="policy-diff-row"><div><span class="status-pill">{{ row.domain }}</span><strong>{{ row.action }} - {{ row.key }}</strong></div><div class="policy-diff-values"><span>{{ row.before }}</span><span>?</span><strong>{{ row.after }}</strong></div></article>
     {% else %}<p class="policy-empty">No semantic YAML changes.</p>{% endfor %}
     </div>
     <div class="policy-dialog-actions"><a class="button-link" href="{{ panel_base }}/hosts/{{ review.host_id }}/config/edit">Done</a></div>

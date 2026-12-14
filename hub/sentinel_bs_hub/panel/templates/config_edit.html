@@ -43,14 +43,14 @@
     <div class="v6-editor-profile-row">
       <label for="editor-profile">Configuration profile</label>
       <select id="editor-profile" name="editor_profile" data-editor-profile>
-        <option value="current">Current configuration{% if fleet_state and fleet_state.profile %} ({{ fleet_state.profile }}){% endif %}</option>
+        <option value="custom">Custom (current YAML)</option>
         {% for item in editor_profiles %}
-        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}">{{ item.name }}</option>
+        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}">{{ item.label }}</option>
         {% endfor %}
       </select>
       {% if editor_profiles %}<button type="button" class="button-secondary" data-editor-current>Use current YAML</button>{% endif %}
     </div>
-    {% if editor_profiles %}<p class="muted v6-editor-hint">Selecting a profile loads its defaults. Use current YAML to keep all existing host settings under the selected profile. Review shows exactly what will change.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
+    {% if editor_profiles %}<p class="muted v6-editor-hint">Admin loads routine grants; Superuser loads the elevated template. Custom keeps the current YAML. Use current YAML to retain existing host settings under a selected profile. Review shows all changes. Profiles are starting templates; the final YAML defines the actual grants.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
     <label class="config-editor-label" for="config-yaml">YAML</label>
     <textarea id="config-yaml" class="config-yaml resize-none" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
     <div id="config-validation" class="config-validation" aria-live="polite"></div>
@@ -71,7 +71,7 @@
 
 {% if fleet_state %}
 <details class="v6-fleet-config-info">
-  <summary>Fleet desired state ? {% if fleet_state.profile %}{{ fleet_state.profile }} ? {{ fleet_state.status }}{% else %}Unassigned{% endif %}</summary>
+  <summary>Fleet desired state - {% if fleet_state.profile %}{{ editor_current_label }} - {{ fleet_state.status }}{% else %}Unassigned{% endif %}</summary>
   <dl class="v6-fleet-facts">
     <div><dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd></div>
     <div><dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd></div>
