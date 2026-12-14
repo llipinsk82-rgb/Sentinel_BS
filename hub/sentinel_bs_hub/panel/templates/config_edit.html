@@ -28,10 +28,14 @@
 </form>
 {% endif %}
 
+{% include "partials/fleet_config.html" %}
+
 {% if snapshot.config is none %}
 <section class="config-editor-shell"><p class="policy-empty">No authoritative config is available for this host.</p></section>
 {% elif snapshot.editable and csrf_token %}
-<section class="config-editor-shell">
+<section class="config-editor-shell v6-runtime-config" id="runtime-config">
+  <h2>Active runtime YAML</h2>
+  <p class="v6-runtime-warning">This is the full host configuration. For profile overrides, use Fleet desired state above. Do not paste a partial overrides document here.</p>
   <form class="config-form" data-config-form data-dirty-config="false" novalidate
         hx-post="{% if snapshot.runtime_config_unattested %}{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/save{% else %}{{ panel_base }}/policy/{{ snapshot.host_id }}/review{% endif %}"
         hx-target="#policy-review" hx-swap="innerHTML">
@@ -55,8 +59,6 @@
   <p class="policy-empty">This config is read only.</p>
 </section>
 {% endif %}
-
-{% include "partials/fleet_config.html" %}
 
 <div id="policy-review" class="policy-review-slot" aria-live="polite"></div>
 {% if snapshot.editable and snapshot.rollback_source_review_id and csrf_token %}

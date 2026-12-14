@@ -365,3 +365,21 @@ def test_v63_embedded_host_detail_skips_duplicate_metrics() -> None:
     assert '{% if not embedded|default(false) %}' in template
     assert 'host-overview-grid' in template
     assert 'recent-activity-card' in template
+
+
+def test_s8_fleet_panels_use_compact_scoped_layout_and_separate_yaml_forms() -> None:
+    dashboard = (PANEL_DIR / "templates" / "dashboard.html").read_text(encoding="utf-8")
+    fleet = (PANEL_DIR / "templates" / "partials" / "fleet_config.html").read_text(encoding="utf-8")
+    editor = (PANEL_DIR / "templates" / "config_edit.html").read_text(encoding="utf-8")
+    css = (PANEL_DIR / "static" / "panel-v6.css").read_text(encoding="utf-8")
+    assert '<details class="v6-fleet-rollout" id="fleet-update"' in dashboard
+    assert "{% if fleet_running %} open{% endif %}" in dashboard
+    assert 'name="confirmation"' in dashboard and 'name="fleet_csrf_token"' in dashboard
+    assert 'class="v6-fleet-facts"' in fleet
+    assert 'name="overrides_yaml"' in fleet and 'name="desired_config_yaml"' not in fleet
+    assert 'id="fleet-overrides"' in fleet and 'class="config-yaml v6-fleet-overrides"' in fleet
+    assert editor.index('include "partials/fleet_config.html"') < editor.index('id="config-yaml"')
+    assert "Active runtime YAML" in editor and "Do not paste a partial overrides document here." in editor
+    assert ".v6-fleet-form textarea.v6-fleet-overrides {min-height:136px;" in css
+    assert "min-height:0;max-height:240px;" in css
+    assert ".v6-fleet-facts {grid-template-columns:repeat(2,minmax(0,1fr))}" in css

@@ -14,9 +14,17 @@
   </div>
 </header>
 {% if owner_actions and (fleet_can_update or fleet_running or fleet_last or fleet_blocked_hosts) %}
-<section class="stack" id="fleet-update">
-  <div class="notice warning">
+<details class="v6-fleet-rollout" id="fleet-update"{% if fleet_running %} open{% endif %}>
+  <summary>
     <strong>Fleet agent rollout</strong>
+    <span class="v6-fleet-rollout-counts">
+      {% if fleet_running %}<span>Running</span>
+      {% elif fleet_can_update %}<span>{{ fleet_candidate_count }} eligible</span>
+      {% else %}<span>No eligible hosts</span>{% endif %}
+      {% if fleet_blocked_hosts %}<span>{{ fleet_blocked_hosts|length }} excluded</span>{% endif %}
+    </span>
+  </summary>
+  <div class="v6-fleet-rollout-body">
     {% if fleet_running %}
     <p>A verification-gated fleet rollout is running. Hosts are updated sequentially; the next host is untouched until the previous target release is confirmed.</p>
     {% elif fleet_can_update %}
@@ -27,7 +35,7 @@
       <label>Type <code>UPDATE FLEET</code> to confirm
         <input name="confirmation" placeholder="UPDATE FLEET" autocomplete="off" required>
       </label>
-      <button type="submit">Update eligible fleet</button>
+      <button type="submit" class="button-secondary">Update eligible fleet</button>
     </form>
     {% endif %}
     {% if fleet_blocked_hosts %}
@@ -42,7 +50,7 @@
     <p>Last rollout: <code>{{ fleet_last.status }}</code>{% if fleet_last.updated is defined %}, updated {{ fleet_last.updated }}, skipped {{ fleet_last.skipped }}{% endif %}{% if fleet_last.host_id is defined %}, stopped at {{ fleet_last.host_id }} ({{ fleet_last.code }}){% endif %}.</p>
     {% endif %}
   </div>
-</section>
+</details>
 {% endif %}
 {% include "partials/dashboard.html" %}
 {% endblock %}
