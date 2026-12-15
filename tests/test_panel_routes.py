@@ -129,7 +129,7 @@ def test_v6_stylesheet_is_local_and_selected_host_survives_refresh(panel_fixture
     client, host_id = panel_fixture
     page = client.get(f"/?host={host_id}")
     assert page.status_code == 200
-    assert '<link rel="stylesheet" href="/static/panel-v6.css?v=20261214-s8-profiles3">' in page.text
+    assert '<link rel="stylesheet" href="/static/panel-v6.css?v=20261215-profiles4">' in page.text
     assert f'hx-get="/fragments/dashboard?host={host_id}"' in page.text
     css = client.get("/static/panel-v6.css")
     assert css.status_code == 200

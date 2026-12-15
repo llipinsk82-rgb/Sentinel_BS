@@ -8,7 +8,7 @@
       <div><dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd></div>
       <div><dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd></div>
       <div><dt>Effective revision</dt><dd>{{ fleet_state.effective_revision if fleet_state.effective_revision is not none else 'Not verified' }}</dd></div>
-      <div><dt>Drift / status</dt><dd>{{ fleet_state.status }}</dd></div>
+      <div><dt>Drift / status</dt><dd>{{ fleet_sync or fleet_state.status }}</dd></div>
       <div class="v6-fleet-digest"><dt>Desired digest</dt><dd><code>{{ fleet_state.desired_digest or 'Unassigned' }}</code></dd></div>
     </dl>
     <h3>Overrides</h3>

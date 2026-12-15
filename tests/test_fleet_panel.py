@@ -257,7 +257,7 @@ def test_editor_chooses_host_specific_template_without_extra_options(tmp_path, l
     client, fleet, backend, _ = setup_panel(tmp_path, label=label)
     page = client.get(f'/hosts/{HOST_ID}/config/edit')
     select = re.search(r'<select id="editor-profile"[^>]*>(.*?)</select>', page.text, re.S).group(1)
-    assert re.findall(r'<option value="([^"]+)"', select) == ["custom", "admin", "superuser"]
+    assert re.findall(r'<option value="([^"]+)"', select) == ["custom", "admin", "superadmin"]
     admin = yaml.safe_load(html.unescape(re.search(r'<option value="admin" data-editor-yaml="([^"]*)"', select, re.S).group(1)))
     commands = {x if isinstance(x, str) else x['command'] for x in admin['allowed_commands']}
     assert ("qm" in commands and "pct" in commands) == expect_proxmox

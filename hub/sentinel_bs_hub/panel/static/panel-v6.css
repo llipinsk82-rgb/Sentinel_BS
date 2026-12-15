@@ -538,3 +538,11 @@ a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,t
 .v6-editor-review .policy-dialog-actions {position:sticky;bottom:0;background:#141a22;padding:10px 0 0}
 .v6-editor-diff {font-size:.76rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
 @media(max-width:520px) {.v6-editor-profile-row select {width:100%}.v6-editor-profile-row button {width:100%}}
+
+.profile-status, .profile-status code, .policy-diff-values { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) {
+  .v6-editor-profile-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .v6-editor-profile-row :is(select, button) { width: 100%; min-height: 44px; }
+  .v6-editor-review .policy-diff-values { display: flex; flex-direction: column; align-items: start; }
+  .v6-editor-review .policy-dialog-card { max-height: 85dvh; overflow: auto; }
+}

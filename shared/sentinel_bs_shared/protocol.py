@@ -106,6 +106,7 @@ class HelloPayload(BaseModel):
     job_progress: StrictBool = False
     # Separate opt-in preserves older Hubs' exact control_features matching.
     windows_managed_config: StrictBool = False
+    host_admin_support: StrictBool = False
     telemetry: HostTelemetryPayload | None = None
 
 

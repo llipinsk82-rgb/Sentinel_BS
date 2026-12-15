@@ -56,6 +56,7 @@ class AgentClient:
             capabilities_hash = self.config.capabilities_hash
             config_revision = self.config.revision
         payload = HelloPayload(
+            host_admin_support=True,
             hostname=self.identity.hostname,
             agent_version=self.identity.agent_version,
             capabilities=capabilities,

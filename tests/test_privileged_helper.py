@@ -1294,3 +1294,40 @@ def test_lifecycle_rollback_guard_is_enabled_and_restarted(monkeypatch, tmp_path
         ("enable", "sentinel-bs-ota-guard.service"),
         ("restart", "--no-block", "sentinel-bs-ota-guard.service"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_reviewed_admin_transition_via_unix_socket(tmp_path):
+    import os
+    from sentinel_bs_agent.executor import OperationExecutor
+    from sentinel_bs_hub.panel.editor_review import editor_config, render_editor_config
+    config = tmp_path / "config.yaml"
+    socket_path = tmp_path / "helper.sock"
+    config.write_text(render_editor_config(editor_config("linux", False)))
+    manager = ConfigManager(config)
+    admin = manager.load()
+    server = await serve_privileged_socket(socket_path=socket_path, config_path=config)
+    try:
+        helper = UnixPrivilegedClient(socket_path)
+        script = OperationRequest("script_run", {"interpreter": "bash", "content": "id -u"})
+        assert (await helper.execute(script)).error_code == "policy_denied"
+        elevated = editor_config("linux", True, admin.managed_config)
+        unsigned = privileged_module._save_runtime_config_request({
+            "kind": "save_runtime_config", "expected_config_digest": admin.config_digest,
+            "config": elevated.model_dump(mode="json"),
+        }, config_path=config)
+        assert unsigned["error_code"] == "signed_policy_required"
+        config.write_text(render_editor_config(elevated))
+        updated = manager.load()
+        assert updated.revision == admin.revision + 1
+        assert ConfigManager(config).load().config_digest == updated.config_digest
+        executor = OperationExecutor(updated.policy, privileged_client=helper)
+        for request in [script, OperationRequest("exec", {"argv": ["id", "-u"]})]:
+            result = await executor.execute(request)
+            assert result.exit_code == 0 and result.stdout.strip() == str(os.geteuid())
+        config.write_text(render_editor_config(admin.managed_config))
+        assert (await executor.execute(script)).error_code == "policy_denied"
+        assert manager.load().config_digest == admin.config_digest
+    finally:
+        server.close()
+        await server.wait_closed()

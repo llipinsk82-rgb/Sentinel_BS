@@ -6,6 +6,7 @@ import shlex
 import unicodedata
 from typing import Annotated, Any, Literal
 
+from pydantic import model_serializer
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -94,6 +95,14 @@ class FeatureSetV1(_StrictModel):
     git: StrictBool = False
     heartbeat: StrictBool = False
     lifecycle_update: StrictBool = False
+    host_admin_v1: StrictBool = False
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_wire_format(self, handler):
+        values = handler(self)
+        if not self.host_admin_v1:
+            values.pop("host_admin_v1", None)
+        return values
 
 
 class LimitsV1(_StrictModel):

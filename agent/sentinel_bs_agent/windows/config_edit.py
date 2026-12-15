@@ -116,6 +116,8 @@ def save_config(manager: ConfigManager, expected: str, desired: WindowsRuntimeCo
         raise ConfigConflict()
     text = render_windows_config_yaml(desired.config) if isinstance(desired, WindowsManagedRuntimeConfigV1) else desired.yaml_text
     _validate(text)
+    if isinstance(desired, WindowsRuntimeConfigV1) and yaml.safe_load(text).get("features", {}).get("host_admin_v1"):
+        raise ConfigError("host administration requires typed configuration")
     # Validate before touching the active file, then recheck for external edits.
     fd, name = tempfile.mkstemp(prefix=".config-candidate-", dir=path.parent)
     candidate = Path(name)

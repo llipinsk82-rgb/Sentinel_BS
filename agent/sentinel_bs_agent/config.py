@@ -169,6 +169,8 @@ class ConfigManager:
             if not isinstance(enabled, bool):
                 raise ConfigError("feature values must be booleans")
             if enabled:
+                if name.strip() == "host_admin_v1":
+                    raise ConfigError("host administration requires a validated managed config")
                 capabilities.append(name.strip())
         capabilities.sort()
 

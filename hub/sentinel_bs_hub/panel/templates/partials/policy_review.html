@@ -89,7 +89,7 @@
   {% if apply_state.status == 'applied' %}
     <div class="policy-diff-list">
     {% for row in review.diff %}
-      <article class="policy-diff-row"><div><span class="status-pill">{{ row.domain }}</span><strong>{{ row.action }} - {{ row.key }}</strong></div><div class="policy-diff-values"><span>{{ row.before }}</span><span>?</span><strong>{{ row.after }}</strong></div></article>
+      <article class="policy-diff-row"><div><span class="status-pill">{{ row.domain }}</span><strong>{{ row.action }} - {{ row.key }}</strong></div><div class="policy-diff-values"><span>{{ row.before }}</span><span aria-hidden="true">→</span><strong>{{ row.after }}</strong></div></article>
     {% else %}<p class="policy-empty">No semantic YAML changes.</p>{% endfor %}
     </div>
     <div class="policy-dialog-actions"><a class="button-link" href="{{ panel_base }}/hosts/{{ review.host_id }}/config/edit">Done</a></div>

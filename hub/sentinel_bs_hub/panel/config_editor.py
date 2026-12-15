@@ -210,7 +210,7 @@ def render_annotated_config(config: AgentConfigV1) -> str:
         "# Wpisy po znaku # sa komentarzami i NIE nadaja uprawnien.",
         "# UWAGA: file_ops.paths chroni operacje plikowe i obslugiwane formy cp;",
         "# inne polecenia exec oraz script_run NIE tworza sandboxa katalogow.",
-        "# python3, node, bash i script_run uruchamiaja kod z prawami konta Agenta.",
+        "# Interpreter uruchamia kod z uprawnieniami przypisanymi przez polityke.",
         "",
         "agent:",
         f"  label: {json.dumps(label, ensure_ascii=False)}" if label else "  label: null",
@@ -289,7 +289,8 @@ def render_annotated_config(config: AgentConfigV1) -> str:
     lines.extend([
         "",
         "# --- FUNKCJE (prawa z YAML; 10 narzedzi MCP pozostaje stalych) ---",
-        "# script_run uruchamia skrypty jako konto Agenta, omija liste komend exec.",
+        "# host_admin_v1: true daje pelne uprawnienia hosta dla wlaczonych operacji.",
+        "# Skrypty dzialaja jako konto Agenta lub jako root z host_admin_v1.",
         "features:",
     ])
     lines.extend(_yaml_lines(config.features.model_dump(mode="json"), indent=2))

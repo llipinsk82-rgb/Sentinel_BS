@@ -58,6 +58,7 @@ class AgentClient:
             else:
                 control_features.append("lifecycle_download_v1")
         payload = HelloPayload(
+            host_admin_support=True,
             hostname=self.identity.hostname,
             agent_version=self.identity.agent_version,
             capabilities=capabilities,

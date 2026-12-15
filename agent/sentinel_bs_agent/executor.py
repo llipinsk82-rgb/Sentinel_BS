@@ -215,8 +215,6 @@ class OperationExecutor:
         )
 
     async def _script_run(self, request: OperationRequest, started: float) -> ExecutionResult:
-        if self.execution_context == "privileged":
-            raise PolicyDenied("privileged helper does not run scripts")
         interpreter = request.args.get("interpreter")
         content = request.args.get("content")
         if not isinstance(interpreter, str) or not interpreter:
@@ -227,6 +225,11 @@ class OperationExecutor:
         if len(encoded) > self.policy.limits.max_write_bytes:
             return self._failure_result("input_too_large", started)
         self.policy.authorize_script(interpreter)
+        routed = await self._route_privileged(
+            request, privileged="host_admin_v1" in self.policy.capabilities, started=started
+        )
+        if routed is not None:
+            return routed
         return await self._run_process(
             [interpreter],
             timeout_seconds=self._effective_timeout(request.timeout_seconds),
@@ -1623,13 +1626,16 @@ class OperationExecutor:
         )
 
     async def _git(self, request: OperationRequest, started: float) -> ExecutionResult:
-        if self.execution_context == "privileged":
-            raise PolicyDenied("operation unsupported by privileged helper")
         repo_path = request.args.get("repo_path")
         action = request.args.get("action")
         if not isinstance(repo_path, str) or not isinstance(action, str):
             raise ValueError("git repo_path/action are required")
         repo = self.policy.authorize_git(repo_path, action)
+        routed = await self._route_privileged(
+            request, privileged="host_admin_v1" in self.policy.capabilities, started=started
+        )
+        if routed is not None:
+            return routed
         git_prefix: list[str] = []
         if os.geteuid() == 0:
             repo_owner = repo.stat().st_uid

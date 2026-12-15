@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import shlex
 from typing import Iterable
 
@@ -121,6 +122,12 @@ class LocalPolicy:
         values = list(argv)
         if not values or not values[0].strip():
             raise PolicyDenied("empty command")
+
+        if "host_admin_v1" in self.capabilities:
+            # Bare names only. Retain the helper's system PATH and argument-vector execution.
+            if not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,127}", values[0]):
+                raise PolicyDenied("command path denied")
+            return CommandRule(values[0], privileged=True)
 
         matches = [
             (match_length, rule)
@@ -270,6 +277,10 @@ class LocalPolicy:
 
     def authorize_script(self, interpreter: str) -> None:
         self.require_capability("script_run")
+        if "host_admin_v1" in self.capabilities:
+            if not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,127}", interpreter):
+                raise PolicyDenied("interpreter path denied")
+            return
         command = Path(interpreter).name
         for rule in self.command_rules:
             if rule.command != command or rule.allowed_subcommands is not None:
@@ -300,6 +311,14 @@ class LocalPolicy:
 
     def resolve_service_rule(self, name: str, action: str) -> ServiceRule:
         self.require_capability("services")
+        if "host_admin_v1" in self.capabilities:
+            actions = frozenset({"status", "start", "stop", "restart", "is-active", "is-enabled", "reload"})
+            if action not in actions:
+                raise PolicyDenied("service action denied")
+            unit = next((r.unit for r in self.service_rules if r.name == name), name)
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:+-]{0,255}", unit):
+                raise PolicyDenied("invalid service name")
+            return ServiceRule(name, unit, actions, privileged=True)
         for rule in self.service_rules:
             if rule.name == name:
                 if action not in rule.actions:

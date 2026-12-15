@@ -11,6 +11,7 @@ import re
 from typing import Annotated, Literal
 
 import yaml
+from pydantic import model_serializer
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 
@@ -41,6 +42,14 @@ class WindowsFeaturesV1(_Model):
     git: StrictBool = False
     script_run: StrictBool = False
     lifecycle_update: StrictBool = False
+    host_admin_v1: StrictBool = False
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_wire_format(self, handler):
+        values = handler(self)
+        if not self.host_admin_v1:
+            values.pop("host_admin_v1", None)
+        return values
 
 
 class WindowsLimitsV1(_Model):

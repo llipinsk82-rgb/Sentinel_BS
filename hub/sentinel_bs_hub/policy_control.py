@@ -123,6 +123,7 @@ def classify_policy_risk(base: PolicyDocumentV1, desired: PolicyDocumentV1) -> s
         "files": any(rule.access == "rw" for rule in desired.file_ops.paths),
         "git": any(rule.access == "rw" for rule in desired.file_ops.paths),
         "lifecycle_update": True,
+        "host_admin_v1": True,
     }
     for field in type(desired.features).model_fields:
         if getattr(desired.features,field) and not getattr(base.features,field):
@@ -1059,6 +1060,9 @@ class PolicyControlService:
                 )
                 diff = semantic_policy_diff(state.policy_document, desired)
                 risk = classify_policy_risk(state.policy_document, desired)
+            if desired.features.host_admin_v1 and not self.sessions.supports(host_id, "host_admin_v1"):
+                audit_error = "agent_upgrade_required"
+                return PolicyApplyOutcome("failed", None)
             audit_diff = diff
             if (
                 sha256_digest(desired) != record.desired_policy_digest

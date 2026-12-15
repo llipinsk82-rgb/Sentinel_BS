@@ -1,6 +1,7 @@
 <dialog class="policy-dialog v6-editor-review" data-policy-dialog aria-labelledby="editor-review-title">
   <div class="policy-dialog-card">
     <h2 id="editor-review-title">{% if outcome %}Configuration result{% else %}Review configuration changes{% endif %}</h2>
+    {% if grants_admin %}<p role="alert">All supported commands and services run with the agent account's full privileges. Check file access below.</p>{% endif %}
     <p class="muted">{{ snapshot.display_name }} - {{ editor_display_profile or "Custom" }}</p>
     {% if outcome %}
     <div class="policy-banner {% if outcome == 'applied' %}policy-banner-success{% else %}policy-banner-error{% endif %}" role="status" data-policy-state="{{ outcome }}">

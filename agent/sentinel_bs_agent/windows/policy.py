@@ -211,6 +211,19 @@ class LocalPolicy:
         candidate = Path(value)
         if os.name != "nt":
             return tuple(rule for rule in self.command_rules if candidate.name == rule.command)
+        if "host_admin_v1" in self.capabilities:
+            if candidate.is_absolute():
+                validate_local_windows_path(candidate, deny_hardlinks=False)
+                if candidate.suffix.casefold() not in {".exe", ".com"}:
+                    raise PolicyDenied("native executable required")
+                executable = str(candidate.resolve(strict=True))
+            else:
+                if value != candidate.name or candidate.drive:
+                    raise PolicyDenied("relative command path denied")
+                executable = trusted_windows_executable(value)
+                if not executable:
+                    raise PolicyDenied("trusted executable required")
+            return (CommandRule(candidate.name.casefold(), executable_path=executable),)
         matching = tuple(
             rule for rule in self.command_rules
             if windows_command_alias(candidate.name) == windows_command_alias(rule.command)
@@ -261,6 +274,14 @@ class LocalPolicy:
 
     def resolve_service_rule(self, name: str, action: str) -> ServiceRule:
         self.require_capability("services")
+        if "host_admin_v1" in self.capabilities:
+            actions = frozenset({"status", "start", "stop", "restart", "is-active"})
+            if action not in actions:
+                raise PolicyDenied("service action denied")
+            unit = next((r.unit for r in self.service_rules if r.name == name), name)
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:+ $-]{0,255}", unit):
+                raise PolicyDenied("invalid service name")
+            return ServiceRule(name, unit, actions, privileged=False)
         for rule in self.service_rules:
             if rule.name == name:
                 if action not in rule.actions:

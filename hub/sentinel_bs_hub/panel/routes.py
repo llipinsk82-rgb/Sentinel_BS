@@ -1772,9 +1772,21 @@ def build_panel_app(
             if snapshot.config is not None
             else ""
         )
+        current = snapshot.config
+        if windows_config:
+            try:
+                current = parse_windows_config_yaml(snapshot.config.yaml_text)
+            except (ValueError, yaml.YAMLError, RecursionError):
+                current = None
+        active_label = "Unknown" if current is None else "Custom"
+        if (fleet_state and fleet_state.profile and current is not None
+                and fleet_state.platform == fleet_platform and fleet_state.desired_config == current):
+            active_label = editor_profile_label(fleet_state.profile)
+        sessions = getattr(getattr(backend, "service", None), "sessions", None)
+        admin_supported = bool(sessions and sessions.supports(host_id, "host_admin_v1"))
         editor_profiles = []
         editor_profile_unavailable = None
-        if snapshot.editable and fleet_mutable:
+        if snapshot.editable and fleet_mutable and current is not None:
             if snapshot.runtime_config_unattested:
                 sessions = getattr(getattr(backend, "service", None), "sessions", None)
                 if windows_config and sessions is not None and all(
@@ -1782,11 +1794,11 @@ def build_panel_app(
                         "windows_managed_config_v1", "runtime_config_read_v1", "runtime_config_save_v1",
                     )
                 ):
-                    editor_profiles = editor_profile_templates("windows")
+                    editor_profiles = editor_profile_templates("windows", current=current)
                 else:
                     editor_profile_unavailable = "Managed profiles require a compatible agent. Current configuration can still be reviewed."
             elif fleet_platform == "linux":
-                editor_profiles = editor_profile_templates("linux", proxmox=_editor_proxmox(host))
+                editor_profiles = editor_profile_templates("linux", current=current, proxmox=_editor_proxmox(host))
         config_summary = (
             build_config_summary(snapshot.config)
             if snapshot.config is not None and not windows_config
@@ -1802,6 +1814,12 @@ def build_panel_app(
             ),
             "windows_config": windows_config,
             "editor_profiles": editor_profiles,
+            "admin_supported": admin_supported,
+            "active_label": active_label,
+            "active_document": current,
+            "fleet_sync": ("drifted" if fleet_state and fleet_state.profile
+                           and snapshot.config_digest and snapshot.config_digest != fleet_state.desired_digest
+                           and fleet_state.status == "in_sync" else fleet_state.status if fleet_state else None),
             "editor_current_label": editor_profile_label(fleet_state.profile if fleet_state else None),
             "editor_profile_unavailable": editor_profile_unavailable,
             "host": host,
@@ -2103,6 +2121,11 @@ def build_panel_app(
                 raise HTTPException(status_code=422, detail=detail) from exc
             try:
                 if full_config_review:
+                    sessions = getattr(getattr(backend, "service", None), "sessions", None)
+                    if desired_config.features.host_admin_v1 and not (
+                        sessions and sessions.supports(host_id, "host_admin_v1")
+                    ):
+                        raise HTTPException(status_code=409, detail="Superadmin requires an agent update")
                     review = await backend.review_config(host_id, desired_config, actor)
                 else:
                     review = await backend.review(host_id, desired, actor)
@@ -2176,6 +2199,10 @@ def build_panel_app(
                 desired = parse_config_yaml(raw)
                 transport = desired
                 target_digest = sha256_digest(desired)
+            if desired.features.host_admin_v1 and not (
+                windows and can_assign and sessions.supports(host_id, "host_admin_v1")
+            ):
+                raise HTTPException(status_code=409, detail="Superadmin requires an agent update")
             profile, revision, platform = _editor_profile_choice(
                 host_id, fields, snapshot, allow_profiles=can_assign,
             )
@@ -2202,7 +2229,7 @@ def build_panel_app(
             review_token = editor_token(app.state.policy_security.csrf_secret,
                                         _runtime_editor_binding(actor, host_id, expected, raw, profile, revision))
             return _TEMPLATES.TemplateResponse(request, "partials/editor_runtime_review.html", {
-                "snapshot": snapshot, "selected_profile": profile, "editor_display_profile": editor_profile_label(profile) if profile else "Custom", "fleet_revision": revision,
+                "snapshot": snapshot, "grants_admin": desired.features.host_admin_v1, "selected_profile": profile, "editor_display_profile": editor_profile_label(profile) if profile else "Custom", "fleet_revision": revision,
                 "editor_requested": _one_field(fields, "editor_profile"),
                 "expected_digest": expected, "desired_yaml": raw, "diff": diff,
                 "rewrite_required": target != expected,
@@ -2288,6 +2315,8 @@ def build_panel_app(
                     desired = WindowsManagedRuntimeConfigV1(config=parse_windows_config_yaml(raw))
                 else:
                     desired = WindowsRuntimeConfigV1(yaml_text=raw) if windows else parse_config_yaml(raw)
+                if isinstance(desired, WindowsManagedRuntimeConfigV1) and desired.config.features.host_admin_v1:
+                    raise ConfigEditorError("Review host administration changes before applying.")
                 expected = _one_field(fields, "expected_config_digest")
                 if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
                     raise ValueError("invalid digest")

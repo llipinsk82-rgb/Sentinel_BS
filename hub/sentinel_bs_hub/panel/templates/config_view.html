@@ -9,6 +9,7 @@
   </div>
   {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
 </header>
+{% include "partials/profile_status.html" %}
 
 {% if snapshot.read_only_reason %}
 <div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">

@@ -264,6 +264,10 @@ class AgentSessionRegistry:
         session = self._sessions.get(host_id)
         if session is None or "runtime_config_save_v1" not in session.control_features:
             raise SessionUnavailable(host_id)
+        document = getattr(config, "config", config)
+        if (getattr(getattr(document, "features", None), "host_admin_v1", False)
+                and "host_admin_v1" not in session.control_features):
+            raise SessionUnavailable(host_id)
         if not self._config_matches_session(session, config):
             raise SessionUnavailable(host_id)
         request_id = str(uuid4())

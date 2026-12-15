@@ -9,6 +9,7 @@
   </div>
   <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">View config</a>
 </header>
+{% include "partials/profile_status.html" %}
 
 {% if snapshot.read_only_reason %}
 <div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
@@ -43,14 +44,15 @@
     <div class="v6-editor-profile-row">
       <label for="editor-profile">Configuration profile</label>
       <select id="editor-profile" name="editor_profile" data-editor-profile>
-        <option value="custom">Custom (current YAML)</option>
+        <option value="custom">Custom</option>
         {% for item in editor_profiles %}
-        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}">{{ item.label }}</option>
+        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}"{% if item.label == active_label %} selected{% endif %}{% if item.name == "superadmin" and not admin_supported %} disabled{% endif %}>{{ item.label }}</option>
         {% endfor %}
       </select>
       {% if editor_profiles %}<button type="button" class="button-secondary" data-editor-current>Use current YAML</button>{% endif %}
     </div>
-    {% if editor_profiles %}<p class="muted v6-editor-hint">Admin loads routine grants; Superuser loads the elevated template. Custom keeps the current YAML. Use current YAML to retain existing host settings under a selected profile. Review shows all changes. Profiles are starting templates; the final YAML defines the actual grants.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
+    {% if editor_profiles and not admin_supported %}<p role="status">Superadmin requires an agent update.</p>{% endif %}
+    {% if editor_profiles %}<p class="muted v6-editor-hint">Superadmin includes Admin and host extensions. Switching down replaces grants. Review the YAML before applying. Manual edits select Custom.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
     <label class="config-editor-label" for="config-yaml">YAML</label>
     <textarea id="config-yaml" class="config-yaml resize-none" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
     <div id="config-validation" class="config-validation" aria-live="polite"></div>
@@ -71,12 +73,12 @@
 
 {% if fleet_state %}
 <details class="v6-fleet-config-info">
-  <summary>Fleet desired state - {% if fleet_state.profile %}{{ editor_current_label }} - {{ fleet_state.status }}{% else %}Unassigned{% endif %}</summary>
+  <summary>Fleet desired state - {% if fleet_state.profile %}{{ editor_current_label }} - {{ fleet_sync or fleet_state.status }}{% else %}Unassigned{% endif %}</summary>
   <dl class="v6-fleet-facts">
     <div><dt>Platform</dt><dd>{{ fleet_state.platform or fleet_platform }}</dd></div>
     <div><dt>Desired revision</dt><dd>{{ fleet_state.desired_revision }}</dd></div>
     <div><dt>Effective revision</dt><dd>{{ fleet_state.effective_revision if fleet_state.effective_revision is not none else 'Not verified' }}</dd></div>
-    <div><dt>Status</dt><dd>{{ fleet_state.status }}</dd></div>
+    <div><dt>Status</dt><dd>{{ fleet_sync or fleet_state.status }}</dd></div>
     <div class="v6-fleet-digest"><dt>Desired digest</dt><dd><code>{{ fleet_state.desired_digest or 'Unassigned' }}</code></dd></div>
   </dl>
   {% if fleet_overrides_yaml %}<details><summary>Stored overrides (read only)</summary><pre>{{ fleet_overrides_yaml }}</pre></details>{% endif %}

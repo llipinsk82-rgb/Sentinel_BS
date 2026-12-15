@@ -55,7 +55,7 @@ def make_app(tmp_path, *, windows=True, typed=True):
         writes = 0
         def supports(self, host_id, feature):
             return feature in {"runtime_config_read_v1", "runtime_config_save_v1", "windows_runtime_config_v1"} or (
-                typed and feature == "windows_managed_config_v1")
+                typed and feature in {"windows_managed_config_v1", "host_admin_v1"})
         def update(self, raw):
             self.raw = raw
             backend.snapshot_value = replace(
@@ -205,9 +205,9 @@ def test_two_profiles_platform_specific_and_legacy_unchanged():
     from sentinel_bs_hub.panel.editor_review import editor_profile_templates, editor_profile_key
     from sentinel_bs_hub.fleet_config import compile_config
     for platform, proxmox in [("windows", False), ("linux", False), ("linux", True)]:
-        assert [x["name"] for x in editor_profile_templates(platform, proxmox=proxmox)] == ["admin", "superuser"]
+        assert [x["name"] for x in editor_profile_templates(platform, proxmox=proxmox)] == ["admin", "superadmin"]
         admin = compile_config(editor_profile_key("admin", platform, proxmox=proxmox), platform)
-        elevated = compile_config(editor_profile_key("superuser", platform, proxmox=proxmox), platform)
+        elevated = compile_config(editor_profile_key("superadmin", platform, proxmox=proxmox), platform)
         assert admin != elevated
         def names(config):
             return {r if isinstance(r, str) else r.command for r in config.allowed_commands}
@@ -231,7 +231,7 @@ def test_custom_records_exact_current_config_and_legacy_profile_survives(tmp_pat
     assert fleet.get_state(HOST_ID).desired_digest == old.desired_digest
     page = client.get(f"/hosts/{HOST_ID}/config/edit")
     assert page.text.count('value="custom"') == 1
-    assert 'value="admin"' in page.text and 'value="superuser"' in page.text
+    assert 'value="admin"' in page.text and 'value="superadmin"' in page.text
     assert 'value="super-admin"' not in page.text
     # Old current requests preserve the recorded legacy profile through review.
     review = runtime_review(client, backend, original, "current")
@@ -246,3 +246,89 @@ def test_custom_records_exact_current_config_and_legacy_profile_survives(tmp_pat
     assert state.profile == "custom" and state.status == "in_sync"
     assert state.desired_config == current and state.desired_revision == old.desired_revision
     assert sessions.writes == 0
+
+
+def test_admin_upgrade_linux_real_policy():
+    from sentinel_bs_agent.config import ConfigManager
+    from sentinel_bs_agent.policy import PolicyDenied
+    from sentinel_bs_hub.panel.editor_review import editor_config, render_editor_config
+    from sentinel_bs_hub.panel.config_editor import parse_config_yaml
+    import pytest
+
+    admin = editor_config("linux", False)
+    data = admin.model_dump(mode="json")
+    data["agent"]["label"] = "keep-me"
+    data["allowed_commands"].append("custom-tool")
+    data["services"]["local"] = {"unit": "local.service", "actions": ["status"]}
+    current = type(admin).model_validate(data)
+    elevated = editor_config("linux", True, current)
+    assert parse_config_yaml(render_editor_config(elevated)) == elevated
+    assert elevated.agent == current.agent
+    assert {r.command for r in current.allowed_commands} <= {r.command for r in elevated.allowed_commands}
+    assert set(current.services) <= set(elevated.services)
+    assert {p.path for p in current.file_ops.paths} <= {p.path for p in elevated.file_ops.paths}
+    label, caps, policy = ConfigManager._validate_managed(elevated)
+    assert label == "keep-me" and {"git", "script_run"} <= set(caps)
+    assert policy.resolve_exec_rule(["sudo", "-n", "id"]).privileged
+    assert policy.resolve_exec_rule(["bash", "-c", "id"]).privileged
+    policy.authorize_script("python3")
+    assert policy.resolve_service("local", "status") == "local.service"
+    reduced = editor_config("linux", False, elevated)
+    assert reduced.agent == current.agent
+    with pytest.raises(PolicyDenied):
+        ConfigManager._validate_managed(reduced)[2].authorize_exec(["sudo", "-n", "id"])
+
+
+def test_windows_editor_round_trip_and_drift(tmp_path):
+    from sentinel_bs_hub.panel.editor_review import editor_config
+    client, backend, fleet, sessions = make_app(tmp_path)
+    original = parse_windows_config_yaml(sessions.raw)
+    elevated = editor_config("windows", True, original)
+    assert elevated.limits == original.limits
+    assert "whoami-custom.exe" in elevated.allowed_commands
+    for name, config in [("superadmin", elevated), ("admin", editor_config("windows", False, elevated))]:
+        review = runtime_review(client, backend, render_windows_config_yaml(config), name)
+        assert review.status_code == 200
+        result = confirm(client, Inputs(review.text).fields)
+        assert "Applied and verified" in result.text
+        state = fleet.get_state(HOST_ID)
+        assert state.desired_config == config and state.status == "in_sync"
+        page = client.get(f"/hosts/{HOST_ID}/config/edit")
+        assert "Active profile: " + name.capitalize() in page.text
+        assert f'value="{name}"' in page.text and '" selected>' in page.text
+    sessions.update(render_windows_config_yaml(original))
+    page = client.get(f"/hosts/{HOST_ID}/config/edit")
+    assert "Active profile: Custom" in page.text and "drifted" in page.text
+
+
+def test_opt_in_changes_risk_and_preserves_legacy_digest():
+    from sentinel_bs_hub.policy_control import classify_config_risk, semantic_config_diff
+    from sentinel_bs_shared.policy_control import sha256_digest
+    from sentinel_bs_hub.panel.config_editor import parse_config_yaml
+    old = compile_config("super-admin", "linux")
+    assert sha256_digest(old) == "a6d4efe4cba2d7ea4bc2d2be6984fb17bf09f8331426eceac975306205d96b80"
+    changed = old.model_copy(update={"features": old.features.model_copy(update={"host_admin_v1": True})})
+    assert sha256_digest(old) != sha256_digest(changed)
+    assert classify_config_risk(old, changed) == "high_risk"
+    assert any(row.key == "host_admin_v1" for row in semantic_config_diff(old, changed))
+    assert parse_config_yaml(render_annotated_config(changed)) == changed
+
+
+def test_host_scope_cannot_implicitly_enable_disabled_apis():
+    from sentinel_bs_agent.config import ConfigManager
+    from sentinel_bs_agent.policy import PolicyDenied
+    from sentinel_bs_hub.panel.editor_review import editor_config
+    elevated = editor_config("linux", True)
+    policy = ConfigManager._validate_managed(elevated)[2]
+    assert policy.resolve_exec_rule(["lsmem"]).privileged
+    assert policy.resolve_service("example@1.service", "reload") == "example@1.service"
+    for invalid in ["--help", "*", "a/b", "../foo"]:
+        with pytest.raises(PolicyDenied):
+            policy.resolve_service(invalid, "start")
+    for feature, check in [
+        ("exec", lambda p: p.authorize_exec(["id"])),
+        ("script_run", lambda p: p.authorize_script("bash")),
+        ("services", lambda p: p.resolve_service("cron", "status")),
+    ]:
+        with pytest.raises(PolicyDenied):
+            check(replace(policy, capabilities=policy.capabilities - {feature}))

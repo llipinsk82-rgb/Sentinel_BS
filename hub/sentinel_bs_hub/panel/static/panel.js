@@ -87,9 +87,14 @@
     }
   });
   document.body.addEventListener('input', (event) => {
+    if (event.target.matches('[data-config-yaml]')) {
+      const selector = document.querySelector('[data-editor-profile]');
+      if (selector) selector.value = 'custom';
+    }
     markConfigDirty(event.target);
   });
   const editorYaml = document.querySelector('[data-config-yaml]');
+  const initialProfile = document.querySelector('[data-editor-profile]')?.selectedIndex ?? 0;
   const initialEditorYaml = editorYaml ? editorYaml.value : '';
   document.body.addEventListener('change', (event) => {
     if (event.target.matches('[data-editor-profile]') && editorYaml) {
@@ -100,6 +105,8 @@
   });
   document.body.addEventListener('click', (event) => {
     if (event.target.closest('[data-editor-current]') && editorYaml) {
+      const selector = document.querySelector('[data-editor-profile]');
+      if (selector) selector.selectedIndex = initialProfile;
       editorYaml.value = initialEditorYaml;
       markConfigDirty(editorYaml);
     }

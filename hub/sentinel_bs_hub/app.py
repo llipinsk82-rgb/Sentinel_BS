@@ -1086,6 +1086,10 @@ def create_app(
                             negotiated_features |= {"lifecycle_download_v1"}
                         if hello.job_progress:
                             negotiated_features |= {"job_progress_v1"}
+                    if hello.host_admin_support and negotiated_features.intersection(
+                        {"policy_manager_v1", "windows_managed_config_v1"}
+                    ):
+                        negotiated_features |= {"host_admin_v1"}
                     try:
                         session_handle = app.state.sessions.connect(
                             connected_host_id,

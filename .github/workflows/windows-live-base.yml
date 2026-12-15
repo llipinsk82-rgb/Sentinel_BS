@@ -1,7 +1,7 @@
 name: Windows agent on production base
 on:
   push:
-    branches: [feature/windows-agent-live-base, feat/ota-rollback-guard, feat/live-job-progress, feat/live-progress-native-output, feat/live-progress-multifile]
+    branches: [fix/admin-profile-review, feature/windows-agent-live-base, feat/ota-rollback-guard, feat/live-job-progress, feat/live-progress-native-output, feat/live-progress-multifile]
   pull_request:
     branches: [fix/sentinel-bs-config-save-redirect-20261026]
 permissions:

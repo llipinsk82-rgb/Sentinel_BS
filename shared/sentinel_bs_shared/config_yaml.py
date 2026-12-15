@@ -59,6 +59,7 @@ def render_minimal_agent_config(config: AgentConfigV1) -> dict[str, object]:
         "git": False,
         "heartbeat": True,
         "lifecycle_update": False,
+        "host_admin_v1": False,
     }
     feature_values = config.features.model_dump(mode="json")
     feature_overrides = {

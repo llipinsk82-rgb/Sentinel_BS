@@ -511,6 +511,8 @@ def _save_runtime_config_request(decoded: dict[str, Any], *, config_path: Path) 
         if not isinstance(expected, str) or len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
             raise ValueError
         desired = AgentConfigV1.model_validate(decoded["config"])
+        if desired.features.host_admin_v1:
+            return {"ok": False, "error_code": "signed_policy_required"}
         current = ConfigManager(config_path).load()
         if current.managed_config is None or current.config_digest is None:
             return {"ok": False, "error_code": "runtime_config_unmanaged"}
