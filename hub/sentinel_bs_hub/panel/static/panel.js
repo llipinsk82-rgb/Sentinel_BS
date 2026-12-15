@@ -12,13 +12,16 @@
   const markConfigDirty = (target) => {
     const form = target.closest && target.closest('[data-config-form]');
     if (!form) return;
-    form.setAttribute('data-dirty-config', 'true');
+    const selector = form.querySelector('[data-editor-profile]');
+    const changed = !editorYaml || editorYaml.value !== initialEditorYaml ||
+      (selector && selector.selectedIndex !== initialProfile);
+    form.setAttribute('data-dirty-config', changed ? 'true' : 'false');
     const review = document.querySelector('#policy-review');
     if (review && review.innerHTML.trim()) review.replaceChildren();
     const validation = document.querySelector('#config-validation');
     if (validation && validation.innerHTML.trim()) validation.replaceChildren();
     const counter = form.querySelector('[data-dirty-count]');
-    if (counter) counter.textContent = 'Unsaved config changes';
+    if (counter) counter.textContent = changed ? 'Unsaved config changes' : 'Current config loaded';
   };
 
   const focusPolicyDialog = (root) => {
@@ -89,7 +92,10 @@
   document.body.addEventListener('input', (event) => {
     if (event.target.matches('[data-config-yaml]')) {
       const selector = document.querySelector('[data-editor-profile]');
-      if (selector) selector.value = 'custom';
+      if (selector) {
+        if (event.target.value === initialEditorYaml) selector.selectedIndex = initialProfile;
+        else selector.value = 'custom';
+      }
     }
     markConfigDirty(event.target);
   });
@@ -104,6 +110,13 @@
     markConfigDirty(event.target);
   });
   document.body.addEventListener('click', (event) => {
+    if (event.target.closest('[data-upgrade-profile]') && editorYaml) {
+      const selector = document.querySelector('[data-editor-profile]');
+      if (selector) {
+        selector.value = 'superadmin';
+        selector.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
     if (event.target.closest('[data-editor-current]') && editorYaml) {
       const selector = document.querySelector('[data-editor-profile]');
       if (selector) selector.selectedIndex = initialProfile;

@@ -2007,6 +2007,10 @@ def build_panel_app(
             previous = fleet.get_state(host_id)
             if previous.desired_revision != revision:
                 return "Host applied; profile assignment changed concurrently and was not overwritten."
+            if profile != "custom" and config.features.host_admin_v1 != (
+                profile in ("super-admin", "proxmox-super-admin")
+            ):
+                profile = "custom"
             overrides = full_config_overrides(config)
             if compile_config(profile, platform, overrides) != config:
                 return "Host applied; profile compilation could not reproduce the verified configuration."

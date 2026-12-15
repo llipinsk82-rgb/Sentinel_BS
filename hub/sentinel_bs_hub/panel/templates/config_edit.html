@@ -46,13 +46,16 @@
       <select id="editor-profile" name="editor_profile" data-editor-profile>
         <option value="custom">Custom</option>
         {% for item in editor_profiles %}
-        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}"{% if item.label == active_label %} selected{% endif %}{% if item.name == "superadmin" and not admin_supported %} disabled{% endif %}>{{ item.label }}</option>
+        <option value="{{ item.name }}" data-editor-yaml="{{ item.yaml }}"{% if item.label == active_label %} selected{% endif %}{% if item.name == "superadmin" and not admin_supported and item.label != active_label %} disabled{% endif %}>{{ item.label }}</option>
         {% endfor %}
       </select>
       {% if editor_profiles %}<button type="button" class="button-secondary" data-editor-current>Use current YAML</button>{% endif %}
     </div>
     {% if editor_profiles and not admin_supported %}<p role="status">Superadmin requires an agent update.</p>{% endif %}
     {% if editor_profiles %}<p class="muted v6-editor-hint">Superadmin includes Admin and host extensions. Switching down replaces grants. Review the YAML before applying. Manual edits select Custom.</p>{% elif editor_profile_unavailable %}<p class="muted v6-editor-hint">{{ editor_profile_unavailable }}</p>{% endif %}
+    {% if admin_supported and active_label == "Superadmin" and not active_document.features.host_admin_v1 %}
+    <button type="button" class="button-secondary" data-upgrade-profile>Load updated Superadmin grants for review</button>
+    {% endif %}
     <label class="config-editor-label" for="config-yaml">YAML</label>
     <textarea id="config-yaml" class="config-yaml resize-none" name="desired_config_yaml" data-config-yaml spellcheck="false" required>{{ annotated_config }}</textarea>
     <div id="config-validation" class="config-validation" aria-live="polite"></div>

@@ -306,6 +306,42 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                     )
                     assert page.status_code == 200
                     assert "Policy version" not in page.text
+                    # Exercise the actual reviewed form and signed helper, including
+                    # re-reading the assignment from SQLite on every new GET.
+                    from test_editor_review import Inputs
+                    from sentinel_bs_hub.panel.editor_review import editor_config, render_editor_config
+                    from sentinel_bs_shared.policy_control import sha256_digest
+                    headers = {**panel_headers, "Origin": "https://hub.example"}
+                    original = AgentConfigV1.model_validate(_config_yaml(page.text)[1])
+                    active = original
+                    for name in ("admin", "superadmin", "admin", "custom"):
+                        proposed = (original if name == "custom" else
+                                    editor_config("linux", name == "superadmin", active))
+                        review = await browser.post(
+                            f"/panel/policy/{identity.host_id}/review", headers=headers,
+                            data={"csrf_token": _csrf(page.text), "editor_mode": "unified",
+                                  "expected_config_digest": sha256_digest(active),
+                                  "editor_profile": name,
+                                  "desired_config_yaml": render_editor_config(proposed)},
+                        )
+                        assert review.status_code == 200, review.text[:180]
+                        assert ConfigManager(config_path).load().managed_config == active
+                        applied = await browser.post(
+                            f"/panel/policy/{identity.host_id}/apply", headers=headers,
+                            data=Inputs(review.text).fields,
+                        )
+                        assert 'data-policy-state="applied"' in applied.text, applied.text[:400]
+                        assert "<span>?</span>" not in applied.text
+                        page = await browser.get(
+                            f"/panel/hosts/{identity.host_id}/config/edit", headers=panel_headers,
+                        )
+                        assert "Active profile: " + name.capitalize() in page.text
+                        active = ConfigManager(config_path).load().managed_config
+                        assert active == proposed and active.agent == original.agent
+                        fleet = app.state.fleet_config_service.get_state(identity.host_id)
+                        assert fleet.status == "in_sync" and fleet.attestation_digest
+                        assert fleet.effective_digest == fleet.desired_digest == sha256_digest(active)
+                        assert fleet.effective_revision == fleet.desired_revision
                     _, desired = _config_yaml(page.text)
                     desired["allowed_commands"] = []
 

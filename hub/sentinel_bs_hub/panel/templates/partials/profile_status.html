@@ -6,7 +6,7 @@
     · Last verified {{ fleet_state.effective_revision or 'unknown' }} · {{ fleet_sync }}
     {% endif %}</p>
   {% if active_document %}
-  {% if active_label == "Superadmin" and not active_document.features.host_admin_v1 %}<p role="alert">Legacy profile. Full host administration is inactive. Upgrade the agent and review the new profile.</p>{% endif %}
+  {% if active_label == "Superadmin" and not active_document.features.host_admin_v1 %}<p role="alert">Legacy profile. Full host administration is inactive. Review updated grants after the agent upgrade.</p>{% endif %}
   {% if active_document.features.host_admin_v1 %}<p>Host administration enabled. Command and service lists are extended to all supported names for enabled operations.</p>{% endif %}
   <p>{{ active_document.allowed_commands|length }} explicit commands · {{ active_document.file_ops.paths|length }} paths · {{ active_document.services|length }} services</p>
   <p>Reported capabilities: {{ host.capabilities|default([])|join(', ') or 'unknown' }}</p>
