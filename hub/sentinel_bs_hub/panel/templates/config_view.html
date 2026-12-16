@@ -9,7 +9,27 @@
   </div>
   {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
 </header>
-{% include "partials/profile_status.html" %}
+<section class="config-summary profile-status" aria-label="Active configuration profile">
+  <div class="profile-status-heading">
+    <strong>{{ active_label }}</strong>
+    {% if fleet_state and fleet_state.profile %}
+    <span class="muted">Revision {{ fleet_state.effective_revision or 'unknown' }} · {{ fleet_sync or fleet_state.status }}</span>
+    {% else %}
+    <span class="muted">Agent revision {{ snapshot.config_revision if snapshot.config_revision is not none else 'unknown' }}</span>
+    {% endif %}
+  </div>
+  <details>
+    <summary>Profile details</summary>
+    {% if active_document %}
+    {% if active_label == "Superadmin" and not active_document.features.host_admin_v1 %}<p role="alert">Legacy profile: host administration is inactive.</p>{% endif %}
+    <p>Host administration: {{ 'enabled' if active_document.features.host_admin_v1 else 'disabled' }}</p>
+    <p>{{ active_document.allowed_commands|length }} commands · {{ active_document.file_ops.paths|length }} paths · {{ active_document.services|length }} services</p>
+    {% endif %}
+    <p>Capabilities: {{ host.capabilities|default([])|join(', ') or 'unknown' }}</p>
+    {% if fleet_state and fleet_state.profile %}<p>Desired: {{ editor_current_label }} (r{{ fleet_state.desired_revision }}) · Last verified: {{ fleet_state.effective_revision or 'unknown' }}</p>{% endif %}
+    <p>Config digest: <code>{{ snapshot.config_digest or 'unknown' }}</code></p>
+  </details>
+</section>
 
 {% if snapshot.read_only_reason %}
 <div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
