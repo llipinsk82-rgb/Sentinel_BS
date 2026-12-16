@@ -5,88 +5,69 @@
   <div>
     <a class="host-workspace-back button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}">← Back to host</a>
     <h1>View config — {{ snapshot.display_name }}</h1>
-    <p class="muted mono">{{ snapshot.host_id }}</p>
   </div>
   {% if snapshot.editable %}<a class="button-link" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config/edit">Edit config</a>{% endif %}
 </header>
-<section class="config-summary profile-status" aria-label="Active configuration profile">
-  <div class="profile-status-heading">
-    <strong>{{ active_label }}</strong>
-    {% if fleet_state and fleet_state.profile %}
-    <span class="muted">Revision {{ fleet_state.effective_revision or 'unknown' }} · {{ fleet_sync or fleet_state.status }}</span>
-    {% else %}
-    <span class="muted">Agent revision {{ snapshot.config_revision if snapshot.config_revision is not none else 'unknown' }}</span>
-    {% endif %}
+
+<section class="config-summary" aria-label="Active profile and permissions">
+  <h2>{{ active_label }} <small class="muted">· {% if fleet_state and fleet_state.profile %}Revision {{ fleet_state.effective_revision or 'unknown' }} · {{ 'In sync' if fleet_sync == 'in_sync' else (fleet_sync or fleet_state.status) }}{% else %}Agent revision {{ snapshot.config_revision or 'unknown' }}{% endif %}</small></h2>
+  {% if active_label == "Superadmin" and active_document and not active_document.features.host_admin_v1 %}
+  <p role="alert">Legacy profile: host administration is inactive.</p>
+  {% endif %}
+  {% if snapshot.read_only_reason %}<p role="status">{{ snapshot.read_only_reason }}</p>{% endif %}
+  {% if active_document %}
+  <div class="v6-fleet-facts">
+    <div><dt>Commands</dt><dd>{{ active_document.allowed_commands|length }}</dd></div>
+    <div><dt>Paths</dt><dd>{{ active_document.file_ops.paths|length }}</dd></div>
+    <div><dt>Services</dt><dd>{{ active_document.services|length }}</dd></div>
   </div>
-  <details>
-    <summary>Profile details</summary>
-    {% if active_document %}
-    {% if active_label == "Superadmin" and not active_document.features.host_admin_v1 %}<p role="alert">Legacy profile: host administration is inactive.</p>{% endif %}
-    <p>Host administration: {{ 'enabled' if active_document.features.host_admin_v1 else 'disabled' }}</p>
-    <p>{{ active_document.allowed_commands|length }} commands · {{ active_document.file_ops.paths|length }} paths · {{ active_document.services|length }} services</p>
-    {% endif %}
-    <p>Capabilities: {{ host.capabilities|default([])|join(', ') or 'unknown' }}</p>
-    {% if fleet_state and fleet_state.profile %}<p>Desired: {{ editor_current_label }} (r{{ fleet_state.desired_revision }}) · Last verified: {{ fleet_state.effective_revision or 'unknown' }}</p>{% endif %}
-    <p>Config digest: <code>{{ snapshot.config_digest or 'unknown' }}</code></p>
-  </details>
-</section>
-
-{% if snapshot.read_only_reason %}
-<div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
-  <strong>Read only</strong><span>{{ snapshot.read_only_reason }}</span>
-</div>
-{% endif %}
-
-{% if snapshot.config is none or (config_summary is none and not windows_config) %}
-<section class="config-summary"><p class="policy-empty">No authoritative config is available for this host.</p></section>
-{% else %}
-<section class="config-summary">
-  <h2>{% if snapshot.runtime_config_unattested %}Runtime YAML (not root-attested){% else %}YAML config{% endif %}</h2>
-  <pre class="config-yaml config-yaml-readonly">{{ annotated_config }}</pre>
-</section>
-{% if not windows_config %}
-<div class="config-summary">
   <section class="config-summary-section">
-    <h2>Commands</h2>
-    {% if config_summary.commands %}
-    <div class="chips">{% for command in config_summary.commands %}<code>{{ command }}</code>{% endfor %}</div>
-    {% else %}<p class="muted">No commands allowed.</p>{% endif %}
+    <h2>Available commands</h2>
+    {% if active_document.allowed_commands %}
+    <div class="chips">{% for command in active_document.allowed_commands %}<code>{{ command }}</code>{% endfor %}</div>
+    {% else %}<p class="muted">No explicit commands configured.</p>{% endif %}
   </section>
-
   <section class="config-summary-section">
-    <h2>File access</h2>
-    {% if config_summary.paths %}
+    <h2>Allowed paths</h2>
+    {% if active_document.file_ops.paths %}
     <div class="config-summary-list">
-      {% for item in config_summary.paths %}
+      {% for item in active_document.file_ops.paths %}
       <div><code>{{ item.path }}</code><span>{{ item.access }}</span></div>
       {% endfor %}
     </div>
-    {% else %}<p class="muted">No file access configured.</p>{% endif %}
+    {% else %}<p class="muted">No paths configured.</p>{% endif %}
   </section>
-
   <section class="config-summary-section">
-    <h2>Services</h2>
-    {% if config_summary.services %}
+    <h2>Managed services</h2>
+    {% if active_document.services %}
     <div class="config-summary-list">
-      {% for item in config_summary.services %}
-      <div><strong>{{ item.name }}</strong><code>{{ item.unit }}</code><span>{{ item.actions | join(', ') }}</span></div>
+      {% for item in active_document.services %}
+      <div><strong>{{ item.name }}</strong>{% if item.unit %}<code>{{ item.unit }}</code>{% endif %}<span>{{ item.actions | join(', ') }}</span></div>
       {% endfor %}
     </div>
-    {% else %}<p class="muted">No managed services configured.</p>{% endif %}
+    {% else %}<p class="muted">No services configured.</p>{% endif %}
   </section>
-
+  {% if config_summary and config_summary.playbooks %}
   <section class="config-summary-section">
     <h2>Playbooks</h2>
-    {% if config_summary.playbooks %}
-    <div class="config-summary-list">
-      {% for item in config_summary.playbooks %}
-      <div><strong>{{ item.name }}</strong><span>{{ item.description }}</span></div>
-      {% endfor %}
-    </div>
-    {% else %}<p class="muted">No playbooks configured.</p>{% endif %}
+    <div class="config-summary-list">{% for item in config_summary.playbooks %}<div><strong>{{ item.name }}</strong><span>{{ item.description }}</span></div>{% endfor %}</div>
   </section>
-</div>
-{% endif %}
-{% endif %}
-{% include "partials/fleet_config.html" %}
+  {% endif %}
+  {% else %}
+  <p class="muted">No parsed active profile available. See advanced configuration.</p>
+  {% endif %}
+</section>
+
+<details class="config-summary">
+  <summary>Advanced configuration · YAML, revisions and overrides</summary>
+  {% if fleet_state %}
+  <p>Desired: {{ editor_current_label }} (r{{ fleet_state.desired_revision }}) · Effective: {{ fleet_state.effective_revision or 'unknown' }}</p>
+  <p>Desired digest: <code>{{ fleet_state.desired_digest or 'unknown' }}</code></p>
+  {% if fleet_overrides_yaml %}<h3>Overrides</h3><pre class="config-yaml config-yaml-readonly">{{ fleet_overrides_yaml }}</pre>{% endif %}
+  {% endif %}
+  <p>Runtime configuration{% if snapshot.runtime_config_unattested %} (not root-attested){% endif %}</p>
+  {% if snapshot.config is not none %}<pre class="config-yaml config-yaml-readonly">{{ annotated_config }}</pre>{% else %}<p>No authoritative config available.</p>{% endif %}
+  <p>Agent capabilities: {{ host.capabilities|default([])|join(', ') or 'unknown' }}</p>
+  <p>Config digest: <code>{{ snapshot.config_digest or 'unknown' }}</code></p>
+</details>
 {% endblock %}
