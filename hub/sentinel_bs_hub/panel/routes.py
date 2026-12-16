@@ -1180,9 +1180,6 @@ def build_panel_app(
         host = _find_host(registry.public_hosts(), host_id)
         if host is None:
             raise HTTPException(status_code=404, detail="unknown host")
-        telemetry = host.get("telemetry") or {}
-        if telemetry.get("release_id") == release_id:
-            raise HTTPException(status_code=409, detail="lifecycle update unavailable")
         try:
             kwargs = await prepare_host_update(
                 host, lifecycle=service, jobs=jobs,
@@ -1197,6 +1194,8 @@ def build_panel_app(
             status = 503 if code == "published_release_integrity_failure" else 409
             if code == "invalid_update_source":
                 status = 400
+            if code == "host_already_current":
+                raise HTTPException(status_code=409, detail="lifecycle update unavailable") from exc
             detail = "active jobs; wait before updating agent" if code == "host_busy" else code
             raise HTTPException(status_code=status, detail=detail) from exc
         except KeyError as exc:

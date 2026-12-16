@@ -31,6 +31,8 @@ async def prepare_host_update(
     release_id = release_reader()
     if release_id is None:
         raise HostUpdateError("hub_release_unavailable")
+    if (host.get("telemetry") or {}).get("release_id") == release_id:
+        raise HostUpdateError("host_already_current")
     if getattr(jobs, "host_has_active_jobs", lambda _: False)(host_id):
         raise HostUpdateError("host_busy")
     platform = host_platform(host)
