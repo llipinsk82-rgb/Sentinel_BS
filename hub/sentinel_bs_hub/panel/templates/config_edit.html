@@ -9,7 +9,7 @@
   </div>
   <a class="button-link button-link-muted" href="{{ panel_base }}/hosts/{{ snapshot.host_id }}/config">View config</a>
 </header>
-{% include "partials/profile_status.html" %}
+{# Profile details are available in View config; keep the editor focused on editing. #}
 
 {% if snapshot.read_only_reason %}
 <div class="policy-banner {% if snapshot.state == 'error' %}policy-banner-error{% endif %}" role="status">
