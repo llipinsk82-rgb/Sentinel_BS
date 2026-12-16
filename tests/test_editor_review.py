@@ -279,6 +279,18 @@ def test_admin_upgrade_linux_real_policy():
         ConfigManager._validate_managed(reduced)[2].authorize_exec(["sudo", "-n", "id"])
 
 
+def test_windows_superadmin_preserves_pinned_executable_without_duplicate_alias():
+    from sentinel_bs_hub.panel.editor_review import editor_config
+    pinned = r"C:\Program Files\Git\cmd\git.exe"
+    base = editor_config("windows", False)
+    current = base.model_copy(update={"allowed_commands": (pinned,)})
+    elevated = editor_config("windows", True, current)
+    assert pinned in elevated.allowed_commands
+    assert "git.exe" not in elevated.allowed_commands
+    assert elevated.features.git
+    assert editor_config("windows", True, elevated) == elevated
+
+
 def test_windows_editor_round_trip_and_drift(tmp_path):
     from sentinel_bs_hub.panel.editor_review import editor_config
     client, backend, fleet, sessions = make_app(tmp_path)

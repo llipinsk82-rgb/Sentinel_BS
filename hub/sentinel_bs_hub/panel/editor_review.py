@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import hmac
 import json
+from pathlib import PureWindowsPath
 import time
 
 import yaml
@@ -128,6 +129,15 @@ def editor_config(platform, elevated, current=None, *, proxmox=False):
                 paths[path] = dict(path=path, access="rw")
     if elevated:
         # Preserve host extensions. The existing service alias always owns its unit.
+        if platform == "windows":
+            # A pinned executable may be the same binary as a generated PATH
+            # alias. Keep all explicit host paths and omit only the preset alias.
+            pinned = {PureWindowsPath(item).stem.casefold()
+                      for item in previous.get("allowed_commands", [])
+                      if isinstance(item, str) and PureWindowsPath(item).is_absolute()
+                      and PureWindowsPath(item).suffix.casefold() == ".exe"}
+            commands = {k: v for k, v in commands.items()
+                        if k.casefold().removesuffix(".exe") not in pinned}
         for rule in previous.get("allowed_commands", []):
             name = rule if isinstance(rule, str) else rule["command"]
             if platform == "windows":

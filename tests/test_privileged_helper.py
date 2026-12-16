@@ -1322,6 +1322,12 @@ async def test_reviewed_admin_transition_via_unix_socket(tmp_path):
         assert updated.revision == admin.revision + 1
         assert ConfigManager(config).load().config_digest == updated.config_digest
         executor = OperationExecutor(updated.policy, privileged_client=helper)
+        payload = tmp_path / "payload.bin"
+        payload.write_bytes(b"abc")
+        download = OperationRequest("read", {"path": str(payload), "mode": "download"})
+        assert (await OperationExecutor(updated.policy).execute(download)).error_code == "privileged_helper_unavailable"
+        result = await executor.execute(download)
+        assert result.exit_code == 0 and "YWJj" in result.stdout
         for request in [script, OperationRequest("exec", {"argv": ["id", "-u"]})]:
             result = await executor.execute(request)
             assert result.exit_code == 0 and result.stdout.strip() == str(os.geteuid())

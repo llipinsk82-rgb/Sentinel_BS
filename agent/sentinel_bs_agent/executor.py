@@ -257,6 +257,12 @@ class OperationExecutor:
             requested = request.args.get("max_bytes", self.policy.limits.max_read_bytes)
             if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
                 raise ValueError("max_bytes must be positive integer")
+            # Root-only parent directories cannot be traversed by the service
+            # account. Keep the helper's no-follow and regular-file checks.
+            if "host_admin_v1" in self.policy.capabilities:
+                routed = await self._route_privileged(request, privileged=True, started=started)
+                if routed is not None:
+                    return routed
             return self._download_binary(
                 target,
                 started,
