@@ -4,6 +4,10 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 Current task-specific state, evidence, rollback and next action: `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. This document remains the canonical E0–E4 plan. The currently authorized work continues across stages without another GO. The historical stage-stop prompt at the end of this file has been superseded below.
 
+## 2026-12-19 execution handoff
+
+PR #12 head `28dde4499928f9d20e180943222772602d011302` passed GitHub Actions run `50404989877` attempt 2. An exact release was built and installed in an isolated staging root; MCP SDK wire tests with the installed Agent and Hub passed. A legacy/compact comparison used identical saved job and audit records. The official installer rollback drill restored prior release `4367107f2aadfae742d803e396ca9c1db81907a7` and preserved the service environment file hash. Measurements, artifact SHA-256, acceptance details, limitations and the production gate are in the checkpoint. No production Hub change was made. E2 edit diff/line count and actual Claude connector acceptance remain open. Continue without a new GO when these gates can be completed; do not infer production activation from staging.
+
 Conditional operator instructions for compact retrieval: `docs/MCP_TOKEN_DIET_OPERATOR_GUIDE.md`. Apply them only after a real connector response confirms compact activation.
 
 For: Codex or Claude Code, working in this repo.
