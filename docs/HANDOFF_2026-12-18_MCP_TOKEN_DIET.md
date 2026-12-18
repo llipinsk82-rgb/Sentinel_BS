@@ -1,5 +1,11 @@
 # Handoff — Sentinel BS MCP credit efficiency (2026-12-18)
 
+Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input.
+
+Current task-specific state, evidence, rollback and next action: `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. This document remains the canonical E0–E4 plan. The currently authorized work continues across stages without another GO. The historical stage-stop prompt at the end of this file has been superseded below.
+
+Conditional operator instructions for compact retrieval: `docs/MCP_TOKEN_DIET_OPERATOR_GUIDE.md`. Apply them only after a real connector response confirms compact activation.
+
 For: Codex or Claude Code, working in this repo.
 Merges two plans: the ChatGPT "Credit Efficiency Plan" (structure, measurement,
 safety, rollout) and the Claude token-diet work on branch `mcp-token-diet`
@@ -25,7 +31,8 @@ without losing correctness, safety, observability or operator control.
   | 3,000-line output | 256,815 | 6,319 | 98% |
   | running-job poll | 9,935 | 89 | 99% |
 
-- These are **bytes, not credits**. Never claim a credit reduction without
+- These values are **characters, not bytes or credits**. UTF-8 bytes must be
+  measured separately. Never claim a credit reduction without
   provider billing data. Record missing metrics as unknown.
 - Hidden cost found: FastMCP sends results as `indent=2` JSON text, with one
   text block per list item, and the same data again as structuredContent.
@@ -181,7 +188,4 @@ with bounded retention.
 
 ## Prompt to start a session
 
-> Read `docs/HANDOFF_2026-12-18_MCP_TOKEN_DIET.md`. Work on branch
-> `mcp-token-diet`. Do E0 if it isn't done, then the next unfinished stage.
-> Follow the ground rules. Run the tests, record before/after numbers, commit,
-> and stop at the end of the stage with a short summary.
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this plan and `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. Reconcile branch, PR and live Hub before changing anything. Continue E0–E4 without another GO under the owner's authorization, preserving unrelated work. Do not claim production activation without the running SHA, active profile and real connector responses. Update the checkpoint and handoff with tests, measurements, rollback and limitations.

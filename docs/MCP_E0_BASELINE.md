@@ -1,5 +1,7 @@
 # MCP E0 fixture baseline
 
+Historical fixture snapshot from local commit `42b2bd3ed42b4fe6309a307127b656ef9118b88f`. Its columns label text characters and text UTF-8 bytes separately; this fixture was ASCII-only, so the numbers coincide. Use `docs/MCP_TOKEN_COMPARISON.md` for the newer paired fixture revision. Do not compare rows across the two fixture revisions as a controlled before/after test.
+
 Deterministic fake-service calls on the same server revision under both response profiles. No live host, model, or provider call is made. Success and retries for real tasks, provider input/output/cache usage, and billed credits are unknown. Elapsed time is local tool-call time and varies by machine.
 
 Estimated tokens = model-visible text characters / 4; this is only an approximation. Structured content is reported separately because clients may expose it as well. Bytes below are UTF-8 bytes of the text content.
