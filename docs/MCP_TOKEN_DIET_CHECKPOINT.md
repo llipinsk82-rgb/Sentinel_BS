@@ -5,6 +5,7 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 Project ID: `SENTINEL_BS`. Work ID: `MCP_TOKEN_DIET`. This file is the task-specific durable checkpoint on branch `mcp-token-diet`. The canonical plan is `docs/HANDOFF_2026-12-18_MCP_TOKEN_DIET.md` (introduced by `47813fd`). The general Sentinel Project Memory checkpoint covers the wider project and does not establish E0–E4 acceptance.
 
 Current source commit with E1–E3 implementation and E0 comparison: `186b2f87c4a362a5202c1948f5831432de7f8de6`. It has not been deployed to the Hub. This checkpoint records no deployed compact SHA.
+PR #12 remains open and unmerged. Branch head `9097297ee081f576bc5ebcd0971041aa48547651` was pushed and its checkpoint blob was read back from GitHub (`a3e87f3ade5ebf57ab7d4f263f6c8eaaab009061`, prior checkpoint revision). A post-push real ChatGPT `hosts_list` still returned 10 text blocks with full telemetry, confirming compact is not active on that connection.
 
 ## Pre-change reconciliation, 2026-12-18
 
@@ -30,6 +31,8 @@ Current source commit with E1–E3 implementation and E0 comparison: `186b2f87c4
 The paired fixture revision and command are in `docs/MCP_TOKEN_COMPARISON.md` and `scripts/mcp_token_report.py`. This exercises identical deterministic tool calls under `legacy` and `compact`. Examples from the current fixture: inventory text content 770 to 162 characters (79% less), search 3813 to 1239 (68% less), recent audit 14790 to 971 (93% less). UTF-8 byte values are separately reported; non-ASCII output produces different byte counts. These are local response sizes, not actual provider tokens or credit savings. `tools/list` is unchanged except for new arguments; required scope and safety descriptions remain.
 
 Full suite in this review environment (Python 3.12.0, MCP SDK 1.30.0): clean `main` at `7846c76` had 1715 passed, 7 failed, 64 skipped; this branch had 1737 passed, 7 failed, 64 skipped under `legacy` and exactly the same counts under `compact`. The seven failing test names are identical on all three runs: `test_windows_editor_round_trip_and_drift`, `test_assignment_context_and_safe_audit_without_policy_engine`, `test_full_policy_manager_apply_keeps_same_agent_and_mcp_session`, `test_built_wheel_contains_panel_templates_and_static_assets`, and three config-view tests in `test_policy_panel_routes.py`. These are existing failures in this environment, not proven product regressions. After the final file-range and fixture adjustments, 60 focused MCP/Agent/Broker/integration tests passed under each profile, including real local MCP SDK transport. This does not substitute for the actual Claude or ChatGPT connected acceptance tests.
+
+GitHub Actions run `50404701587` for head `9097297` failed before a runner or any step started. The check annotation states: "The job was not started because an Actions budget is preventing further use." This is an environment/budget gate, not evidence that CI tests failed. The same test commands passed locally. Do not retry the same workflow until the Actions budget changes.
 
 ## Rollback and rollout gate
 
