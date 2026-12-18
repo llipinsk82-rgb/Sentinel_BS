@@ -156,6 +156,8 @@ class MCPToolService:
         max_depth: int = 3,
         max_entries: int = 200,
         max_bytes: int | None = None,
+        byte_offset: int | None = None,
+        file_version: str | None = None,
         timeout_seconds: float = 30,
         project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
@@ -168,7 +170,17 @@ class MCPToolService:
         if operation == "read":
             if max_bytes is not None:
                 args["max_bytes"] = max_bytes
-        elif operation == "download":
+            if byte_offset is not None:
+                if type(byte_offset) is not int or byte_offset < 0:
+                    raise MCPToolError("byte_offset must be a nonnegative integer")
+                args["byte_offset"] = byte_offset
+            if file_version is not None:
+                if byte_offset is None or not isinstance(file_version, str) or not file_version:
+                    raise MCPToolError("file_version requires a byte_offset")
+                args["file_version"] = file_version
+        elif byte_offset is not None or file_version is not None:
+            raise MCPToolError("byte_offset and file_version require operation=read")
+        if operation == "download":
             effective_max = _MAX_INLINE_TRANSFER_BYTES if max_bytes is None else max_bytes
             if (
                 isinstance(effective_max, bool)
@@ -535,6 +547,11 @@ class MCPToolService:
             }
         )
         return result
+
+    async def job_wait(self, job_id: str, wait_seconds: float) -> dict[str, object]:
+        self._require_scope("sentinel:read")
+        await self.jobs.wait_terminal(job_id, wait_seconds)
+        return self.job_get(job_id)
 
     async def job_cancel(self, job_id: str) -> dict[str, object]:
         self._require_scope("sentinel:write")

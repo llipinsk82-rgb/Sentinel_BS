@@ -21,9 +21,10 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Awaitable, Callable, Protocol
 
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
+from sentinel_bs_shared.read_range import file_version, range_payload
 
 from .policy import LocalPolicy, PolicyDenied, trusted_windows_executable, validate_local_windows_path
-from .windows_files import locked_parents, locked_directory, read_verified, rename_verified, locked_executable
+from .windows_files import locked_parents, locked_directory, read_verified, read_verified_range, rename_verified, locked_executable
 
 
 def _windows_service_helper_action(action: str, unit: str) -> str:
@@ -330,6 +331,27 @@ class OperationExecutor:
         if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
             raise ValueError("max_bytes must be positive integer")
         limit = min(requested, self.policy.limits.max_read_bytes)
+        if mode == "read" and "byte_offset" in request.args:
+            offset = request.args["byte_offset"]
+            expected = request.args.get("file_version")
+            if type(offset) is not int or offset < 0 or (expected is not None and not isinstance(expected, str)):
+                raise ValueError("invalid byte_offset or file_version")
+            with locked_parents(target):
+                data, before, after = read_verified_range(target, offset, limit + 4)
+            if not stat.S_ISREG(before.st_mode):
+                return self._failure_result("not_regular_file", started)
+            version = file_version(before)
+            if version != file_version(after) or (expected is not None and expected != version):
+                return self._failure_result("file_changed", started)
+            if offset > before.st_size:
+                return self._failure_result("byte_offset_out_of_range", started)
+            try:
+                payload = range_payload(data, offset=offset, total_bytes=before.st_size,
+                                        max_bytes=limit, version=version)
+            except ValueError as exc:
+                return self._failure_result(str(exc), started)
+            payload["path"] = str(target)
+            return self._structured_result(payload, started)
         if mode == "download":
             limit = min(limit, 512 * 1024)
         with locked_parents(target):

@@ -85,6 +85,42 @@ def _setup(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_wait_terminal_completion_timeout_cancel_restart_and_disconnect(tmp_path):
+    storage, identity, sessions, broker = _setup(tmp_path)
+    job = broker.store.create(host_id=identity.host_id, operation="exec", args_summary={},
+                              actor="test", timeout_seconds=30)
+    # A queued job has no agent side effects and can be cancelled locally.
+    pending = asyncio.create_task(broker.wait_terminal(job.job_id, 2))
+    await asyncio.sleep(0)
+    cancelled = await broker.cancel(job.job_id)
+    assert cancelled.status is JobStatus.CANCELLED
+    assert (await pending).status is JobStatus.CANCELLED
+    assert not broker._job_waiters
+    assert (await JobBroker(storage, sessions).wait_terminal(job.job_id, 0.1)).status is JobStatus.CANCELLED
+
+    job = broker.store.create(host_id=identity.host_id, operation="exec", args_summary={},
+                              actor="test", timeout_seconds=30)
+    assert (await broker.wait_terminal(job.job_id, 0.01)).status is JobStatus.QUEUED
+    pending = asyncio.create_task(broker.wait_terminal(job.job_id, 10))
+    await asyncio.sleep(0)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert not broker._job_waiters
+
+    broker.store.transition(job.job_id, JobStatus.DISPATCHED)
+    pending = asyncio.create_task(broker.wait_terminal(job.job_id, 2))
+    await asyncio.sleep(0)
+    broker.handle_result(Envelope.new(
+        MessageType.JOB_RESULT, host_id=identity.host_id, job_id=job.job_id,
+        payload=JobResultPayload(status="success", exit_code=0, stdout="done", stderr="",
+                                 truncated=False, duration_ms=1).model_dump(),
+    ))
+    assert (await pending).status is JobStatus.SUCCESS
+    assert (await broker.wait_terminal(job.job_id, 2)).status is JobStatus.SUCCESS
+
+
+@pytest.mark.asyncio
 async def test_submit_rejects_offline_host(tmp_path) -> None:
     storage, identity, sessions, broker = _setup(tmp_path)
     with pytest.raises(JobDispatchError):

@@ -43,18 +43,14 @@ def _clean(text: str) -> str:
     return _ANSI_RE.sub("", text) if "\x1b" in text or "\r" in text else text
 
 
-def _window(text: str, limit: int, offset: int | None) -> tuple[str, dict[str, int] | None]:
+def _window(text: str, limit: int, offset: int | None) -> tuple[str, dict[str, int | None] | None]:
     """Return text that fits ``limit`` chars plus paging info when cut."""
     total = len(text)
     if offset is not None:
         start = max(0, min(offset, total))
         chunk = text[start:start + limit]
         end = start + len(chunk)
-        if start == 0 and end == total:
-            return chunk, None
-        info = {"total_chars": total, "offset": start}
-        if end < total:
-            info["next_offset"] = end
+        info = {"total_chars": total, "offset": start, "next_offset": end if end < total else None}
         return chunk, info
     if total <= limit:
         return text, None
@@ -62,7 +58,8 @@ def _window(text: str, limit: int, offset: int | None) -> tuple[str, dict[str, i
     tail = limit - head
     omitted = total - head - tail
     marker = f"\n…[{omitted} chars omitted; job_get output_offset={head} to page]…\n"
-    return text[:head] + marker + text[-tail:], {"total_chars": total, "omitted_chars": omitted}
+    return text[:head] + marker + text[-tail:], {"total_chars": total, "omitted_chars": omitted,
+                                                  "next_offset": head}
 
 
 def compact_job(
@@ -77,22 +74,72 @@ def compact_job(
         return data
     result: dict[str, Any] = {}
     for key, value in data.items():
-        if key in _VERBOSE_ONLY_KEYS or value is None:
+        if key in _VERBOSE_ONLY_KEYS or (value is None and not (
+            key in {"exit_code", "error_code"} and data.get("status") != "success"
+        )):
             continue
-        if key == "truncated" and value is False:
+        if key == "truncated" and value is False and data.get("status") == "success":
             continue
         result[key] = value
     progress = data.get("progress")
     if isinstance(progress, dict) and progress.get("stage") and data.get("live_state") != "finished":
         result["stage"] = progress["stage"]
+    summary = data.get("args_summary")
+    if data.get("operation") == "edit" and data.get("status") == "success" and isinstance(summary, dict):
+        for key in ("path", "mode"):
+            if isinstance(summary.get(key), str):
+                result[key] = summary[key]
+        if isinstance(summary.get("bytes"), int):
+            result["bytes_submitted"] = summary["bytes"]
+    if (data.get("operation") == "service" and data.get("status") == "success"
+            and isinstance(summary, dict) and summary.get("action") == "status"):
+        result["unit"] = summary.get("service")
+        raw = data.get("stdout")
+        if isinstance(raw, str):
+            active = re.search(r"^\s*Active:\s+(\S+)(?:\s+\(([^)]+)\))?(?:\s+since\s+([^;\n]+))?", raw, re.M)
+            pid = re.search(r"^\s*Main PID:\s+(\d+)", raw, re.M)
+            if active:
+                result["active_state"] = active.group(1)
+                if active.group(2):
+                    result["sub_state"] = active.group(2)
+                if active.group(3):
+                    result["since"] = active.group(3)
+            if pid:
+                result["main_pid"] = int(pid.group(1))
+            result["stdout"] = "\n".join(raw.splitlines()[-10:])
+    if data.get("operation") == "read" and data.get("status") == "success":
+        raw = data.get("stdout")
+        if isinstance(raw, str) and raw.startswith("{"):
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("operation") == "search":
+                matches = payload.get("matches")
+                if isinstance(matches, list):
+                    lines = []
+                    for match in matches:
+                        if not isinstance(match, dict):
+                            continue
+                        path = match.get("path")
+                        if not isinstance(path, str):
+                            continue
+                        line = match.get("line_number")
+                        excerpt = match.get("preview")
+                        lines.append(f"{path}:{line}: {str(excerpt)[:120]}" if isinstance(line, int)
+                                     else path)
+                    result["stdout"] = "\n".join(lines)
+                    result["match_count"] = len(matches)
+                    if payload.get("truncated"):
+                        result["truncated"] = True
     if data.get("operation") in _WINDOWED_OPERATIONS or "operation" not in data:
         limit = DEFAULT_MAX_OUTPUT_CHARS if max_output_chars is None else max_output_chars
-        limit = max(200, min(int(limit), MAX_OUTPUT_CHARS_LIMIT))
+        limit = max(1, min(int(limit), MAX_OUTPUT_CHARS_LIMIT))
         for stream in ("stdout", "stderr"):
             text = result.get(stream)
             if not isinstance(text, str):
                 continue
-            if text == "":
+            if text == "" and output_offset is None:
                 del result[stream]
                 continue
             shown, info = _window(_clean(text), limit, output_offset)
@@ -122,8 +169,8 @@ def lean_tool(shape: Callable[[Any, dict[str, Any]], Any] | None = None, *, prof
     """Wrap a FastMCP tool so its text content is minified JSON.
 
     FastMCP's default text form is indent=2 JSON (one block per list item),
-    which repeats the structured content at roughly double the size. The
-    structured content stays identical for clients that read it.
+    which repeats the structured content at roughly double the size. Text and
+    structured content carry equivalent profile-shaped data.
     """
     def decorate(func):
         signature = inspect.signature(func)
@@ -159,3 +206,27 @@ def shape_job(value: Any, kwargs: dict[str, Any]) -> Any:
         max_output_chars=kwargs.get("max_output_chars"),
         output_offset=kwargs.get("output_offset"),
     )
+
+
+def shape_hosts(value: Any, kwargs: dict[str, Any]) -> Any:
+    if kwargs.get("verbose"):
+        return value
+    keys = ("host_id", "label", "hostname", "status", "agent_version", "last_seen_at", "capabilities")
+    return [{key: host[key] for key in keys if host.get(key) is not None} for host in value]
+
+
+def shape_audit(value: Any, kwargs: dict[str, Any], job_lookup: Callable[[str], Any] | None = None) -> Any:
+    if kwargs.get("verbose"):
+        return value
+    rows = []
+    for event in value:
+        row = {"job_id": event.get("job_id"), "operation": event.get("operation"),
+               "status": event.get("result"), "created_at": event.get("timestamp")}
+        if job_lookup is not None and event.get("job_id"):
+            job = job_lookup(event["job_id"])
+            if job is not None:
+                row["exit_code"] = job.exit_code
+                row["error_code"] = job.error_code
+                row["truncated"] = job.truncated
+        rows.append({key: item for key, item in row.items() if item is not None})
+    return rows

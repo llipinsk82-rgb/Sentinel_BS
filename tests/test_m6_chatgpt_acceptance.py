@@ -462,7 +462,7 @@ limits:
                     audit = await _wait_for_tool_value(
                         session,
                         "audit_recent",
-                        {"host_id": identity.host_id, "limit": 20},
+                        {"host_id": identity.host_id, "limit": 20, "verbose": True},
                         lambda value: len(value["result"]) >= 2,
                     )
                     actors = {row["actor"] for row in audit["result"]}
