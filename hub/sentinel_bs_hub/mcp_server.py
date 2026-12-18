@@ -7,6 +7,7 @@ from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, StrictInt
 
+from .mcp_compact import lean_tool, shape_job
 from .mcp_tools import MCPToolService
 
 
@@ -44,16 +45,19 @@ def build_mcp_server(
     )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean_tool()
     def hosts_list() -> list[dict[str, object]]:
         """Requires sentinel:read. List enrolled hosts and current public runtime metadata."""
         return service.hosts_list()
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean_tool()
     def host_capabilities(host_id: str) -> dict[str, object]:
         """Requires sentinel:read. Return public metadata and advertised capabilities for one host."""
         return service.host_capabilities(host_id)
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_update(
         host_id: str,
         project_context: dict[str, str] | None = None,
@@ -62,6 +66,7 @@ def build_mcp_server(
         return await service.host_update(host_id, project_context=project_context)
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_exec(
         host_id: str,
         argv: list[str],
@@ -76,6 +81,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_script_run(
         host_id: str,
         interpreter: str,
@@ -95,6 +101,7 @@ def build_mcp_server(
         )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean_tool(shape_job)
     async def host_read(
         host_id: str,
         path: str,
@@ -120,6 +127,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_edit(
         host_id: str,
         path: str,
@@ -171,6 +179,7 @@ def build_mcp_server(
     tool_service = service
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_service(
         host_id: str,
         service: str,
@@ -190,6 +199,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def host_git(
         host_id: str,
         operation: Literal["status", "diff", "log", "rev-parse", "add", "commit", "apply-patch"],
@@ -221,20 +231,25 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean_tool(shape_job)
     async def job_get(
         job_id: str,
         action: Literal["get", "cancel"] = "get",
+        output_offset: int | None = None,
+        max_output_chars: int | None = None,
+        verbose: bool = False,
     ) -> dict[str, object]:
-        """Get live job state, or safely request cancellation.
+        """Get job state/output, or cancel. get: sentinel:read; cancel: sentinel:write.
 
-        action=get requires sentinel:read. action=cancel requires sentinel:write.
-        Existing callers that pass only job_id retain the read-only behavior.
+        Long stdout/stderr is shown head+tail (default 6000 chars); page with
+        output_offset (+max_output_chars). verbose=true returns the full record.
         """
         if action == "cancel":
             return await service.job_cancel(job_id)
         return service.job_get(job_id)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean_tool()
     def audit_recent(
         host_id: str | None = None,
         operation: str | None = None,
@@ -248,6 +263,7 @@ def build_mcp_server(
         )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean_tool()
     def project_memory(
         action: Literal["checkpoint", "history", "operation", "verifications", "rejections", "runner_history"] = "checkpoint",
         project_id: str | None = None,
@@ -276,6 +292,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean_tool()
     def project_verify_stage(
         project_id: str,
         stage_id: str,

@@ -44,6 +44,9 @@ async def _wait_for_tool_value(session, tool_name: str, args: dict, predicate, t
     deadline = asyncio.get_running_loop().time() + timeout
     last = None
     while asyncio.get_running_loop().time() < deadline:
+        if tool_name == "job_get":
+            # These tests audit full job records; ask for the verbose form.
+            args = {"verbose": True, **args}
         result = await session.call_tool(tool_name, args)
         assert not result.isError
         last = result.structuredContent
@@ -342,7 +345,7 @@ limits:
                 patch_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": patch_submit.structuredContent["job_id"]},
+                    {"job_id": patch_submit.structuredContent["job_id"], "verbose": True},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert git_target.read_text(encoding="utf-8") == "after\n"

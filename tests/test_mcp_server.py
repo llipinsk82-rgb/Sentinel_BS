@@ -20,6 +20,12 @@ EXPECTED_TOOLS = {
 }
 
 
+
+async def _call(server, name, args):
+    """FastMCP tools return CallToolResult; expose (content, structured)."""
+    result = await server.call_tool(name, args)
+    return result.content, result.structuredContent
+
 class DummyService:
     async def host_update(self, host_id, *, project_context=None):
         assert project_context in (None, {"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "TEST"})
@@ -144,7 +150,7 @@ async def test_build_mcp_server_registers_exact_stable_toolset() -> None:
 async def test_registered_tools_delegate_to_service() -> None:
     server = build_mcp_server(DummyService())
 
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_exec",
         {"host_id": "host-1", "argv": ["echo", "ok"], "timeout_seconds": 5},
     )
@@ -160,7 +166,7 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_read",
         {
             "host_id": "host-1",
@@ -180,7 +186,7 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
         "max_entries": 25,
     }
 
-    snapshot_result = await server.call_tool(
+    snapshot_result = await _call(server, 
         "host_read",
         {
             "host_id": "host-1",
@@ -206,7 +212,7 @@ async def test_host_tools_expose_inline_binary_transfer_without_new_tool() -> No
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    download = await server.call_tool(
+    download = await _call(server, 
         "host_read",
         {
             "host_id": "host-1",
@@ -218,7 +224,7 @@ async def test_host_tools_expose_inline_binary_transfer_without_new_tool() -> No
     _download_content, download_structured = download
     assert download_structured["operation"] == "download"
 
-    upload = await server.call_tool(
+    upload = await _call(server, 
         "host_edit",
         {
             "host_id": "host-1",
@@ -241,7 +247,7 @@ async def test_host_edit_exposes_copy_move_without_changing_tool_count() -> None
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_edit",
         {
             "host_id": "host-1",
@@ -267,7 +273,7 @@ async def test_host_edit_exposes_delete_with_required_recovery_path() -> None:
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_edit",
         {
             "host_id": "host-1",
@@ -293,7 +299,7 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    chmod_result = await server.call_tool(
+    chmod_result = await _call(server, 
         "host_edit",
         {
             "host_id": "host-1",
@@ -307,7 +313,7 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
     assert chmod_structured["operation"] == "chmod"
     assert chmod_structured["file_mode"] == "0600"
 
-    chown_result = await server.call_tool(
+    chown_result = await _call(server, 
         "host_edit",
         {
             "host_id": "host-1",
@@ -350,7 +356,7 @@ async def test_host_service_schema_exposes_read_checks_and_rejects_unknown_actio
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == EXPECTED_TOOLS
 
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_service",
         {
             "host_id": "host-1",
@@ -362,7 +368,7 @@ async def test_host_service_schema_exposes_read_checks_and_rejects_unknown_actio
     assert structured == {"job_id": "job-service"}
 
     with pytest.raises(ToolError, match="validation error"):
-        await server.call_tool(
+        await _call(server, 
             "host_service",
             {
                 "host_id": "host-1",
@@ -377,7 +383,7 @@ async def test_host_edit_rejects_boolean_chown_ids_before_service() -> None:
     server = build_mcp_server(DummyService())
 
     with pytest.raises(ToolError, match="validation error"):
-        await server.call_tool(
+        await _call(server, 
             "host_edit",
             {
                 "host_id": "host-1",
@@ -392,7 +398,7 @@ async def test_host_edit_rejects_boolean_chown_ids_before_service() -> None:
 @pytest.mark.asyncio
 async def test_host_service_parameter_does_not_shadow_service_backend() -> None:
     server = build_mcp_server(DummyService())
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_service",
         {
             "host_id": "host-1",
@@ -412,7 +418,7 @@ async def test_host_git_schema_exposes_apply_patch_without_new_tool() -> None:
     assert set(tools) == EXPECTED_TOOLS
 
     patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n"
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_git",
         {
             "host_id": "host-1",
@@ -426,7 +432,7 @@ async def test_host_git_schema_exposes_apply_patch_without_new_tool() -> None:
     assert structured == {"job_id": "job-git", "operation": "apply-patch", "patch": patch}
 
     with pytest.raises(ToolError, match="validation error"):
-        await server.call_tool(
+        await _call(server, 
             "host_git",
             {"host_id": "host-1", "operation": "destroy", "path": "/opt/repo"},
         )
@@ -447,7 +453,7 @@ async def test_tool_descriptions_document_scope_boundary() -> None:
 @pytest.mark.asyncio
 async def test_mutation_tool_accepts_optional_operation_key() -> None:
     server = build_mcp_server(DummyService())
-    result = await server.call_tool(
+    result = await _call(server, 
         "host_exec",
         {
             "host_id": "host-1",
@@ -477,7 +483,7 @@ async def test_host_update_schema_and_dispatch():
     tool = next(t for t in await server.list_tools() if t.name == "host_update")
     assert set(tool.inputSchema["properties"]) == {"host_id", "project_context"}
     assert tool.inputSchema["required"] == ["host_id"]
-    _, result = await server.call_tool("host_update", {
+    _, result = await _call(server, "host_update", {
         "host_id": "host-1",
         "project_context": {"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "TEST"},
     })

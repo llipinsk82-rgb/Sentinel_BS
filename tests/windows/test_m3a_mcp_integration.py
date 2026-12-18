@@ -41,6 +41,9 @@ async def _wait_for_tool_value(session, tool_name: str, args: dict, predicate, t
     deadline = asyncio.get_running_loop().time() + timeout
     last = None
     while asyncio.get_running_loop().time() < deadline:
+        if tool_name == "job_get":
+            # These tests audit full job records; ask for the verbose form.
+            args = {"verbose": True, **args}
         result = await session.call_tool(tool_name, args)
         assert not result.isError
         last = result.structuredContent
