@@ -85,12 +85,18 @@ def compact_job(
     if isinstance(progress, dict) and progress.get("stage") and data.get("live_state") != "finished":
         result["stage"] = progress["stage"]
     summary = data.get("args_summary")
-    if data.get("operation") == "edit" and data.get("status") == "success" and isinstance(summary, dict):
-        for key in ("path", "mode"):
-            if isinstance(summary.get(key), str):
-                result[key] = summary[key]
-        if isinstance(summary.get("bytes"), int):
-            result["bytes_submitted"] = summary["bytes"]
+    if data.get("operation") == "edit" and data.get("status") == "success":
+        if isinstance(summary, dict):
+            for key in ("path", "mode"):
+                if isinstance(summary.get(key), str):
+                    result[key] = summary[key]
+            if isinstance(summary.get("bytes"), int):
+                result["bytes_submitted"] = summary["bytes"]
+        # The persisted Agent result has no before/after content. Write scope
+        # does not grant read scope, so deriving a diff here would bypass policy.
+        result["lines_changed"] = None
+        result["diff"] = None
+        result["edit_evidence_unavailable_reason"] = "agent_result_has_no_before_after_content"
     if (data.get("operation") == "service" and data.get("status") == "success"
             and isinstance(summary, dict) and summary.get("action") == "status"):
         result["unit"] = summary.get("service")

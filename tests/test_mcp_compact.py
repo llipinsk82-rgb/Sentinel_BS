@@ -93,6 +93,10 @@ def test_service_status_and_edit_summary_have_full_verbose_recovery():
     assert compact_job(service, verbose=True)["stdout"] == status_text
     edit = compact_job(_job(operation="edit", stdout="", args_summary={"path": "/tmp/a", "mode": "write", "bytes": 8}))
     assert edit["path"] == "/tmp/a" and edit["bytes_submitted"] == 8
+    assert edit["lines_changed"] is None and edit["diff"] is None
+    assert edit["edit_evidence_unavailable_reason"] == "agent_result_has_no_before_after_content"
+    assert "lines_changed" not in compact_job(_job(operation="edit"), verbose=True)
+    assert "edit_evidence_unavailable_reason" not in compact_job(_job(operation="edit", status="failed"))
 
 
 def test_search_rows_are_short_and_full_results_are_recoverable():
