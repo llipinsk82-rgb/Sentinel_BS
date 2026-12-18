@@ -67,7 +67,7 @@ class _Svc:
 
 @pytest.mark.asyncio
 async def test_server_sends_one_minified_block():
-    server = build_mcp_server(_Svc())
+    server = build_mcp_server(_Svc(), response_profile="compact")
     res = await server.call_tool("job_get", {"job_id": "j1"})
     assert len(res.content) == 1 and "\n  " not in res.content[0].text
     assert json.loads(res.content[0].text) == res.structuredContent
@@ -76,3 +76,21 @@ async def test_server_sends_one_minified_block():
     assert full.structuredContent["stdout"] == "y" * 20_000
     hosts = await server.call_tool("hosts_list", {})
     assert len(hosts.content) == 1 and hosts.structuredContent == {"result": [{"host_id": "h1"}, {"host_id": "h2"}]}
+
+
+@pytest.mark.asyncio
+async def test_legacy_profile_is_default_and_unchanged(monkeypatch):
+    monkeypatch.delenv("SENTINEL_BS_MCP_RESPONSE_PROFILE", raising=False)
+    server = build_mcp_server(_Svc())
+    content, structured = await server.call_tool("job_get", {"job_id": "j1"})
+    assert structured["stdout"] == "y" * 20_000 and "progress_history" in structured
+    paged = await server.call_tool("job_get", {"job_id": "j1", "output_offset": 0, "max_output_chars": 500})
+    assert paged.structuredContent["stdout"] == "y" * 500
+
+
+def test_env_selects_profile(monkeypatch):
+    from sentinel_bs_hub.mcp_compact import resolve_profile
+    monkeypatch.setenv("SENTINEL_BS_MCP_RESPONSE_PROFILE", "compact")
+    assert resolve_profile(None) == "compact"
+    with pytest.raises(ValueError):
+        resolve_profile("tiny")

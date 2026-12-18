@@ -1,183 +1,187 @@
-# Handoff — Blackserv MCP token diet (2026-12-18)
+# Handoff — Sentinel BS MCP credit efficiency (2026-12-18)
 
-For: Codex or Claude Code, working in this repo (`sentinel_bs`).
-Goal: cut the tokens Blackserv MCP costs per session as far as possible
-**without removing any capability**. Every saving needs an opt-in way back to
-the full data (`verbose`, paging, filters).
+For: Codex or Claude Code, working in this repo.
+Merges two plans: the ChatGPT "Credit Efficiency Plan" (structure, measurement,
+safety, rollout) and the Claude token-diet work on branch `mcp-token-diet`
+(PR #12, already built).
 
-Branch: `mcp-token-diet` (PR #12, open, not merged).
+## Objective
 
-## Why it costs tokens
+Cut the provider credits used per successfully completed, verified task,
+without losing correctness, safety, observability or operator control.
 
-Every MCP result goes into the model's context and is re-sent on every later
-turn. So the cost of a result is its size × the turns left in the session.
-The main costs, biggest first:
+## What we know, and what we don't
 
-1. Large tool results (full stdout, full job records, progress history).
-2. Polling: each `job_get` call is a round trip that re-sends the whole context.
-3. Tool definitions (names, descriptions, schemas), sent with every message.
-4. Fixed client overhead (claude.ai system prompt, other connectors) — out of scope.
+- Recent audit sample (200 events): 114 exec, 48 read, 20 edit, 3 service,
+  3 fleet_config_assign, 3 policy_apply, 8 health_alert, 1
+  project_request_rejected. That's an event mix, not a token or billing
+  measurement.
+- Measured on PR #12 (model-visible text per result, compact profile):
 
-## Ground rules (all stages)
+  | Case | Legacy | Compact | Saved |
+  |---|---|---|---|
+  | systemctl status, 15 lines | 10,670 chars | 753 | 93% |
+  | log tail, 300 lines | 34,115 | 6,318 | 81% |
+  | 3,000-line output | 256,815 | 6,319 | 98% |
+  | running-job poll | 9,935 | 89 | 99% |
 
-- Change only the MCP boundary: `hub/sentinel_bs_hub/mcp_server.py`,
-  `hub/sentinel_bs_hub/mcp_compact.py`, and MCP-only helpers. Don't change the
-  service layer's return data (`mcp_tools.py`), the panel, the agents or the
-  OAuth scopes, unless a stage says so.
-- Keep every tool's scope requirement (`sentinel:read` / `sentinel:write`) and
-  its policy checks exactly as they are.
-- Each new size-reducing default needs an escape hatch, and a test proving the
-  escape hatch returns the full data.
-- File read/download content must never be silently cut. It already has
-  `max_bytes`.
-- Run the tests after each stage:
-  `.venv/bin/python -m pytest -q -p no:cacheprovider`
-  Known pre-existing failures (also on `main`, don't fix here):
-  `test_editor_review::test_windows_editor_round_trip_and_drift`,
+- These are **bytes, not credits**. Never claim a credit reduction without
+  provider billing data. Record missing metrics as unknown.
+- Hidden cost found: FastMCP sends results as `indent=2` JSON text, with one
+  text block per list item, and the same data again as structuredContent.
+
+## Ground rules (every stage)
+
+- Change the MCP boundary only (`mcp_server.py`, `mcp_compact.py`, MCP-only
+  helpers) unless a stage says otherwise. Don't change service return data,
+  the panel or the agents without a reason recorded in the commit.
+- **No loss of** authorization scopes, policy checks, audit, idempotency
+  (`operation_key`), execution limits, error visibility or recoverable
+  evidence. Never omit failure indicators (status, exit_code, error_code,
+  truncation).
+- **Legacy stays the default.** Everything new sits behind the response
+  profile (below) or an explicit argument. Existing clients (ChatGPT,
+  `test_m6`, `test_m7`) must see no change under `legacy`.
+- Every reduction has a way back to the full data (`verbose=true`, paging).
+- File read/download content is never silently cut; it has `max_bytes`.
+- Don't change agent heartbeats or execution timeouts to save tokens.
+- Run the tests after each stage: `.venv/bin/python -m pytest -q -p no:cacheprovider`.
+  Known failures on `main` (don't fix here): `test_editor_review::test_windows_editor_round_trip_and_drift`,
   `test_fleet_panel::test_assignment_context_and_safe_audit_without_policy_engine`,
   `test_m5b_policy_manager_integration::test_full_policy_manager_apply_keeps_same_agent_and_mcp_session`,
   and 3 tests in `test_policy_panel_routes.py`.
-- One commit per stage, with the measured before/after numbers in the message.
+- One commit per stage, with measured before/after numbers in the message.
+
+## The response profile switch (already built)
+
+`SENTINEL_BS_MCP_RESPONSE_PROFILE=legacy|compact` (default `legacy`), or
+`build_mcp_server(..., response_profile=...)`.
+
+- `legacy`: exactly the old FastMCP behaviour. The one exception: a caller who
+  explicitly passes `job_get output_offset` / `max_output_chars` gets a window
+  of the output.
+- `compact`: minified single-block JSON, compact job records, windowed output,
+  ANSI stripped. `verbose=true` returns the full record.
+
+Rollout means flipping this per deployment, not changing code.
 
 ---
 
-## Stage 0 — Measurement harness  *(do first)*
+## E0 — Baseline  *(do first)*
 
-Make the savings measurable, so every later stage reports real numbers.
+1. Add `scripts/mcp_token_report.py`. It builds the server with a fake service
+   (pattern: `tests/test_mcp_compact.py::_Svc`) under both profiles and prints,
+   per tool and fixture: text-content chars, structuredContent chars, estimated
+   tokens (chars/4, labelled as an estimate), and the size of `tools/list`.
+2. Define 10 representative workflows: inventory, service status, targeted
+   file read, search, git status/diff, test failure, long job, reconnect,
+   policy rejection, authorized staging edit.
+3. For each, record elapsed time, number of tool calls, bytes returned,
+   estimated tokens, success and retries. Where provider usage is available,
+   record input, output, cache read/write and credits separately.
+4. Paired runs only: same prompts, model, effort, client and fixture revision.
 
-- Add `scripts/mcp_token_report.py`. It builds the server with a fake service
-  (pattern: `tests/test_mcp_compact.py::_Svc`), calls each tool with realistic
-  fixtures, and prints per tool: `len(content[0].text)` and an estimated token
-  count (chars / 4).
-- Also print the size of `tools/list` (all tool definitions as the client sees
-  them) — get it from `await server.list_tools()` and dump it as JSON.
-- Fixtures: a small command (15 lines), a log tail (300 lines), a 3,000-line
-  output, a running job with 32 progress samples, `hosts_list` with 5 hosts,
-  `audit_recent` with 50 entries, `project_memory` checkpoint.
+**Done when:** the baseline table exists in `docs/` and the script runs in CI.
 
-**Done when:** the script runs and prints a table; the numbers go into this
-doc under "Results".
+## E1 — Compact responses  *(mostly built, PR #12)*
 
-## Stage 1 — Finish and merge PR #12  *(already built)*
-
-Already on the branch:
-- Minified JSON text content in one block (FastMCP default is `indent=2`, one
-  block per list item).
-- Job results drop bookkeeping, duplicate alias fields, nulls and the
-  32-sample `progress_history`; `job_get verbose=true` returns the full record.
-- exec/script/service/git output is shown head+tail (6000 chars by default),
-  pageable with `job_get output_offset` + `max_output_chars`. ANSI codes stripped.
-
-Measured: systemctl status 10,670 → 753 chars (-93%); 300-line log
-34,115 → 6,318 (-81%); 3,000 lines 256,815 → 6,319 (-98%); running-job poll
-9,935 → 89 (-99%).
+Built:
+- `hub/sentinel_bs_hub/mcp_compact.py`: `lean_tool` wrapper, `compact_job`,
+  head+tail output window (6000 chars default) with paging, ANSI stripping;
+  only exec/script_run/service/git/lifecycle_update output is windowed.
+- `job_get` takes `output_offset`, `max_output_chars`, `verbose`.
+- Tests: `tests/test_mcp_compact.py` (both profiles, env switch, paging).
 
 To do:
-- Review the PR. Check that `lean_tool` keeps the declared output schema valid
-  for every tool (structuredContent must still match).
-- Merge, deploy the hub, restart it, and reconnect the connector in claude.ai.
-- Live check on a real host: `host_exec` `["journalctl","-n","500"]`, then
-  `job_get` — expect a windowed result with `stdout_window`; then
-  `job_get verbose=true` — expect the full record.
+- `hosts_list` compact rows (id, label, status, agent version, last seen,
+  relevant capabilities). Full telemetry with `verbose=true`. Compact profile only.
+- `audit_recent` compact rows (job_id, operation, status, exit_code,
+  created_at); default limit stays 50 under legacy, 10 under compact.
+- Check that every terminal state (success, failed, timeout, cancelled,
+  denied, rejected) keeps its failure indicators in compact output.
+- Measure `tools/list` and decide whether descriptions need shortening
+  (keep `Requires sentinel:read/write` and safety wording, keep `Literal` types).
 
-## Stage 2 — Wait for the result instead of polling  *(biggest remaining win)*
+## E2 — Evidence retrieval and small results
 
-Today: `host_exec` returns a queued job, then the model polls `job_get`
-2–5 times. Each poll re-sends the whole conversation.
+1. **Output cursors.** Make `output_offset` safe: never split a UTF-8
+   character, use stable ordering, and always return `total_chars` and
+   `next_offset`. Paging reads stored output; it never re-runs the job.
+2. **File ranges.** `host_read operation=read` gets `start_line`/`end_line`
+   (or byte ranges) and `tail_lines`, with a continuation token and a file
+   version check (mtime+size or a hash). On a version mismatch, return an
+   error that says the file changed, not mixed content.
+3. **Search.** Return `path:line: excerpt` rows with short excerpts, capped by
+   `max_entries`.
+4. **Edit results.** On success return status, path, bytes, lines changed and
+   a short diff (~60 lines max); never echo the whole file. Full with `verbose`.
+5. **Service status.** Return unit, active/sub state, since, main PID and the
+   last 10 log lines. Full text with `verbose`.
+6. Check path and symlink protection, redaction and retention rules for all of
+   the above, and Windows/Linux parity (`tests/windows/`).
 
-- Add `wait_seconds: float = 0` to `host_exec`, `host_script_run`, `host_read`,
-  `host_edit`, `host_service`, `host_git` (and `host_update` if safe).
-- With `wait_seconds > 0`, the MCP layer submits the job, then waits for it to
-  finish (cap at e.g. 25 s, below client timeouts) and returns the finished,
-  compacted result. If it's still running, it returns the compact running
-  state, and the model falls back to `job_get`.
-- Waiting must use the existing job store/events, not a busy loop. Look at how
-  `job_get` reads live state in `mcp_tools.py`.
-- Consider defaulting `wait_seconds` to ~15 for exec and read. Measure first.
+Items 4–5 apply only under the compact profile.
 
-**Tests:** fast job → one call returns the final result; slow job → returns the
-running state at the cap; a cancel still works.
+## E3 — Bounded wait instead of polling
 
-## Stage 3 — Shorter tool definitions
+- Add `wait_seconds` to `job_get` (server cap ~25 s, configurable). If the job
+  finishes inside the window, return the terminal result; otherwise return
+  the current state, and the client may call again.
+- Wait on the existing job events or store, not a busy loop, and never hold a
+  database transaction while waiting.
+- Test: completion during the wait, timeout at the cap, cancel during the
+  wait, client disconnect, hub restart, and the race with completion.
+- Never auto-resubmit a mutation whose outcome is uncertain; reconcile through
+  `job_get` / `operation_key`.
+- Benchmark waiting vs polling. Target: ≥25% fewer model round trips on long
+  jobs.
 
-Sent with every message, so a fixed saving on every turn.
+## E4 — Verification and rollout
 
-- Shorten docstrings to one line each, keeping the scope requirement words
-  (`Requires sentinel:read/write`) — some clients rely on them.
-- Remove defaults and descriptions the model doesn't need; keep `Literal` enums
-  (they prevent bad calls).
-- Don't merge tools in this stage. That changes the API for ChatGPT and
-  other clients (see Stage 7).
+1. All tests pass under both profiles (add a CI job that runs the MCP tests
+   with `SENTINEL_BS_MCP_RESPONSE_PROFILE=compact`; tests that audit full
+   records pass `verbose=true` there).
+2. Run the E0 workflows again, paired, under `compact`. Investigate every
+   regression in task success before going on.
+3. Roll out: staging hub with `compact` → the claude.ai connector →
+   ChatGPT only after its acceptance tests pass under `compact`.
+4. Check hub health, agent connectivity and audit completeness at each step.
+   Rollback = set the profile back to `legacy` and restart.
+5. Update the CTO/agent instructions: read only relevant files, use scoped
+   read/search and line ranges, run targeted tests before full gates, fetch
+   full logs only on failure, use `operation_key` for mutations, use
+   `wait_seconds` instead of tight polling.
 
-**Done when:** the `tools/list` size from Stage 0 drops, and
-`tests/test_mcp_server.py` (tool list and annotations) still passes.
+## Optional later
 
-## Stage 4 — Read less: search and line ranges
+- Merging tools to shrink `tools/list` breaks existing clients. Only consider
+  it if E0/E1 show tool definitions are a large share, and decide with the owner.
+- Prompt caching depends on the client and provider; Sentinel BS can't
+  control it.
 
-- `host_read operation=read`: add `start_line` / `end_line` (or `line_range`)
-  and `tail_lines`, so the model can read part of a file.
-- `operation=search`: return `path:line:text` lines, capped by `max_entries`,
-  not full JSON objects for every match.
-- `operation=list`: return compact rows (`name`, `type`, `size`), with full
-  stat only when `verbose=true`.
-- These may need small agent-side support. If the agent can't do line ranges
-  yet, slice in the MCP layer after the read, and mark it as a follow-up.
+## Acceptance
 
-## Stage 5 — Small edit and service results
+- All existing tests pass; legacy responses are unchanged.
+- No loss of authorization, audit, idempotency, execution limits, error
+  visibility or recoverable evidence.
+- Benchmark tasks reach the same verified outcomes.
+- Targets: ≥40% less model-visible tool-result content on inventory and status
+  workloads; ≥25% fewer round trips on long jobs with wait. (PR #12 already
+  shows 81–99% per result on job output.)
+- Report credits only with billing data; otherwise report bytes, calls and
+  estimated tokens with assumptions stated.
 
-- `host_edit`: on success return `{status, path, bytes, lines_changed}` plus a
-  short unified diff (cap ~60 lines). Never echo the whole file back. Keep the
-  full result under `verbose=true`.
-- `host_service status`: return `{unit, active, sub, since, main_pid}` plus the
-  last 10 log lines, not the full `systemctl status` text. Full text with
-  `verbose=true`.
-- `host_git`: `status` → porcelain short form; `diff` → windowed like exec output
-  (already covered by Stage 1).
+## Metrics and privacy
 
-## Stage 6 — Compact list tools
-
-- `hosts_list`: return one compact row per host
-  (`host_id, name, online, agent_version, last_seen`). Add `fields` or
-  `verbose` for the full metadata.
-- `host_capabilities`: drop rarely used keys by default and keep them under
-  `verbose`.
-- `audit_recent`: default `limit` 50 → 10. Return compact rows
-  (`job_id, operation, status, exit_code, created_at`), full rows with `verbose`.
-  Update `test_m3a` (it reads `args_summary` from audit rows) to pass `verbose`.
-- `project_memory`: check its largest actions (`history`, `runner_history`) and
-  page them.
-
-## Stage 7 — Optional: fewer tools
-
-Only if Stages 0–6 leave tool definitions as a noticeable share of the cost.
-Merging tools (for example `host_service` + `host_git` + `host_script_run` into
-one `host_action`) saves definition tokens but breaks existing clients and
-tests (`test_m6_chatgpt_acceptance`, `test_m7_product_acceptance`). Decide
-with the owner before starting.
-
-## Stage 8 — Verify end to end
-
-- Run the Stage 0 report and fill in the table below.
-- Real session on a live host, same task done before and after (for example:
-  check nginx status, tail its error log, fix one config line, reload). Compare
-  the total tokens the session used.
-- Update `AGENTS.md` / `CLAUDE.md` tool notes: mention `wait_seconds`,
-  `verbose`, `output_offset`, and the line ranges.
-
-## Results
-
-| Tool / case | Before (chars) | After (chars) | Saved |
-|---|---|---|---|
-| systemctl status, 15 lines | 10,670 | 753 | 93% |
-| log tail, 300 lines | 34,115 | 6,318 | 81% |
-| 3,000-line output | 256,815 | 6,319 | 98% |
-| job_get poll while running | 9,935 | 89 | 99% |
-| tools/list | — | — | Stage 3 |
-| polls per command | ~2–5 | — | Stage 2 |
+New metrics store only operation type, response profile, byte counts,
+duration, status, correlation ID and optional provider usage totals. No
+command text, credentials or file contents. Keep transport bytes,
+model-visible tokens and billed credits separate. Use existing audit/storage,
+with bounded retention.
 
 ## Prompt to start a session
 
 > Read `docs/HANDOFF_2026-12-18_MCP_TOKEN_DIET.md`. Work on branch
-> `mcp-token-diet`. Do Stage 0, then the next unfinished stage. Follow the
-> ground rules. Run the tests, record before/after numbers in the Results
-> table, commit, and stop at the end of the stage with a short summary.
+> `mcp-token-diet`. Do E0 if it isn't done, then the next unfinished stage.
+> Follow the ground rules. Run the tests, record before/after numbers, commit,
+> and stop at the end of the stage with a short summary.

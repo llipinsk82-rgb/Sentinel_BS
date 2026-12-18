@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import os
 import re
 from typing import Any, Callable
 
@@ -105,7 +106,19 @@ def compact_job(
     return result
 
 
-def lean_tool(shape: Callable[[Any, dict[str, Any]], Any] | None = None):
+RESPONSE_PROFILES = ("legacy", "compact")
+PROFILE_ENV = "SENTINEL_BS_MCP_RESPONSE_PROFILE"
+_EXPLICIT_COMPACT_ARGS = ("output_offset", "max_output_chars")
+
+
+def resolve_profile(value: str | None) -> str:
+    profile = (value if value is not None else os.environ.get(PROFILE_ENV, "legacy")).strip().lower() or "legacy"
+    if profile not in RESPONSE_PROFILES:
+        raise ValueError(f"{PROFILE_ENV} must be one of {RESPONSE_PROFILES}, got {profile!r}")
+    return profile
+
+
+def lean_tool(shape: Callable[[Any, dict[str, Any]], Any] | None = None, *, profile: str = "compact"):
     """Wrap a FastMCP tool so its text content is minified JSON.
 
     FastMCP's default text form is indent=2 JSON (one block per list item),
@@ -121,6 +134,11 @@ def lean_tool(shape: Callable[[Any, dict[str, Any]], Any] | None = None):
             value = func(*args, **kwargs)
             if inspect.isawaitable(value):
                 value = await value
+            if profile == "legacy":
+                # Unchanged FastMCP behaviour, unless the caller explicitly
+                # asks for a window of the output.
+                if shape is None or not any(kwargs.get(k) is not None for k in _EXPLICIT_COMPACT_ARGS):
+                    return value
             if shape is not None:
                 value = shape(value, kwargs)
             structured = {"result": value} if wraps_list else value
