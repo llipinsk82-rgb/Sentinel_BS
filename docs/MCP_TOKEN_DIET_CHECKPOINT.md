@@ -1,6 +1,16 @@
 # Sentinel BS MCP token diet checkpoint
 
-## 2026-12-19 remaining acceptance review
+## 2026-12-19 owner acceptance
+
+**Status `PROJECT_DONE` for `SENTINEL_BS/MCP_TOKEN_DIET` within the owner-accepted token-efficiency scope.** The owner accepted the working compact implementation, the documented E2/E3 evidence limits, and closure with the known clean-base test failures tracked as maintenance. This decision closes the task with the exceptions below. The original E0–E4 criteria and historical test results remain recorded.
+
+The [fixture comparison](MCP_TOKEN_COMPARISON.md) shows 79.0% less inventory text and 81.9% less service-status text in UTF-8 bytes. The paired local long-job benchmark reached the same terminal result and audit event with median MCP calls reduced from 7 to 3 per workflow. Existing CI runs [50525475402](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525475402) and [50525470774](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525470774) passed the fixture report and focused tests under both profiles. The merge candidate and PR #12 integration commit `de755ae4b84fe458ce085db58adc015c442b917e` share tree `4abc47aebd4eccb706d118f2bb039fdbafb98774`. The recorded compact production release is `79664e36fa01cd40ee22204bf6b08792b92f6386`. Existing ChatGPT and Claude smoke job records both report success and exit code 0. Production health and connector coverage are documented in the historical rollout evidence.
+
+- E2 retained edit line count and diff remain UNKNOWN (JSON `null`). The Agent results lack authorized, operation-linked before/after content. Exact-revision native Windows parity remains UNKNOWN.
+- E3 bounded wait is functionally verified. Model round trips, the ≥25% model-round-trip target, actual provider input/output and cache tokens, and billed credit savings remain UNKNOWN. The paired end-user workflow matrix remains UNKNOWN.
+- E4 source integration and production rollout are accepted. The owner accepted the documented baseline failures for closure. The literal all-tests-pass condition was unmet in the archived suites. This review used existing evidence.
+
+## Historical 2026-12-19 remaining acceptance review
 
 Resumed from checkpoint commit `db277c4646a809c0af14609f9e2c5b02f4af823a` on `main`. Source under review is PR #12 merge `de755ae4b84fe458ce085db58adc015c442b917e`. New local tests used the checkpoint commit, whose tree differs from the merge only in documentation. The previously accepted production compact release is `79664e36fa01cd40ee22204bf6b08792b92f6386`. This review changed documentation only.
 
@@ -46,9 +56,14 @@ The clean base `7846c76babc477e882595436429933787a7cf9bf` and both archived prof
 | `test_policy_panel_routes.py::test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface` | Pre-existing assertion for the same `File access` heading. The assertion fails before later editor checks. |
 | `test_policy_panel_routes.py::test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml` | Pre-existing assertion for the former `Runtime YAML (not root-attested)` label in the revised view. |
 
-The six panel assertions are outside token-efficiency scope. The packaging failure is resolved in the supported test environment. No in-scope regression was identified in these failures. No new full-suite result is claimed.
+The clean base and both profile runs recorded the same failures. No in-scope regression was identified among them.
 
-## 2026-12-19 PR #12 integration verified
+### Separate maintenance items
+
+- **Panel assertions — OPEN.** Review the six pre-existing assertions listed above against current panel behavior, then verify the checks that those assertions previously prevented from running.
+- **Package test environment — OPEN.** Make the wheel-build test select the supported Python 3.12+ interpreter reliably, including for its child process. The archived targeted rerun passed with the Python 3.12 virtual environment first on PATH.
+
+## Historical 2026-12-19 PR #12 integration verification
 
 - [PR #12](https://github.com/llipinsk82-rgb/Sentinel_BS/pull/12) merged into `main` at 18:50:30 UTC as [`de755ae4b84fe458ce085db58adc015c442b917e`](https://github.com/llipinsk82-rgb/Sentinel_BS/commit/de755ae4b84fe458ce085db58adc015c442b917e). Its first parent is the reviewed base `7846c76babc477e882595436429933787a7cf9bf` and its second parent is the accepted head `8d4d78b3d12c1a0794b3c93d06da011850cb852e`. The reviewed 24-file diff covers MCP response shaping, range reads and search/status evidence, bounded wait, fixtures, tests and documentation. The `mcp-token-diet` ref still points to the accepted head and remains the base of PR #13. Retain the branch until that dependency is resolved.
 - GitHub Actions passed on the [PR merge candidate](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525475402) and the [branch push](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525470774). The PR job checked out `dc5bdf91281b1e4d7ce9cab34c811f1a3d3446be`. Its tree `4abc47aebd4eccb706d118f2bb039fdbafb98774` matches the merged commit. The workflow triggers do not include pushes to `main`. GitHub returned zero check runs and zero Actions runs for the merge SHA. A local Python 3.12 replay on that exact SHA passed the fixture report, 57 tests under each response profile, and 3 targeted Agent and Broker tests. The seven full-suite baseline failures documented below were outside this focused replay.
@@ -142,7 +157,7 @@ The accepted PR head is `8d4d78b3d12c1a0794b3c93d06da011850cb852e`, integrated i
 | E1 | PASS — COMPACT RESPONSES | Inventory, audit, compact terminal indicators and verbose recovery were verified. Matching inventory and service-status text fixtures are 79.0% and 81.9% smaller. The tool schema is 15,634 UTF-8 bytes under each profile. Keep the existing descriptions and safety wording. |
 | E2 | PARTIAL | Stored-output cursors, Unicode ranges and version mismatch, search and status paging, policy and verbose recovery have passing source evidence. Windows executor code ran on Linux. Exact-revision native Windows parity remains UNKNOWN. The retained edit diff and changed-line count are UNKNOWN for the reason above. |
 | E3 | PARTIAL | Event-driven wait, cap and terminal recovery have source coverage, including completion and race, timeout, cancellation, waiter cleanup and retained result on broker recreation. Production ChatGPT also exercised a wait on a running job. The matched local MCP workflow confirms the same verified outcome with fewer tool calls. The ≥25% model-round-trip target remains UNKNOWN. |
-| E4 | PRODUCTION ROLLOUT AND SOURCE INTEGRATION ACCEPTED / FULL ACCEPTANCE OPEN | Staging, rollback, production health/connectivity/audit and both connector acceptance records cover the deployed release. Merge-tree CI and focused regressions pass under both profiles, and the [operator guide](MCP_TOKEN_DIET_OPERATOR_GUIDE.md) covers the operating instructions. The pre-existing panel assertions keep the literal all-tests-pass condition open. Paired end-user workflow evidence and native Windows coverage remain open. |
+| E4 | ACCEPTED WITH DOCUMENTED EXCEPTIONS | Staging, rollback, production health/connectivity/audit and both connector acceptance records cover the deployed release. Merge-tree CI and focused regressions passed under both profiles. The [operator guide](MCP_TOKEN_DIET_OPERATOR_GUIDE.md) covers operating instructions. The paired end-user workflow matrix and native Windows parity remain UNKNOWN. The baseline failures are separate maintenance items. |
 
 The software default remains `legacy` and focused legacy compatibility tests passed. New search job and audit summaries carry the additive persisted `mode: search` field under both profiles. The production Hub uses its verified `compact` deployment override.
 
@@ -160,6 +175,6 @@ Rollback procedure after a verified deployment: restore `SENTINEL_BS_MCP_RESPONS
 
 The historical rollout first verified the owner's Claude.ai acceptance on the protected staging URL. It then enabled compact on the deployed production code, verified real MCP responses from both clients and recorded the running SHA and rollback readback. A local benchmark, commit or running binary alone does not prove compact activation.
 
-## Next action
+## Follow-up
 
-Keep `mcp-token-diet` while PR #13 depends on it. Full E0–E4 acceptance remains open. E2 needs authorized, job-linked edit evidence or an explicit criterion change, plus native Windows verification. E3/E4 need matched model-client traces and verified outcomes for the workflow matrix. Capture the same prompts, model, effort, client and fixture revision and report tool calls separately from observed model rounds. The existing CI workflow for native Windows has no run for the reviewed source. The panel baseline needs correction outside this task for a fully green suite. Report credits only if provider billing evidence is available.
+The accepted scope is closed. Track the baseline maintenance items above independently. If the owner opens a measurement follow-up, use matched end-user traces for model rounds and workflow outcomes, and attributable provider usage or billing records for tokens and credits. Exact-revision native Windows parity and authorized job-linked edit evidence require dedicated checks.

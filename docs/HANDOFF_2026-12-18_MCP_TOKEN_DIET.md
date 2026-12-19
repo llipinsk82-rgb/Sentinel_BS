@@ -4,7 +4,15 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 This document remains the canonical E0–E4 plan. The current evidence and rollback procedure are in [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md).
 
-## 2026-12-19 acceptance continuation handoff
+## 2026-12-19 owner acceptance and closure
+
+**`PROJECT_DONE` for the owner-accepted `SENTINEL_BS/MCP_TOKEN_DIET` scope.** The owner accepted the working compact implementation with the documented E2/E3 measurement limits and known baseline test failures. PR #12 is integrated at `de755ae4b84fe458ce085db58adc015c442b917e`. The accepted compact production release is `79664e36fa01cd40ee22204bf6b08792b92f6386`.
+
+Existing fixture and CI results verify compact responses under the two profiles. The paired local long-job workflow reached the same terminal result and audit event with median MCP calls reduced from 7 to 3. Retained edit `lines_changed` and `diff` remain UNKNOWN (JSON `null`), as does exact-revision native Windows parity. Model round trips, the ≥25% model-round-trip target, the paired end-user workflow matrix, actual provider token usage and billed credit savings remain UNKNOWN.
+
+The archived full suites retain seven clean-base failures. The [checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md#separate-maintenance-items) records two separate maintenance items covering six pre-existing panel assertions and the packaging test's interpreter selection. The packaging test passed with the supported Python 3.12 environment. The original E0–E4 plan below preserves the historical criteria.
+
+## Historical 2026-12-19 acceptance continuation handoff
 
 The review started at `db277c4646a809c0af14609f9e2c5b02f4af823a` on `main`. PR #12 remains integrated at `de755ae4b84fe458ce085db58adc015c442b917e`. The accepted compact production release is `79664e36fa01cd40ee22204bf6b08792b92f6386`. The latest [checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md) records the current acceptance ledger, paired measurements and test classification.
 
@@ -224,4 +232,4 @@ with bounded retention.
 
 ## Prompt to start a session
 
-> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md` on `main`. PR #12 is integrated as `de755ae4b84fe458ce085db58adc015c442b917e` and the compact production rollout on `79664e36fa01cd40ee22204bf6b08792b92f6386` is accepted. Keep E2 edit metrics UNKNOWN until authorized, job-linked before/after evidence exists or the owner revises the criterion. For E3/E4, use matched end-user traces to verify model rounds and workflow outcomes. Keep provider usage and credits UNKNOWN without attributable provider data. Reuse the recorded regressions and benchmark results. Native Windows coverage and the pre-existing panel suite failures require separate follow-up. Preserve production, Agent permissions, BMS, PR #13 and its base branch.
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md` on `main`. The owner-accepted Sentinel BS token-efficiency scope is PROJECT_DONE. Keep the documented E2 and E3 metrics UNKNOWN until attributable evidence is available. Treat baseline maintenance or further measurement as separate work if the owner opens it. Preserve production, Agent permissions, BMS, PR #13 and its base branch.
