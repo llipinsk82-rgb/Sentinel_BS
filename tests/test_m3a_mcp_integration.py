@@ -71,6 +71,9 @@ async def test_real_mcp_control_plane_survives_capability_reload_and_agent_resta
     (managed / "logs").mkdir()
     (managed / "logs" / "alpha.log").write_text("alpha", encoding="utf-8")
     (managed / "logs" / "ignore.txt").write_text("ignore", encoding="utf-8")
+    json_file = managed / "plain.json"
+    search_like_text = '{"operation":"search","matches":[{"path":"plain.txt"}]}'
+    json_file.write_text(search_like_text, encoding="utf-8")
     git_target = managed / "git.txt"
     git_target.write_text("before\n", encoding="utf-8")
 
@@ -199,12 +202,12 @@ limits:
                 assert not submitted.isError
                 job_id = submitted.structuredContent["job_id"]
 
-                job = await _wait_for_tool_value(
-                    session,
-                    "job_get",
-                    {"verbose": True, "job_id": job_id},
-                    lambda value: value["found"] and value["status"] == "success",
+                waited = await session.call_tool(
+                    "job_get", {"verbose": True, "job_id": job_id, "wait_seconds": 3},
                 )
+                assert not waited.isError
+                job = waited.structuredContent
+                assert job["found"] and job["status"] == "success"
                 assert "mcp-ok" in job["stdout"]
 
                 audit = await _wait_for_tool_value(
@@ -295,6 +298,23 @@ limits:
                 assert discovery_payload["operation"] == "search"
                 assert [row["path"] for row in discovery_payload["matches"]] == ["logs/alpha.log"]
                 assert discovery_payload["truncated"] is False
+                assert discovery_job["args_summary"]["mode"] == "search"
+                short_search = await session.call_tool("job_get", {"job_id": discovery_job_id})
+                assert not short_search.isError
+                if "progress_history" not in short_search.structuredContent:
+                    assert short_search.structuredContent["stdout"] == "logs/alpha.log"
+                else:
+                    assert short_search.structuredContent["stdout"] == discovery_job["stdout"]
+
+                plain = await session.call_tool("host_read", {
+                    "host_id": identity.host_id, "path": str(json_file),
+                })
+                assert not plain.isError
+                plain_job = await _wait_for_tool_value(
+                    session, "job_get", {"job_id": plain.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert plain_job["stdout"] == search_like_text
 
                 ranged = await session.call_tool("host_read", {
                     "host_id": identity.host_id, "path": str(managed / "logs" / "alpha.log"),

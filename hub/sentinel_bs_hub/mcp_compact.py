@@ -98,7 +98,8 @@ def compact_job(
         result["diff"] = None
         result["edit_evidence_unavailable_reason"] = "agent_result_has_no_before_after_content"
     if (data.get("operation") == "service" and data.get("status") == "success"
-            and isinstance(summary, dict) and summary.get("action") == "status"):
+            and isinstance(summary, dict) and summary.get("action") == "status"
+            and output_offset is None and max_output_chars is None):
         result["unit"] = summary.get("service")
         raw = data.get("stdout")
         if isinstance(raw, str):
@@ -113,7 +114,10 @@ def compact_job(
             if pid:
                 result["main_pid"] = int(pid.group(1))
             result["stdout"] = "\n".join(raw.splitlines()[-10:])
-    if data.get("operation") == "read" and data.get("status") == "success":
+    # Only a persisted search request can authorize reshaping stdout. A file
+    # read may contain identical JSON, and older jobs have no trustworthy mode.
+    if (data.get("operation") == "read" and data.get("status") == "success"
+            and isinstance(summary, dict) and summary.get("mode") == "search"):
         raw = data.get("stdout")
         if isinstance(raw, str) and raw.startswith("{"):
             try:

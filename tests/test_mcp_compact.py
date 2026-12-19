@@ -91,6 +91,11 @@ def test_service_status_and_edit_summary_have_full_verbose_recovery():
     assert compact["since"] == "Thu 2026-12-17 10:00:00 UTC"
     assert compact["stdout"].count("log") == 10
     assert compact_job(service, verbose=True)["stdout"] == status_text
+    page = compact_job(service, output_offset=0, max_output_chars=50)
+    assert page["stdout"] == status_text[:50]
+    assert page["stdout_window"] == {
+        "total_chars": len(status_text), "offset": 0, "next_offset": 50,
+    }
     edit = compact_job(_job(operation="edit", stdout="", args_summary={"path": "/tmp/a", "mode": "write", "bytes": 8}))
     assert edit["path"] == "/tmp/a" and edit["bytes_submitted"] == 8
     assert edit["lines_changed"] is None and edit["diff"] is None
@@ -103,7 +108,8 @@ def test_search_rows_are_short_and_full_results_are_recoverable():
     raw = json.dumps({"operation": "search", "matches": [
         {"path": "src/app.py", "line_number": 12, "preview": "x" * 240},
         {"path": "README.md"}], "truncated": True})
-    source = _job(operation="read", stdout=raw)
+    assert compact_job(_job(operation="read", stdout=raw, args_summary={"path": "/tmp/file.json"}))["stdout"] == raw
+    source = _job(operation="read", stdout=raw, args_summary={"mode": "search"})
     compact = compact_job(source)
     assert compact["stdout"].startswith("src/app.py:12: " + "x" * 120)
     assert "README.md" in compact["stdout"] and compact["truncated"]
