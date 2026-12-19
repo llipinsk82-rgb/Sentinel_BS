@@ -1082,16 +1082,6 @@ def _prepare_persistent_layout(
 
     if role == "agent":
         config_path = etc_dir / "config.yaml"
-        if config_path.exists():
-            if not config_path.is_file():
-                raise InstallError("existing agent config path is not a file")
-            _validate_agent_config(release_dir, config_path, existing=True)
-            if config_source is not None:
-                raise InstallError("agent upgrade rejects replacement config")
-        else:
-            if config_source is None or not config_source.is_file():
-                raise InstallError("first agent install requires config_source")
-            _validate_agent_config(release_dir, config_source, existing=False)
 
         if not hub_ws_url or not hub_ws_url.startswith(("ws://", "wss://")):
             raise InstallError("agent install requires ws/wss hub_ws_url")
@@ -1290,6 +1280,9 @@ def _install_release_unlocked(
     if role == "hub" and policy_manager_mode == "enabled":
         _validate_panel_public_origin(panel_public_origin)
         _validate_existing_policy_security(root, allow_missing_parent=True)
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    if releases.is_symlink() or source.is_relative_to(releases) or releases.is_relative_to(source):
+        raise InstallError("release source must be separate from the installed releases")
     try:
         _repair_legacy_private_umask_source_modes(source)
         manifest = verify_manifest(source)
@@ -1297,7 +1290,6 @@ def _install_release_unlocked(
         raise InstallError("release verification failed") from exc
     release_id = validate_release_id(manifest["release_id"])
 
-    releases = _under(root, "/opt/sentinel-bs/releases")
     # New release-store directories contain code, not private state. Preserve
     # existing directory modes, but do not inherit a private caller umask.
     for directory in (releases.parent.parent, releases.parent, releases):
@@ -1341,19 +1333,31 @@ def _install_release_unlocked(
 
     cutover_locks = ExitStack()
     try:
-        unit_snapshot = _snapshot_units(root, role)
-        if cohost_agent:
-            unit_snapshot.update(_snapshot_units(root, "agent"))
-    except Exception:
-        if release_dir.exists():
-            shutil.rmtree(release_dir)
-        raise
-    try:
         agent_config_path = _under(root, "/etc/sentinel-bs/config.yaml")
         if (role == "agent" or cohost_agent) and agent_config_path.is_file():
             cutover_locks.enter_context(_agent_policy_transaction_lock(root))
         if cohost_agent:
             _validate_agent_config(release_dir, agent_config_path, existing=True)
+        if role == "agent":
+            if agent_config_path.exists():
+                if not agent_config_path.is_file():
+                    raise InstallError("existing agent config path is not a file")
+                _validate_agent_config(release_dir, agent_config_path, existing=True)
+                if config_source is not None:
+                    raise InstallError("agent upgrade rejects replacement config")
+            else:
+                if config_source is None or not Path(config_source).is_file():
+                    raise InstallError("first agent install requires config_source")
+                _validate_agent_config(release_dir, Path(config_source), existing=False)
+        unit_snapshot = _snapshot_units(root, role)
+        if cohost_agent:
+            unit_snapshot.update(_snapshot_units(root, "agent"))
+    except Exception:
+        cutover_locks.close()
+        if release_dir.exists():
+            shutil.rmtree(release_dir)
+        raise
+    try:
         _install_breakglass_tools(release_dir, root)
         _install_units(release_dir, root, role)
         if cohost_agent:
@@ -1559,42 +1563,58 @@ def _read_generated_hub_env(path: Path) -> dict[str, str]:
     return values
 
 
-def _clean_installed_runtime_bytecode(release_dir: Path, *, include_legacy_pyc: bool = True) -> None:
-    """Remove only untracked generated runtime bytecode before verification.
+def _installed_runtime_cache_paths(
+    release_dir: Path,
+    *,
+    remove: frozenset[str] = frozenset(),
+) -> frozenset[str]:
+    """Identify untracked runtime cache, or remove only prevalidated entries.
 
     Directory descriptors and O_NOFOLLOW keep traversal inside the installed
     runtime. Untrusted writable directories and unusual artifacts fail closed.
-    Manifest-tracked entries remain subject to the normal strict verifier.
     """
     tracked = _load_manifest(release_dir)["files"]
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    eligible: set[str] = set()
 
     def check_directory(fd: int) -> None:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             raise ReleaseVerificationError("unsafe installed runtime directory")
 
-    def clean(fd: int, relative: str) -> None:
+    def scan(fd: int, relative: str) -> bool:
         check_directory(fd)
+        is_cache = relative.endswith("/__pycache__")
+        removable = True
         for name in os.listdir(fd):
             path = f"{relative}/{name}"
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISDIR(info.st_mode):
                 child = os.open(name, flags, dir_fd=fd)
                 try:
-                    clean(child, path)
-                    empty = not os.listdir(child)
+                    empty_after_cleanup = scan(child, path)
                 finally:
                     os.close(child)
-                if name == "__pycache__" and path not in tracked and empty:
-                    os.rmdir(name, dir_fd=fd)
-            elif path not in tracked:
-                if not stat.S_ISREG(info.st_mode):
-                    raise ReleaseVerificationError("unexpected installed runtime file type")
-                if name.endswith(".pyc") and (include_legacy_pyc or relative.endswith("/__pycache__")):
-                    if info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o022:
-                        raise ReleaseVerificationError("unsafe installed runtime bytecode")
+                if name == "__pycache__" and path not in tracked and empty_after_cleanup:
+                    eligible.add(path)
+                    if path in remove:
+                        os.rmdir(name, dir_fd=fd)
+                else:
+                    removable = False
+            elif path not in tracked and is_cache and name.endswith(".pyc"):
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1
+                    or info.st_mode & 0o022
+                ):
+                    raise ReleaseVerificationError("unsafe installed runtime bytecode")
+                eligible.add(path)
+                if path in remove:
                     os.unlink(name, dir_fd=fd)
+            else:
+                removable = False
+        return removable
 
     release_fd = os.open(release_dir, flags)
     try:
@@ -1602,13 +1622,14 @@ def _clean_installed_runtime_bytecode(release_dir: Path, *, include_legacy_pyc: 
         try:
             runtime_fd = os.open("runtime", flags, dir_fd=release_fd)
         except FileNotFoundError:
-            return
+            return frozenset()
         try:
-            clean(runtime_fd, "runtime")
+            scan(runtime_fd, "runtime")
         finally:
             os.close(runtime_fd)
     finally:
         os.close(release_fd)
+    return frozenset(eligible)
 
 
 def _verified_current_release(root: Path) -> Path:
@@ -1619,11 +1640,15 @@ def _verified_current_release(root: Path) -> Path:
         releases_root = releases.resolve(strict=True)
     except OSError as exc:
         raise InstallError("current release unavailable") from exc
-    if not release_dir.is_dir() or release_dir.parent != releases_root:
+    if releases.is_symlink() or not release_dir.is_dir() or release_dir.parent != releases_root:
         raise InstallError("current release unavailable")
     try:
-        _clean_installed_runtime_bytecode(release_dir)
-        verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
+        cache_paths = _installed_runtime_cache_paths(release_dir)
+        manifest = verify_manifest(
+            release_dir, allowed_extra_prefixes=("venv",), allowed_extra_paths=cache_paths
+        )
+        if manifest["release_id"] != release_dir.name:
+            raise ReleaseVerificationError("current release ID mismatch")
     except (ReleaseVerificationError, OSError) as exc:
         raise InstallError("current release verification failed") from exc
     return release_dir
@@ -2005,8 +2030,9 @@ def _rollback_release_unlocked(
     cohost_agent_identity_ready = False
     if role == "hub":
         cohost_agent, cohost_agent_identity_ready = _cohost_agent_state(root)
-    release_dir = _under(root, "/opt/sentinel-bs/releases") / release_id
-    if release_dir.is_symlink() or not release_dir.is_dir():
+    releases = _under(root, "/opt/sentinel-bs/releases")
+    release_dir = releases / release_id
+    if releases.is_symlink() or release_dir.is_symlink() or not release_dir.is_dir():
         raise InstallError("release does not exist")
     current = _under(root, "/opt/sentinel-bs/current")
     try:
@@ -2015,15 +2041,24 @@ def _rollback_release_unlocked(
         except ReleaseVerificationError:
             # Only an inactive Hub target can be repaired here. All tracked
             # entries and remaining extras must pass the same strict verifier.
-            if role != "hub" or current.resolve() == release_dir.resolve():
+            if role != "hub":
                 raise
-            if _load_manifest(release_dir)["release_id"] != release_id:
+            selected = current.resolve(strict=True)
+            if selected.parent != releases or not selected.is_dir() or selected == release_dir:
                 raise
-            _clean_installed_runtime_bytecode(release_dir, include_legacy_pyc=False)
+            cache_paths = _installed_runtime_cache_paths(release_dir)
+            if not cache_paths:
+                raise
+            manifest = verify_manifest(
+                release_dir, allowed_extra_prefixes=("venv",), allowed_extra_paths=cache_paths
+            )
+            if manifest["release_id"] != release_id:
+                raise ReleaseVerificationError("rollback target release ID mismatch")
+            _installed_runtime_cache_paths(release_dir, remove=cache_paths)
             manifest = verify_manifest(release_dir, allowed_extra_prefixes=("venv",))
         if manifest["release_id"] != release_id:
             raise ReleaseVerificationError("rollback target release ID mismatch")
-    except (ReleaseVerificationError, OSError) as exc:
+    except (ReleaseVerificationError, OSError, RuntimeError) as exc:
         raise InstallError("release verification failed") from exc
     unit_snapshot = _snapshot_units(root, role)
     if cohost_agent:

@@ -2684,6 +2684,74 @@ def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path, pr
 
 
 
+def _install_tree_snapshot(*paths: Path) -> dict:
+    snapshot = {}
+    for tree in paths:
+        for path in (tree, *tree.rglob("*")):
+            info = path.lstat()
+            if path.is_symlink():
+                content = os.readlink(path)
+            elif path.is_file():
+                content = path.read_bytes()
+            else:
+                content = None
+            snapshot[path] = (
+                info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_mtime_ns, info.st_ctime_ns, content,
+            )
+    return snapshot
+
+
+@pytest.mark.parametrize("rejection", ["manifest", "installed-candidate", "cohost-config"])
+def test_hub_upgrade_rejects_candidate_without_mutating_active_state(
+    tmp_path, monkeypatch, rejection
+) -> None:
+    from tools import install as installer
+    from tools.sentinel_bs_release import ReleaseVerificationError
+
+    root = tmp_path / "root"
+    source = _release(tmp_path, "a" * 40)
+    candidate = _release(tmp_path, "b" * 40)
+    options = dict(target_root=root, role="hub", no_systemctl=True)
+    prior = install_release(source, **options, venv_builder=_fake_venv_builder)
+    (root / "etc/sentinel-bs/config.yaml").write_text("agent: {}\n", encoding="utf-8")
+    unit_dir = root / "etc/systemd/system"
+    for name in installer._unit_names("agent"):
+        shutil.copy2(source / "systemd" / name, unit_dir / name)
+    cache = prior / "runtime/__pycache__"
+    cache.mkdir()
+    (cache / "site.cpython-312.pyc").write_bytes(b"fixture bytecode")
+    current = root / "opt/sentinel-bs/current"
+    etc = root / "etc/sentinel-bs"
+    # This advisory lock is coordination metadata, outside the config snapshot.
+    with installer._agent_policy_transaction_lock(root):
+        pass
+    before = _install_tree_snapshot(prior, etc, unit_dir, current)
+
+    def build_venv(path):
+        _fake_venv_builder(path)
+        if rejection == "installed-candidate":
+            (path / "systemd/sentinel-bs-hub.service").write_bytes(b"changed after staging")
+
+    if rejection == "manifest":
+        (candidate / "systemd/sentinel-bs-hub.service").write_bytes(b"changed before staging")
+        error, message = InstallError, "release verification failed"
+    elif rejection == "installed-candidate":
+        error, message = ReleaseVerificationError, "hash mismatch"
+    else:
+        def reject_config(*args, **kwargs):
+            raise InstallError("invalid existing agent config")
+
+        monkeypatch.setattr(installer, "_validate_agent_config", reject_config)
+        error, message = InstallError, "invalid existing agent config"
+
+    with pytest.raises(error, match=message):
+        upgrade_release(candidate, **options, venv_builder=build_venv)
+
+    assert _install_tree_snapshot(prior, etc, unit_dir, current) == before
+    assert list(prior.parent.iterdir()) == [prior]
+
+
 @pytest.mark.parametrize("extra_line", [
     "SENTINEL_BS_MCP_RESPONSE_PROFILE=unknown",
     "SENTINEL_BS_MCP_RESPONSE_PROFILE=legacy\nSENTINEL_BS_MCP_RESPONSE_PROFILE=compact",
@@ -2708,7 +2776,10 @@ def test_hub_upgrade_rejects_invalid_environment_before_switch(tmp_path, extra_l
     assert hub_env.read_bytes() == env_before
 
 
-@pytest.mark.parametrize("tamper", ["tracked", "unexpected", "loose-bytecode", "symlink", "wrong-id", "active"])
+@pytest.mark.parametrize("tamper", [
+    "tracked", "unexpected", "loose-bytecode", "symlink", "writable-cache", "venv-link",
+    "wrong-id", "active",
+])
 def test_hub_rollback_rejects_tampered_target_before_switch(tmp_path, tamper) -> None:
     root = tmp_path / "root"
     options = dict(
@@ -2736,6 +2807,10 @@ def test_hub_rollback_rejects_tampered_target_before_switch(tmp_path, tamper) ->
         (cache / "unexpected.txt").write_text("keep", encoding="utf-8")
     elif tamper == "loose-bytecode":
         (runtime / "unexpected.pyc").write_bytes(b"keep")
+    elif tamper == "writable-cache":
+        artifact.chmod(0o666)
+    elif tamper == "venv-link":
+        (target / "venv/bin/outside").symlink_to(tmp_path)
     elif tamper == "wrong-id":
         artifact.unlink()
         cache.rmdir()
@@ -2750,7 +2825,7 @@ def test_hub_rollback_rejects_tampered_target_before_switch(tmp_path, tamper) ->
     assert unit.read_bytes() == unit_before
     if tamper == "symlink":
         assert artifact.is_symlink() and outside.read_bytes() == b"untouched"
-    if tamper == "active":
+    if tamper not in {"symlink", "wrong-id"}:
         assert artifact.read_bytes() == b"generated"
 
 
