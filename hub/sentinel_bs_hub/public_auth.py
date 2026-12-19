@@ -250,7 +250,7 @@ class MCPPublicAuthMiddleware:
             return
 
         if peer_kind is PeerKind.PROXY:
-            token = _single_header(scope, b"cf-access-jwt-assertion")
+            token = single_ascii_header(scope, b"cf-access-jwt-assertion")
             if not token:
                 await self._deny(send, "missing_assertion")
                 return
@@ -269,7 +269,7 @@ class MCPPublicAuthMiddleware:
         await self._deny(send, "untrusted_peer")
 
     async def _oauth(self, scope: Scope, receive: Receive, send: Send) -> None:
-        auth_header = _single_header(scope, b"authorization")
+        auth_header = single_ascii_header(scope, b"authorization")
         if auth_header is None or not auth_header.startswith("Bearer "):
             await self._oauth_deny(send, "missing_bearer")
             return
@@ -334,7 +334,7 @@ class MCPPublicAuthMiddleware:
         await send({"type": "http.response.body", "body": _FORBIDDEN_BODY})
 
 
-def _single_header(scope: Scope, name: bytes) -> str | None:
+def single_ascii_header(scope: Scope, name: bytes) -> str | None:
     values = [
         value
         for key, value in scope.get("headers", [])

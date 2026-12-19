@@ -34,7 +34,7 @@ async def _wait_for_hosts(base_url: str, predicate, timeout: float = 3.0):
 async def test_two_agents_restart_and_capability_change_without_hub_restart(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
-    app = create_app(storage=storage)
+    app = create_app(storage=storage, enable_local_inventory=True)
     token1 = app.state.enrollment.create_token()
     token2 = app.state.enrollment.create_token()
 
