@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from typing import Literal
+import math
+import os
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, StrictInt
 
+import functools
+
+from .mcp_compact import lean_tool, resolve_profile, shape_job, shape_hosts, shape_audit
 from .mcp_tools import MCPToolService
 
 
@@ -30,7 +35,11 @@ def build_mcp_server(
     *,
     allowed_hosts: list[str] | None = None,
     allowed_origins: list[str] | None = None,
+    response_profile: str | None = None,
 ) -> FastMCP:
+    """response_profile: 'legacy' (default) or 'compact'; env SENTINEL_BS_MCP_RESPONSE_PROFILE."""
+    profile = resolve_profile(response_profile)
+    lean = functools.partial(lean_tool, profile=profile)
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=list(DEFAULT_MCP_ALLOWED_HOSTS if allowed_hosts is None else allowed_hosts),
@@ -44,16 +53,19 @@ def build_mcp_server(
     )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def hosts_list() -> list[dict[str, object]]:
+    @lean(shape_hosts)
+    def hosts_list(verbose: bool = False) -> list[dict[str, object]]:
         """Requires sentinel:read. List enrolled hosts and current public runtime metadata."""
         return service.hosts_list()
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean()
     def host_capabilities(host_id: str) -> dict[str, object]:
         """Requires sentinel:read. Return public metadata and advertised capabilities for one host."""
         return service.host_capabilities(host_id)
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_update(
         host_id: str,
         project_context: dict[str, str] | None = None,
@@ -62,6 +74,7 @@ def build_mcp_server(
         return await service.host_update(host_id, project_context=project_context)
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_exec(
         host_id: str,
         argv: list[str],
@@ -76,6 +89,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_script_run(
         host_id: str,
         interpreter: str,
@@ -95,6 +109,7 @@ def build_mcp_server(
         )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean(shape_job)
     async def host_read(
         host_id: str,
         path: str,
@@ -103,6 +118,8 @@ def build_mcp_server(
         max_depth: int = 3,
         max_entries: int = 200,
         max_bytes: int | None = None,
+        byte_offset: StrictInt | None = None,
+        file_version: str | None = None,
         timeout_seconds: float = 30,
         project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
@@ -116,10 +133,13 @@ def build_mcp_server(
             max_entries=max_entries,
             max_bytes=max_bytes,
             timeout_seconds=timeout_seconds,
+            **({"byte_offset": byte_offset} if byte_offset is not None else {}),
+            **({"file_version": file_version} if file_version is not None else {}),
             **({"project_context": project_context} if project_context is not None else {}),
         )
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_edit(
         host_id: str,
         path: str,
@@ -171,6 +191,7 @@ def build_mcp_server(
     tool_service = service
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_service(
         host_id: str,
         service: str,
@@ -190,6 +211,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean(shape_job)
     async def host_git(
         host_id: str,
         operation: Literal["status", "diff", "log", "rev-parse", "add", "commit", "apply-patch"],
@@ -221,33 +243,56 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean(shape_job)
     async def job_get(
         job_id: str,
         action: Literal["get", "cancel"] = "get",
+        output_offset: StrictInt | None = None,
+        max_output_chars: StrictInt | None = None,
+        verbose: bool = False,
+        wait_seconds: float = 0,
     ) -> dict[str, object]:
-        """Get live job state, or safely request cancellation.
+        """Get job state/output, or cancel. get: sentinel:read; cancel: sentinel:write.
 
-        action=get requires sentinel:read. action=cancel requires sentinel:write.
-        Existing callers that pass only job_id retain the read-only behavior.
+        Long stdout/stderr is shown head+tail (default 6000 chars); page with
+        output_offset (+max_output_chars). verbose=true returns the full record.
         """
         if action == "cancel":
+            if wait_seconds:
+                raise ValueError("wait_seconds is only valid for action=get")
             return await service.job_cancel(job_id)
+        if output_offset is not None and output_offset < 0:
+            raise ValueError("output_offset must be nonnegative")
+        if max_output_chars is not None and not 1 <= max_output_chars <= 200_000:
+            raise ValueError("max_output_chars must be 1..200000")
+        if not math.isfinite(wait_seconds) or wait_seconds < 0:
+            raise ValueError("wait_seconds must be finite and nonnegative")
+        if wait_seconds:
+            configured_cap = float(os.environ.get("SENTINEL_BS_MCP_MAX_WAIT_SECONDS", "25"))
+            if not math.isfinite(configured_cap) or configured_cap <= 0:
+                raise ValueError("SENTINEL_BS_MCP_MAX_WAIT_SECONDS must be positive and finite")
+            return await service.job_wait(job_id, min(wait_seconds, configured_cap, 25))
         return service.job_get(job_id)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean(lambda value, kwargs: shape_audit(
+        value, kwargs, job_lookup=getattr(getattr(service, "jobs", None), "get", None)
+    ))
     def audit_recent(
         host_id: str | None = None,
         operation: str | None = None,
-        limit: int = 50,
+        limit: int | None = None,
+        verbose: bool = False,
     ) -> list[dict[str, object]]:
         """Requires sentinel:read. Return recent redacted audit events with optional filters."""
         return service.audit_recent(
             host_id=host_id,
             operation=operation,
-            limit=limit,
+            limit=limit if limit is not None else (10 if profile == "compact" else 50),
         )
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @lean()
     def project_memory(
         action: Literal["checkpoint", "history", "operation", "verifications", "rejections", "runner_history"] = "checkpoint",
         project_id: str | None = None,
@@ -276,6 +321,7 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    @lean()
     def project_verify_stage(
         project_id: str,
         stage_id: str,

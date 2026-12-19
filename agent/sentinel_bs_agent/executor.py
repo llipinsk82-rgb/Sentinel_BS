@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
 from sentinel_bs_shared.lifecycle import LIFECYCLE_UPDATE_TIMEOUT_SECONDS, LifecycleDownloadV1
+from sentinel_bs_shared.read_range import file_version, range_payload
 
 from .policy import LocalPolicy, PolicyDenied
 
@@ -251,6 +252,13 @@ class OperationExecutor:
             if isinstance(requested, bool) or not isinstance(requested, int) or requested <= 0:
                 raise ValueError("max_bytes must be positive integer")
             limit = min(requested, self.policy.limits.max_read_bytes)
+            if "byte_offset" in request.args:
+                offset = request.args["byte_offset"]
+                expected = request.args.get("file_version")
+                if type(offset) is not int or offset < 0 or (expected is not None and not isinstance(expected, str)):
+                    raise ValueError("invalid byte_offset or file_version")
+                return self._read_text_range(target, started, offset=offset, limit=limit,
+                                             expected_version=expected)
             return self._read_text_file(target, started, limit=limit)
 
         if mode == "download":
@@ -808,6 +816,39 @@ class OperationExecutor:
                 truncated=truncated,
                 duration_ms=self._duration_ms(started),
             )
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            os.close(parent_fd)
+
+    def _read_text_range(self, target: Path, started: float, *, offset: int,
+                         limit: int, expected_version: str | None) -> ExecutionResult:
+        parent_fd, name = self._open_parent_no_symlinks(target, preserve_permission_error=True)
+        fd = -1
+        try:
+            fd = os.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) |
+                         getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+                         dir_fd=parent_fd)
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise PolicyDenied("read target must be a regular file")
+            version = file_version(before)
+            if expected_version is not None and expected_version != version:
+                return self._failure_result("file_changed", started)
+            if offset > before.st_size:
+                return self._failure_result("byte_offset_out_of_range", started)
+            os.lseek(fd, offset, os.SEEK_SET)
+            data = os.read(fd, min(limit + 4, before.st_size - offset))
+            after = os.fstat(fd)
+            if file_version(after) != version:
+                return self._failure_result("file_changed", started)
+            try:
+                payload = range_payload(data, offset=offset, total_bytes=before.st_size,
+                                        max_bytes=limit, version=version)
+            except ValueError as exc:
+                return self._failure_result(str(exc), started)
+            payload["path"] = str(target)
+            return self._structured_read_result(payload, started)
         finally:
             if fd >= 0:
                 os.close(fd)

@@ -52,6 +52,31 @@ limits:
 
 
 @pytest.mark.asyncio
+async def test_versioned_utf8_file_ranges_and_change_detection(tmp_path):
+    policy, root = _policy(tmp_path)
+    target = root / "unicode.txt"
+    target.write_text("ż🙂abc\n", encoding="utf-8")
+    executor = OperationExecutor(policy)
+    first = await executor.execute(OperationRequest("read", {"path": str(target), "byte_offset": 0, "max_bytes": 5}))
+    assert first.status is ExecutionStatus.SUCCESS
+    page = json.loads(first.stdout)
+    assert page["content"] == "ż" and page["next_offset"] == 2
+    second = await executor.execute(OperationRequest("read", {"path": str(target), "byte_offset": 2,
+                                                    "max_bytes": 6, "file_version": page["file_version"]}))
+    assert json.loads(second.stdout)["content"].startswith("🙂")
+    target.write_text("changed", encoding="utf-8")
+    stale = await executor.execute(OperationRequest("read", {"path": str(target), "byte_offset": 2,
+                                                   "max_bytes": 6, "file_version": page["file_version"]}))
+    assert stale.status is ExecutionStatus.FAILED and stale.error_code == "file_changed"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = root / "link.txt"
+    link.symlink_to(outside)
+    denied = await executor.execute(OperationRequest("read", {"path": str(link), "byte_offset": 0, "max_bytes": 5}))
+    assert denied.status is ExecutionStatus.FAILED and denied.error_code == "policy_denied"
+
+
+@pytest.mark.asyncio
 async def test_exec_runs_argv_without_shell(tmp_path) -> None:
     policy, _ = _policy(tmp_path)
     executor = OperationExecutor(policy)
