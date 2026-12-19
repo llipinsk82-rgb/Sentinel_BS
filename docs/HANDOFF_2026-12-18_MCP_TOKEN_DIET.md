@@ -4,7 +4,13 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 This document remains the canonical E0–E4 plan. The current evidence and rollback procedure are in [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md).
 
-## 2026-12-19 verified integration handoff
+## 2026-12-19 acceptance continuation handoff
+
+The review started at `db277c4646a809c0af14609f9e2c5b02f4af823a` on `main`. PR #12 remains integrated at `de755ae4b84fe458ce085db58adc015c442b917e`. The accepted compact production release is `79664e36fa01cd40ee22204bf6b08792b92f6386`. The latest [checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md) records the current acceptance ledger, paired measurements and test classification.
+
+E0 fixture acceptance and E1 compact responses passed. E2 remains partial. The existing Agent results have no authorized, operation-linked before/after pair. Keep `lines_changed` and `diff` UNKNOWN (JSON `null`). The native Windows parity check has no exact-revision result. E3 bounded wait passed functional checks. Three paired local long-job workflows per profile each completed with the same verified result and audit. Median total MCP calls fell from 7 to 3 per workflow. Paired SDK inventory, versioned read, scoped search and fixture edit also verified matching outcomes under both profiles. Model rounds, the ≥25% model-round-trip target, actual provider tokens and credits remain UNKNOWN. E4 production rollout and source integration are accepted. Full E4 remains open for the paired end-user workflow matrix and literal all-tests-pass gate. Of the seven baseline failures, six are pre-existing panel assertions outside scope and one packaging test passed with the supported Python 3.12 environment. No in-scope regression was found among the seven.
+
+## Historical 2026-12-19 verified integration handoff
 
 PR #12 is integrated in [`de755ae4b84fe458ce085db58adc015c442b917e`](https://github.com/llipinsk82-rgb/Sentinel_BS/commit/de755ae4b84fe458ce085db58adc015c442b917e) on `main`. The two-parent merge preserves `8d4d78b3d12c1a0794b3c93d06da011850cb852e` for PR #13. Retain `mcp-token-diet` until the dependency is resolved.
 
@@ -218,4 +224,4 @@ with bounded retention.
 
 ## Prompt to start a session
 
-> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md` on `main`. PR #12 is integrated as `de755ae4b84fe458ce085db58adc015c442b917e` and the accepted compact rollout is closed. Keep `mcp-token-diet` until PR #13's dependency is resolved. Review the unresolved E2 and E3 evidence within the authorized follow-up scope. Obtain explicit authorization before changing production or revoking the Franek registration.
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md` on `main`. PR #12 is integrated as `de755ae4b84fe458ce085db58adc015c442b917e` and the compact production rollout on `79664e36fa01cd40ee22204bf6b08792b92f6386` is accepted. Keep E2 edit metrics UNKNOWN until authorized, job-linked before/after evidence exists or the owner revises the criterion. For E3/E4, use matched end-user traces to verify model rounds and workflow outcomes. Keep provider usage and credits UNKNOWN without attributable provider data. Reuse the recorded regressions and benchmark results. Native Windows coverage and the pre-existing panel suite failures require separate follow-up. Preserve production, Agent permissions, BMS, PR #13 and its base branch.

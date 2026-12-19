@@ -1,5 +1,53 @@
 # Sentinel BS MCP token diet checkpoint
 
+## 2026-12-19 remaining acceptance review
+
+Resumed from checkpoint commit `db277c4646a809c0af14609f9e2c5b02f4af823a` on `main`. Source under review is PR #12 merge `de755ae4b84fe458ce085db58adc015c442b917e`. New local tests used the checkpoint commit, whose tree differs from the merge only in documentation. The previously accepted production compact release is `79664e36fa01cd40ee22204bf6b08792b92f6386`. This review changed documentation only.
+
+### E2 edit evidence
+
+The persisted Linux and Windows Agent edit results and Hub audit summaries were checked. Text edit audit records carry path, mode, submitted byte count and hash when applicable. The result carries status and ordinary outcome metadata. There is no operation-linked authorized before/after content to reconstruct a historical edit. A submitted string, summary hash, current path, backup path or Git working-tree diff cannot establish both versions at the edit boundary. Separate authorized reads of stable fixture versions can prove that specific fixture's change. They cannot establish a general retained edit result, and write authorization does not imply read authorization. The compact API continues to emit `lines_changed: null`, `diff: null` and `edit_evidence_unavailable_reason: "agent_result_has_no_before_after_content"`. The two fields remain UNKNOWN. No Agent permissions changed.
+
+### E3 paired long-job workflow over the local MCP transport
+
+The existing integration harness supplied a loopback Hub, isolated SQLite store and enrolled Linux test Agent. The same MCP SDK client, checkout, Agent policy, command and timeout were used for each arm. The command slept 0.85 s and printed a fixed line with a 2 s execution limit. Each measured workflow began at `host_exec`, checked terminal state using immediate polling followed by 250 ms intervals or one `job_get(wait_seconds=2)`, then checked one audit row with `limit=1`. Three pairs per profile alternated which arm ran first. All 12 executions verified the same terminal status, exit code, output and corresponding successful audit event. There were zero submission retries. Session setup and initial inventory were outside the timed workflow. The polling samples used 6, 7 and 7 total calls per profile, and each wait sample used 3.
+
+| Profile | Strategy | Median MCP calls (all / job_get) | Median tool-text UTF-8 bytes | Median structured JSON UTF-8 bytes | Median estimated text tokens (chars / 4) | Median elapsed ms |
+|---|---|---:|---:|---:|---:|---:|
+| legacy | Polling | 7 / 5 | 12,103 | 10,409 | 3,025.75 | 1,266.9 |
+| legacy | Bounded wait | 3 / 1 | 3,611 | 3,149 | 902.75 | 981.9 |
+| compact | Polling | 7 / 5 | 1,335 | 1,462 | 333.75 | 1,159.1 |
+| compact | Bounded wait | 3 / 1 | 507 | 558 | 126.75 | 981.5 |
+
+The measured reduction is 57.1% in median total tool calls and 80% in median `job_get` calls for this scripted workflow and cadence. Text characters equal text UTF-8 bytes for these ASCII responses. Structured JSON was measured separately with the fixture report's serializer. The client invoked MCP directly. The Hub stores jobs and audit events, and the available connector evidence contains tool outcomes without a matched client model trace. Model round trips and the ≥25% model target remain UNKNOWN. Provider input, output, cache read/write tokens and billed credits also remain UNKNOWN. The ten-scenario paired fixture report and the recorded staging/production smoke tests supply separate evidence. Paired end-user task success, retries and latency across those scenarios still need matched client traces.
+
+### Additional paired MCP workflows
+
+The same isolated integration harness verified four additional workflows once per profile. Inventory found the enrolled Agent online. The versioned read reconstructed the same five bytes in two pages. Scoped search returned the same relative file path under matching limits. A scoped fixture write returned success, an already-authorized read verified the content, and audit matched the edit job ID. No submission retries occurred. The compact edit still returned null diff and line count. These are single-pair SDK measurements, so the recorded timings describe those runs.
+
+| Workflow | MCP calls (legacy → compact) | Text UTF-8 bytes | Structured JSON UTF-8 bytes | Estimated text tokens (chars / 4) | Elapsed ms |
+|---|---:|---:|---:|---:|---:|
+| Inventory | 1 → 1 | 1,189 → 252 | 1,053 → 279 | 297.25 → 63 | 25.2 → 10.2 |
+| Versioned file read | 4 → 4 | 6,794 → 1,254 | 5,930 → 1,312 | 1,698.5 → 313.5 | 162.2 → 184.3 |
+| Scoped search | 2 → 2 | 3,423 → 348 | 2,983 → 378 | 855.75 → 87 | 80.0 → 112.7 |
+| Authorized fixture edit, readback and audit | 5 → 5 | 6,955 → 1,055 | 6,049 → 1,144 | 1,738.75 → 263.75 | 187.6 → 260.5 |
+
+### Seven clean-base failures
+
+The clean base `7846c76babc477e882595436429933787a7cf9bf` and both archived profile runs show the same seven failures. The merged token-efficiency diff leaves the affected panel templates, test files and package metadata unchanged.
+
+| Test | Classification and failure observed |
+|---|---|
+| `test_editor_review.py::test_windows_editor_round_trip_and_drift` | Pre-existing panel assertion for obsolete `Active profile: Superadmin` text. The base already removed the redundant editor profile summary in `7fb02029756dc439d1165167f1106b83a9cb2b50`. This assertion is not evidence of a native Windows execution failure. |
+| `test_fleet_panel.py::test_assignment_context_and_safe_audit_without_policy_engine` | Pre-existing panel assertion for the former `Fleet desired state` heading. The baseline view presents the desired state in its details section. The failing assertion does not reach later checks. |
+| `test_m5b_policy_manager_integration.py::test_full_policy_manager_apply_keeps_same_agent_and_mcp_session` | Pre-existing panel assertion for `Active profile: Admin` after an HTTP 200 response, reported inside an MCP task-group traceback. Acceptance of steps after that assertion is unverified by this test. |
+| `test_panel_package.py::test_built_wheel_contains_panel_templates_and_static_assets` | ENV. The child resolved `/usr/bin/python3` (3.11.2) while package metadata requires Python ≥3.12. The same test passed on the checkpoint checkout with the existing Python 3.12 venv first on PATH. |
+| `test_policy_panel_routes.py::test_view_config_renders_human_summary_without_default_noise` | Pre-existing assertion for the former `File access` heading after config-view changes in `7846c76babc477e882595436429933787a7cf9bf`. |
+| `test_policy_panel_routes.py::test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface` | Pre-existing assertion for the same `File access` heading. The assertion fails before later editor checks. |
+| `test_policy_panel_routes.py::test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml` | Pre-existing assertion for the former `Runtime YAML (not root-attested)` label in the revised view. |
+
+The six panel assertions are outside token-efficiency scope. The packaging failure is resolved in the supported test environment. No in-scope regression was identified in these failures. No new full-suite result is claimed.
+
 ## 2026-12-19 PR #12 integration verified
 
 - [PR #12](https://github.com/llipinsk82-rgb/Sentinel_BS/pull/12) merged into `main` at 18:50:30 UTC as [`de755ae4b84fe458ce085db58adc015c442b917e`](https://github.com/llipinsk82-rgb/Sentinel_BS/commit/de755ae4b84fe458ce085db58adc015c442b917e). Its first parent is the reviewed base `7846c76babc477e882595436429933787a7cf9bf` and its second parent is the accepted head `8d4d78b3d12c1a0794b3c93d06da011850cb852e`. The reviewed 24-file diff covers MCP response shaping, range reads and search/status evidence, bounded wait, fixtures, tests and documentation. The `mcp-token-diet` ref still points to the accepted head and remains the base of PR #13. Retain the branch until that dependency is resolved.
@@ -90,13 +138,13 @@ The accepted PR head is `8d4d78b3d12c1a0794b3c93d06da011850cb852e`, integrated i
 
 | Stage | Status | Evidence and gap |
 |---|---|---|
-| E0 | FIXTURE_BASELINE_VERIFIED | Same-input table for the ten representative workflows, matching audit limits, separate text and structured character/byte counts, estimated tokens, tool counts and timings. CI runs the report. Paired real-client task success, retries and usage remain UNKNOWN. |
-| E1 | VERIFIED | Production compact inventory, audit, job shaping and verbose job recovery were observed. On source, regression tests cover terminal error indicators, stored output and Unicode-safe cursors. Inventory and service fixtures exceed the 40% text-reduction target. |
-| E2 | PARTIAL | File versioning, Unicode ranges, compact search, status paging, and verbose recovery passed. Compact does not infer a search from arbitrary file contents. Linux symlink rejection and Windows executor behavior were covered locally. Native Windows was not rerun. Successful edits explicitly report unavailable diff and line count because the Agent result carries no authorized before/after content. |
-| E3 | PARTIAL | Running-job wait passed in production ChatGPT and local MCP/Broker tests. Paired fixture read calls drop from two to one with wait. Actual model round trips and the 25% model target are UNKNOWN. |
-| E4 | PRODUCTION_ROLLOUT_CLOSED / SOURCE_MERGED / FULL_ACCEPTANCE_PARTIAL | Earlier staging, rollback and production compact acceptance remain recorded. The merge tree passed GitHub PR CI, and focused regressions passed locally on the exact merge SHA under both profiles. The full suites retain seven clean-base failures. The same-input fixture matrix is complete and no paired end-user model run is on record. |
+| E0 | PASS — FIXTURE BASELINE | The plan's table and CI gate are met. The ten-scenario paired fixture matrix reports tool calls, text and structured sizes, duration and estimated text tokens. Real-client paired metrics remain UNKNOWN. |
+| E1 | PASS — COMPACT RESPONSES | Inventory, audit, compact terminal indicators and verbose recovery were verified. Matching inventory and service-status text fixtures are 79.0% and 81.9% smaller. The tool schema is 15,634 UTF-8 bytes under each profile. Keep the existing descriptions and safety wording. |
+| E2 | PARTIAL | Stored-output cursors, Unicode ranges and version mismatch, search and status paging, policy and verbose recovery have passing source evidence. Windows executor code ran on Linux. Exact-revision native Windows parity remains UNKNOWN. The retained edit diff and changed-line count are UNKNOWN for the reason above. |
+| E3 | PARTIAL | Event-driven wait, cap and terminal recovery have source coverage, including completion and race, timeout, cancellation, waiter cleanup and retained result on broker recreation. Production ChatGPT also exercised a wait on a running job. The matched local MCP workflow confirms the same verified outcome with fewer tool calls. The ≥25% model-round-trip target remains UNKNOWN. |
+| E4 | PRODUCTION ROLLOUT AND SOURCE INTEGRATION ACCEPTED / FULL ACCEPTANCE OPEN | Staging, rollback, production health/connectivity/audit and both connector acceptance records cover the deployed release. Merge-tree CI and focused regressions pass under both profiles, and the [operator guide](MCP_TOKEN_DIET_OPERATOR_GUIDE.md) covers the operating instructions. The pre-existing panel assertions keep the literal all-tests-pass condition open. Paired end-user workflow evidence and native Windows coverage remain open. |
 
-The software default remains `legacy`. The production Hub uses its verified `compact` deployment override. E2 retains the edit evidence limitation documented above.
+The software default remains `legacy` and focused legacy compatibility tests passed. New search job and audit summaries carry the additive persisted `mode: search` field under both profiles. The production Hub uses its verified `compact` deployment override.
 
 ## Measurements and limitations
 
@@ -114,4 +162,4 @@ The historical rollout first verified the owner's Claude.ai acceptance on the pr
 
 ## Next action
 
-Keep `mcp-token-diet` while PR #13 depends on it. Any follow-up on PR #13 or production requires its own authorized scope. For full E0–E4 acceptance, resolve the baseline failures and E2 edit evidence contract, and capture matched end-user workflow traces to measure E3 model round trips. Report provider credit savings only if billing evidence becomes available.
+Keep `mcp-token-diet` while PR #13 depends on it. Full E0–E4 acceptance remains open. E2 needs authorized, job-linked edit evidence or an explicit criterion change, plus native Windows verification. E3/E4 need matched model-client traces and verified outcomes for the workflow matrix. Capture the same prompts, model, effort, client and fixture revision and report tool calls separately from observed model rounds. The existing CI workflow for native Windows has no run for the reviewed source. The panel baseline needs correction outside this task for a fully green suite. Report credits only if provider billing evidence is available.
