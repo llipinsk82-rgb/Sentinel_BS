@@ -243,3 +243,45 @@ def test_archive_rejects_snapshot_change_after_snapshot_verify(tmp_path, monkeyp
     with pytest.raises(ReleaseVerificationError, match="hash|size|changed"):
         create_archive(root, archive)
     assert not archive.exists()
+
+
+def test_installed_venv_allows_local_python_links_and_generated_files(tmp_path):
+    root = tmp_path / "release"
+    runtime = root / "runtime/bin/python3.12"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(b"bundled")
+    write_manifest(root, release_id="a" * 40)
+    bin_dir = root / "venv/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "python").symlink_to("python3.12")
+    (bin_dir / "python3.12").symlink_to(runtime)
+    (bin_dir / "generated-script").write_bytes(b"installed locally")
+
+    verify_manifest(root, allowed_extra_prefixes=("venv",))
+    with pytest.raises(ReleaseVerificationError, match="unlisted"):
+        verify_manifest(root)
+
+
+@pytest.mark.parametrize("kind", ["relative-outside", "absolute-outside", "dangling", "loop", "venv-root"])
+def test_installed_venv_rejects_invalid_links(tmp_path, kind):
+    root = tmp_path / "release"
+    root.mkdir()
+    (root / "bundled").write_bytes(b"bundled")
+    write_manifest(root, release_id="a" * 40)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    venv = root / "venv"
+    if kind == "venv-root":
+        venv.symlink_to(outside, target_is_directory=True)
+    else:
+        venv.mkdir()
+        target = {
+            "relative-outside": "../../outside",
+            "absolute-outside": outside,
+            "dangling": "missing",
+            "loop": "link",
+        }[kind]
+        (venv / "link").symlink_to(target)
+
+    with pytest.raises(ReleaseVerificationError, match="generated release"):
+        verify_manifest(root, allowed_extra_prefixes=("venv",))

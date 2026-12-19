@@ -17,7 +17,7 @@ from tools.install import (
     upgrade_release,
 )
 from sentinel_bs_agent.identity import AgentIdentityFile, load_identity, save_identity
-from tools.sentinel_bs_release import write_manifest
+from tools.sentinel_bs_release import verify_manifest, write_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1443,6 +1443,8 @@ def test_configure_hub_enables_policy_manager_on_current_release_without_reinsta
     )
     current = (root / "opt/sentinel-bs/current").resolve()
     hub_env = root / "etc/sentinel-bs/hub.env"
+    with hub_env.open("a", encoding="utf-8") as handle:
+        handle.write("\nSENTINEL_BS_MCP_RESPONSE_PROFILE=compact\n")
     signing = root / "etc/sentinel-bs/policy-signing.seed"
     signing.write_bytes(b"s" * 32)
     signing.chmod(0o640)
@@ -1465,6 +1467,7 @@ def test_configure_hub_enables_policy_manager_on_current_release_without_reinsta
     assert "SENTINEL_BS_POLICY_MANAGER_MODE=enabled\n" in env
     assert "SENTINEL_BS_PANEL_PUBLIC_ORIGIN=https://hub.blackserv.eu\n" in env
     assert "SENTINEL_BS_MCP_ALLOWED_HOSTS=hub.blackserv.eu\n" in env
+    assert "SENTINEL_BS_MCP_RESPONSE_PROFILE=compact\n" in env
     assert (root / "etc/sentinel-bs/panel-owner-subjects.json").read_text(encoding="utf-8") == '{"subjects":["owner-sub"],"version":1}\n'
     assert len((root / "etc/sentinel-bs/panel-csrf.secret").read_bytes()) == 32
     assert signing.read_bytes() == before_signing
@@ -2596,7 +2599,8 @@ def test_agent_no_systemctl_upgrade_persists_exact_ota_trial(tmp_path) -> None:
     assert "Type=oneshot" not in guard_text
 
 
-def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) -> None:
+@pytest.mark.parametrize("profile", [None, "legacy", "compact"])
+def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path, profile) -> None:
     first_id = "91" * 20
     second_id = "92" * 20
     first = _release(tmp_path, first_id)
@@ -2611,6 +2615,7 @@ def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) ->
         second_agent_unit.read_text(encoding="utf-8") + "\n# cohost-second\n",
         encoding="utf-8",
     )
+    (first / "runtime/lib/python3.12").mkdir(parents=True)
     write_manifest(first, release_id=first_id)
     write_manifest(second, release_id=second_id)
 
@@ -2620,26 +2625,33 @@ def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) ->
         "agent:\n  label: hub-cohost\nfeatures:\n  heartbeat: true\n",
         encoding="utf-8",
     )
-    install_release(
-        first,
-        target_root=root,
-        role="agent",
-        config_source=config,
-        hub_ws_url="wss://hub.example/agent/ws",
-        defer_enrollment=True,
-        no_systemctl=True,
+    installed_first = install_release(
+        first, target_root=root, role="hub", no_systemctl=True,
         venv_builder=_fake_venv_builder,
     )
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    if profile is not None:
+        with hub_env.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n# MCP settings\nSENTINEL_BS_MCP_RESPONSE_PROFILE={profile}\n")
+    env_before = hub_env.read_bytes()
+    env_stat = hub_env.stat()
+    shutil.copy2(config, root / "etc/sentinel-bs/config.yaml")
+    for name in (
+        "sentinel-bs-agent.service", "sentinel-bs-privileged.socket",
+        "sentinel-bs-privileged.service",
+    ):
+        shutil.copy2(first / "systemd" / name, root / "etc/systemd/system" / name)
+    # A legacy co-host can have its Hub URL in config.yaml and no agent.env.
+    identity = root / "etc/sentinel-bs/identity.json"
+    save_identity(identity, AgentIdentityFile("host-test", "fixture-value"))
+    identity_before = identity.read_bytes()
     installed_config = root / "etc/sentinel-bs/config.yaml"
     config_before = installed_config.read_bytes()
-    # Production co-hosts may predate agent.env.  The Hub cutover must still
-    # refresh Agent/helper units without requiring migration first.
-    (root / "etc/sentinel-bs/agent.env").unlink()
     assert "# cohost-first" in (
         root / "etc/systemd/system/sentinel-bs-agent.service"
     ).read_text(encoding="utf-8")
 
-    install_release(
+    upgrade_release(
         second,
         target_root=root,
         role="hub",
@@ -2649,20 +2661,172 @@ def test_hub_cutover_keeps_cohosted_agent_units_on_selected_release(tmp_path) ->
 
     assert (root / "opt/sentinel-bs/current").resolve().name == second_id
     assert installed_config.read_bytes() == config_before
+    assert hub_env.read_bytes() == env_before
+    assert hub_env.stat().st_ino == env_stat.st_ino
     agent_unit = root / "etc/systemd/system/sentinel-bs-agent.service"
     assert "# cohost-second" in agent_unit.read_text(encoding="utf-8")
 
-    rollback_release(
-        root,
-        first_id,
-        role="hub",
-        no_systemctl=True,
-    )
+    cache = installed_first / "runtime/lib/python3.12/__pycache__"
+    cache.mkdir()
+    (cache / "site.cpython-312.pyc").write_bytes(b"fixture bytecode")
+    rollback_release(root, first_id, role="hub", no_systemctl=True)
 
     assert (root / "opt/sentinel-bs/current").resolve().name == first_id
+    assert not cache.exists()
+    assert verify_manifest(installed_first, allowed_extra_prefixes=("venv",))["release_id"] == first_id
+    assert hub_env.read_bytes() == env_before
+    assert hub_env.stat().st_ino == env_stat.st_ino
     assert installed_config.read_bytes() == config_before
+    assert identity.read_bytes() == identity_before
+    assert not (root / "etc/sentinel-bs/agent.env").exists()
     assert "# cohost-first" in agent_unit.read_text(encoding="utf-8")
     assert "# cohost-second" not in agent_unit.read_text(encoding="utf-8")
+
+
+
+def _install_tree_snapshot(*paths: Path) -> dict:
+    snapshot = {}
+    for tree in paths:
+        for path in (tree, *tree.rglob("*")):
+            info = path.lstat()
+            if path.is_symlink():
+                content = os.readlink(path)
+            elif path.is_file():
+                content = path.read_bytes()
+            else:
+                content = None
+            snapshot[path] = (
+                info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_mtime_ns, info.st_ctime_ns, content,
+            )
+    return snapshot
+
+
+@pytest.mark.parametrize("rejection", ["manifest", "installed-candidate", "cohost-config"])
+def test_hub_upgrade_rejects_candidate_without_mutating_active_state(
+    tmp_path, monkeypatch, rejection
+) -> None:
+    from tools import install as installer
+    from tools.sentinel_bs_release import ReleaseVerificationError
+
+    root = tmp_path / "root"
+    source = _release(tmp_path, "a" * 40)
+    candidate = _release(tmp_path, "b" * 40)
+    options = dict(target_root=root, role="hub", no_systemctl=True)
+    prior = install_release(source, **options, venv_builder=_fake_venv_builder)
+    (root / "etc/sentinel-bs/config.yaml").write_text("agent: {}\n", encoding="utf-8")
+    unit_dir = root / "etc/systemd/system"
+    for name in installer._unit_names("agent"):
+        shutil.copy2(source / "systemd" / name, unit_dir / name)
+    cache = prior / "runtime/__pycache__"
+    cache.mkdir()
+    (cache / "site.cpython-312.pyc").write_bytes(b"fixture bytecode")
+    current = root / "opt/sentinel-bs/current"
+    etc = root / "etc/sentinel-bs"
+    # This advisory lock is coordination metadata, outside the config snapshot.
+    with installer._agent_policy_transaction_lock(root):
+        pass
+    before = _install_tree_snapshot(prior, etc, unit_dir, current)
+
+    def build_venv(path):
+        _fake_venv_builder(path)
+        if rejection == "installed-candidate":
+            (path / "systemd/sentinel-bs-hub.service").write_bytes(b"changed after staging")
+
+    if rejection == "manifest":
+        (candidate / "systemd/sentinel-bs-hub.service").write_bytes(b"changed before staging")
+        error, message = InstallError, "release verification failed"
+    elif rejection == "installed-candidate":
+        error, message = ReleaseVerificationError, "hash mismatch"
+    else:
+        def reject_config(*args, **kwargs):
+            raise InstallError("invalid existing agent config")
+
+        monkeypatch.setattr(installer, "_validate_agent_config", reject_config)
+        error, message = InstallError, "invalid existing agent config"
+
+    with pytest.raises(error, match=message):
+        upgrade_release(candidate, **options, venv_builder=build_venv)
+
+    assert _install_tree_snapshot(prior, etc, unit_dir, current) == before
+    assert list(prior.parent.iterdir()) == [prior]
+
+
+@pytest.mark.parametrize("extra_line", [
+    "SENTINEL_BS_MCP_RESPONSE_PROFILE=unknown",
+    "SENTINEL_BS_MCP_RESPONSE_PROFILE=legacy\nSENTINEL_BS_MCP_RESPONSE_PROFILE=compact",
+    "UNSUPPORTED_HUB_SETTING=1",
+])
+def test_hub_upgrade_rejects_invalid_environment_before_switch(tmp_path, extra_line) -> None:
+    root = tmp_path / "root"
+    options = dict(
+        target_root=root, role="hub", no_systemctl=True, venv_builder=_fake_venv_builder
+    )
+    prior = install_release(_release(tmp_path, "a" * 40), **options)
+    candidate = _release(tmp_path, "b" * 40)
+    hub_env = root / "etc/sentinel-bs/hub.env"
+    with hub_env.open("a", encoding="utf-8") as handle:
+        handle.write(f"\n{extra_line}\n")
+    env_before = hub_env.read_bytes()
+
+    with pytest.raises(InstallError, match="invalid current hub environment"):
+        upgrade_release(candidate, **options)
+
+    assert (root / "opt/sentinel-bs/current").resolve() == prior
+    assert hub_env.read_bytes() == env_before
+
+
+@pytest.mark.parametrize("tamper", [
+    "tracked", "unexpected", "loose-bytecode", "symlink", "writable-cache", "venv-link",
+    "wrong-id", "active",
+])
+def test_hub_rollback_rejects_tampered_target_before_switch(tmp_path, tamper) -> None:
+    root = tmp_path / "root"
+    options = dict(
+        target_root=root, role="hub", no_systemctl=True, venv_builder=_fake_venv_builder
+    )
+    source = _release(tmp_path, "a" * 40)
+    (source / "runtime/lib/python3.12").mkdir(parents=True)
+    write_manifest(source, release_id="a" * 40)
+    prior = install_release(source, **options)
+    active = upgrade_release(_release(tmp_path, "b" * 40), **options)
+    target = active if tamper == "active" else prior
+    runtime = target / "runtime"
+    cache = runtime / ("__pycache__" if tamper == "active" else "lib/python3.12/__pycache__")
+    cache.mkdir()
+    artifact = cache / "site.cpython-312.pyc"
+    if tamper == "symlink":
+        outside = tmp_path / "outside.pyc"
+        outside.write_bytes(b"untouched")
+        artifact.symlink_to(outside)
+    else:
+        artifact.write_bytes(b"generated")
+    if tamper == "tracked":
+        (runtime / "bin/python3.12").write_text("different runtime", encoding="utf-8")
+    elif tamper == "unexpected":
+        (cache / "unexpected.txt").write_text("keep", encoding="utf-8")
+    elif tamper == "loose-bytecode":
+        (runtime / "unexpected.pyc").write_bytes(b"keep")
+    elif tamper == "writable-cache":
+        artifact.chmod(0o666)
+    elif tamper == "venv-link":
+        (target / "venv/bin/outside").symlink_to(tmp_path)
+    elif tamper == "wrong-id":
+        artifact.unlink()
+        cache.rmdir()
+        write_manifest(target, release_id="c" * 40)
+
+    unit = root / "etc/systemd/system/sentinel-bs-hub.service"
+    unit_before = unit.read_bytes()
+    with pytest.raises(InstallError, match="release verification failed"):
+        rollback_release(root, target.name, role="hub", no_systemctl=True)
+
+    assert (root / "opt/sentinel-bs/current").resolve() == active
+    assert unit.read_bytes() == unit_before
+    if tamper == "symlink":
+        assert artifact.is_symlink() and outside.read_bytes() == b"untouched"
+    if tamper not in {"symlink", "wrong-id"}:
+        assert artifact.read_bytes() == b"generated"
 
 
 def test_hub_cutover_rejects_incomplete_cohost_agent_state_before_release_change(tmp_path) -> None:

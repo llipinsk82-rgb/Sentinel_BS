@@ -145,21 +145,18 @@ def _installed_runtime(tmp_path):
     return release, runtime
 
 
-def test_upgrade_current_verification_cleans_only_untracked_runtime_bytecode(tmp_path):
+def test_upgrade_current_verification_is_read_only_for_runtime_cache(tmp_path):
     from tools.sentinel_bs_release import ReleaseVerificationError, verify_manifest
 
     release, runtime = _installed_runtime(tmp_path)
     cache = runtime / '__pycache__'
     cache.mkdir()
-    (cache / 'module.cpython-312.pyc').write_bytes(b'generated')
-    (runtime / 'legacy.pyc').write_bytes(b'generated')
-    # The source verifier stays strict even for bytecode artifacts.
+    artifact = cache / 'module.cpython-312.pyc'
+    artifact.write_bytes(b'generated')
     with pytest.raises(ReleaseVerificationError, match='unlisted'):
         verify_manifest(release)
     assert installer._verified_current_release(tmp_path) == release
-    assert not cache.exists()
-    assert not (runtime / 'legacy.pyc').exists()
-    verify_manifest(release)
+    assert artifact.read_bytes() == b'generated'
 
 
 def test_upgrade_current_verification_preserves_manifest_tracked_bytecode(tmp_path):
@@ -174,10 +171,10 @@ def test_upgrade_current_verification_preserves_manifest_tracked_bytecode(tmp_pa
     (cache / 'generated.pyc').write_bytes(b'generated')
     assert installer._verified_current_release(tmp_path) == release
     assert tracked.read_bytes() == b'tracked'
-    assert not (cache / 'generated.pyc').exists()
+    assert (cache / 'generated.pyc').read_bytes() == b'generated'
 
 
-@pytest.mark.parametrize('relative', ['runtime/unexpected.txt', 'runtime/__pycache__/unexpected.txt', 'outside.pyc'])
+@pytest.mark.parametrize('relative', ['runtime/unexpected.txt', 'runtime/__pycache__/unexpected.txt', 'runtime/legacy.pyc', 'outside.pyc'])
 def test_upgrade_current_verification_rejects_other_unlisted_file(tmp_path, relative):
 
     release, runtime = _installed_runtime(tmp_path)
@@ -190,7 +187,7 @@ def test_upgrade_current_verification_rejects_other_unlisted_file(tmp_path, rela
 
 
 @pytest.mark.parametrize('kind', ['symlink_file', 'symlink_cache', 'symlink_runtime', 'fifo', 'hardlink', 'writable_directory', 'foreign_owner'])
-def test_upgrade_runtime_cleanup_fails_closed(tmp_path, monkeypatch, kind):
+def test_upgrade_runtime_cache_verification_fails_closed(tmp_path, monkeypatch, kind):
     import os
     import shutil
 

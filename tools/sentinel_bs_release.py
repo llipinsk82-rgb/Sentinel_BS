@@ -57,7 +57,7 @@ def _validate_symlink(root: Path, path: Path) -> str:
     try:
         resolved = path.resolve(strict=False)
         resolved.relative_to(root.resolve())
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ReleaseVerificationError("symlink escapes release root") from exc
     return target
 
@@ -171,6 +171,7 @@ def verify_manifest(
     root: str | Path,
     *,
     allowed_extra_prefixes: Iterable[str] = (),
+    allowed_extra_paths: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     release_root = Path(root)
     manifest = _load_manifest(release_root)
@@ -214,20 +215,27 @@ def verify_manifest(
         isinstance(entry, dict) and entry.get("type") == "directory"
         for entry in expected.values()
     )
-    actual = {
-        _safe_relative(path.relative_to(release_root))
-        for path in _iter_entries(release_root)
-        if tracks_directories or _entry_type(path) != "directory"
-    }
-    expected_names = set(expected)
-    extras = sorted(
-        relative
-        for relative in actual - expected_names
-        if not _allowed_extra(relative, allowed_extra_prefixes)
-    )
-    if extras:
-        raise ReleaseVerificationError(f"unlisted release file: {extras[0]}")
-    missing = sorted(expected_names - actual)
+    prefixes = tuple(allowed_extra_prefixes)
+    actual = set()
+    for path in _iter_entries(release_root):
+        relative = _safe_relative(path.relative_to(release_root))
+        kind = _entry_type(path)
+        if tracks_directories or kind != "directory":
+            actual.add(relative)
+        if relative in expected:
+            continue
+        if _allowed_extra(relative, prefixes):
+            if relative in prefixes and kind != "directory":
+                raise ReleaseVerificationError(f"generated release directory invalid: {relative}")
+            if kind == "symlink":
+                # CPython venv can link to its bundled interpreter by absolute path.
+                try:
+                    path.resolve(strict=True).relative_to(release_root.resolve())
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise ReleaseVerificationError(f"invalid generated release symlink: {relative}") from exc
+        elif (tracks_directories or kind != "directory") and relative not in allowed_extra_paths:
+            raise ReleaseVerificationError(f"unlisted release file: {relative}")
+    missing = sorted(expected.keys() - actual)
     if missing:
         raise ReleaseVerificationError(f"missing release file: {missing[0]}")
     return manifest

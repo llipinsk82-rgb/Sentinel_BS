@@ -130,7 +130,11 @@ runtime/bin/python3.12 -B install.py rollback \
   --release-id <40-hex-git-sha>
 ```
 
-Rollback odmawia przełączenia na brakujący albo zmodyfikowany release. `current` jest zmieniany atomowo.
+Verify the archive against the expected SHA-256 from the trusted release source before extracting it. The release manifest verifies packaged file hashes, sizes and modes, tracked directory modes, and packaged symlink targets. The installed verifier checks the same packaged files and permits the locally generated `venv` as an extra directory. The installer builds it offline from the bundled Python runtime and wheelhouse. Generated files have no manifest hashes or mode records. Generated symlinks must resolve to existing paths inside the same release, including absolute interpreter links created by CPython. Reinstall from a verified archive when recreating an installation at a different path.
+
+Upgrade checks the selected release without changing its runtime cache. It verifies the source and staged candidate, builds and checks the candidate's `venv`, and validates applicable Agent configuration before updating the installed configuration, systemd units or `current`. Run the installer with `-B` to suppress Python bytecode writes.
+
+Hub rollback can remove untracked, installer-owned, single-link `.pyc` files in runtime `__pycache__` directories and remove the resulting empty untracked cache directories. The installer first verifies the inactive target with allowances for those exact paths, then verifies it again after cleanup. Tracked content remains subject to manifest verification at each step. Loose untracked bytecode and unsafe cache entries fail verification. Rollback switches `current` atomically after verification succeeds.
 
 ## Evidence M3B
 
