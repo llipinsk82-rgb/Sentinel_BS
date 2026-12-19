@@ -11,8 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from starlette.responses import JSONResponse
 
 from sentinel_bs_shared.policy_crypto import SignatureEnvelopeV1
 from sentinel_bs_shared.trust_rotation import parse_authority_rotation_token
@@ -33,6 +36,7 @@ from sentinel_bs_shared.protocol import (
 from .audit import AuditEvent
 from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
 from .authority_rotation import AuthorityRotationError, AuthorityRotationService
+from .bms_telemetry import BmsCredentialBoundary, BmsTelemetrySettings, build_bms_router
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
@@ -271,6 +275,8 @@ def create_app(
     policy_security: PolicyManagerSecuritySettings | None = None,
     project_memory_retention_days: int = 0,
     project_runner_sync: bool = False,
+    bms_telemetry_settings: BmsTelemetrySettings | None = None,
+    enable_local_inventory: bool = False,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -531,7 +537,25 @@ def create_app(
         title="Sentinel_BS Hub",
         version="0.1.0",
         lifespan=lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
     )
+    app.add_middleware(
+        BmsCredentialBoundary, reserve_proxy_peer=bms_telemetry_settings is not None,
+    )
+    app.include_router(build_bms_router(storage, bms_telemetry_settings))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse(
+                {"detail": "invalid request"},
+                status_code=422,
+                headers={"Cache-Control": "no-store"},
+            )
+        return await request_validation_exception_handler(request, exc)
+
     app.state.health_monitor = health_monitor
     if temp_dir is not None:
         app.state.temp_storage_dir = temp_dir
@@ -580,7 +604,15 @@ def create_app(
         }
 
     @app.get("/api/hosts")
-    async def list_hosts() -> list[dict[str, object]]:
+    async def list_hosts(request: Request, response: Response) -> list[dict[str, object]]:
+        headers = {"Cache-Control": "no-store"}
+        if (
+            not enable_local_inventory
+            or request.client is None
+            or request.client.host not in {"127.0.0.1", "::1"}
+        ):
+            raise HTTPException(404, "not found", headers=headers)
+        response.headers.update(headers)
         return app.state.registry.public_hosts()
 
     @app.post("/api/enroll", response_model=EnrollmentResponse, status_code=201)

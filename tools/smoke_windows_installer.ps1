@@ -12,7 +12,7 @@ $temp = Join-Path $env:RUNNER_TEMP 'sentinel-bs-scm-smoke'
 New-Item -ItemType Directory -Path $temp | Out-Null
 $db = Join-Path $temp 'hub.db'
 $hub = Start-Process -FilePath (Get-Command python).Source -ArgumentList @(
-    '-m','sentinel_bs_hub.main','serve','--host','127.0.0.1','--port','28780','--db',('"' + $db + '"')
+    '-m','sentinel_bs_hub.main','serve','--host','127.0.0.1','--port','28780','--enable-local-inventory','--db',('"' + $db + '"')
 ) -RedirectStandardOutput (Join-Path $temp 'hub.out') -RedirectStandardError (Join-Path $temp 'hub.err') -PassThru
 function Wait-Health {
     for ($i=0; $i -lt 60; $i++) {

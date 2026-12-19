@@ -21,7 +21,7 @@ class AcceptingPanelVerifier:
 
 
 @pytest.mark.asyncio
-async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> None:
+async def test_panel_mount_auth_off_preserves_health_and_hides_inventory(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
     app = create_app(storage=storage)
@@ -43,8 +43,7 @@ async def test_panel_mount_auth_off_preserves_private_hub_routes(tmp_path) -> No
     assert operations.status_code == 404
     assert health.status_code == 200
     assert health.json()["ok"] is True
-    assert hosts.status_code == 200
-    assert hosts.json() == []
+    assert hosts.status_code == 404
 
 
 @pytest.mark.asyncio
