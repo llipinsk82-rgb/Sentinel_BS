@@ -4,7 +4,15 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 This document remains the canonical E0–E4 plan. The current evidence and rollback procedure are in [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md).
 
-## 2026-12-19 PR #12 source handoff
+## 2026-12-19 verified integration handoff
+
+PR #12 is integrated in [`de755ae4b84fe458ce085db58adc015c442b917e`](https://github.com/llipinsk82-rgb/Sentinel_BS/commit/de755ae4b84fe458ce085db58adc015c442b917e) on `main`. The two-parent merge preserves `8d4d78b3d12c1a0794b3c93d06da011850cb852e` for PR #13. Retain `mcp-token-diet` until the dependency is resolved.
+
+The [PR merge-candidate CI](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525475402) and [PR-head push CI](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525470774) passed. The PR candidate and the final merge have identical trees. GitHub Actions did not schedule a run for the final SHA because the workflows do not trigger on pushes to `main`. The exact merge SHA passed the same fixture report and test selections locally with Python 3.12 (57 legacy, 57 compact and 3 targeted Agent and Broker tests).
+
+Production remains healthy on `79664e36fa01cd40ee22204bf6b08792b92f6386` with effective `compact`. Readback before and after the merge showed the same running Hub process and HTTP 200 on `/healthz`. The merge was source-only. The accepted production rollout and source integration are complete within verified scope. Full E0–E4 acceptance remains open. E2 lacks retained edit diff and line counts. E3 bounded wait works and reduced fixture tool calls from two to one, with no measured 25% model-round-trip result. Paired end-user workflow telemetry, actual provider credits, native Windows rerun and resolution of the seven baseline failures are still outstanding. See the [checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md) for the evidence and exact revision boundaries.
+
+## Historical 2026-12-19 PR #12 source handoff
 
 PR #12 targets `main` at `7846c76babc477e882595436429933787a7cf9bf`. The tested source is `0199280a5944e8718379d3d8add473fa6a64c35e`. Compact now distinguishes registered search requests from regular JSON reads and pages the original stored service status. New search audit summaries add `mode: search`. The running production compact SHA remains `79664e36fa01cd40ee22204bf6b08792b92f6386`, with prior ChatGPT and Claude acceptance recorded below.
 
@@ -14,7 +22,7 @@ Paired fixture text bytes dropped 79.0% for inventory, 81.9% for service status 
 
 > Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md and the PR #12 checkpoint. Reconcile the current PR head and checks against this handoff. Keep the documented E2 and E3 acceptance gaps open until there is attributable evidence. Treat any merge, production rollout or change in authorization as a separate task.
 
-## 2026-12-19 final handoff
+## Historical 2026-12-19 production handoff
 
 Production compact rollout is closed on running source `79664e36fa01cd40ee22204bf6b08792b92f6386`. ChatGPT acceptance and the owner's production Claude report are recorded. Independent production evidence matched the Claude `hostname` result and audit for `0e04a35b-c3bc-4725-b1a3-20c4ce2789bc`, recovered verbose history, and confirmed that resubmitting the same key returned the same job with one audit row. The Hub is healthy and seven Agents are online including the Hub Agent. Systemd confirms the original Hub restart completed. The stopped Franek VM leaves its registration offline, with obsolescence unconfirmed and no revocation authorized.
 
@@ -210,4 +218,4 @@ with bounded retention.
 
 ## Prompt to start a session
 
-> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. Production compact rollout is closed. For an authorized follow-up, reconcile PR #12 and the current evidence before changing production. Use the existing rollback procedure if needed. Obtain explicit authorization before revoking the Franek registration.
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md` on `main`. PR #12 is integrated as `de755ae4b84fe458ce085db58adc015c442b917e` and the accepted compact rollout is closed. Keep `mcp-token-diet` until PR #13's dependency is resolved. Review the unresolved E2 and E3 evidence within the authorized follow-up scope. Obtain explicit authorization before changing production or revoking the Franek registration.
