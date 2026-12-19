@@ -259,7 +259,7 @@ limits:
                 restarted_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": restarted_job_id},
+                    {"job_id": restarted_job_id, "verbose": True},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert restarted_job["host_id"] == identity.host_id

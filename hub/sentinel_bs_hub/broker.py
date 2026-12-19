@@ -103,6 +103,34 @@ class JobBroker:
         self.audit.initialize()
         self._terminal_retry_tasks: dict[str, asyncio.Task[None]] = {}
         self._lifecycle_restore_tasks: dict[str, asyncio.Task[None]] = {}
+        self._job_waiters: dict[str, set[asyncio.Event]] = {}
+
+    def _notify_job_waiters(self, job_id: str) -> None:
+        for waiter in self._job_waiters.get(job_id, ()):
+            waiter.set()
+
+    async def wait_terminal(self, job_id: str, timeout: float) -> JobRecord | None:
+        """Wait for a committed terminal transition without holding a DB transaction."""
+        current = self.store.get(job_id)
+        if current is None or current.status in FINAL_JOB_STATUSES or timeout <= 0:
+            return current
+        waiter = asyncio.Event()
+        self._job_waiters.setdefault(job_id, set()).add(waiter)
+        try:
+            # Registration precedes this read, closing the completion race.
+            current = self.store.get(job_id)
+            if current is not None and current.status not in FINAL_JOB_STATUSES:
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=timeout)
+                except TimeoutError:
+                    pass
+            return self.store.get(job_id)
+        finally:
+            waiters = self._job_waiters.get(job_id)
+            if waiters is not None:
+                waiters.discard(waiter)
+                if not waiters:
+                    self._job_waiters.pop(job_id, None)
 
     def _reserve_lifecycle_reconnect(self, host_id: str) -> None:
         self.storage.set_host_status(host_id, HostStatus.RECONNECTING)
@@ -235,6 +263,7 @@ class JobBroker:
                 (job_id,),
             )
         self._restore_online_after_failed_lifecycle(updated)
+        self._notify_job_waiters(job_id)
         return updated
 
     def _recover_terminal_intents(self) -> int:
@@ -909,6 +938,7 @@ class JobBroker:
                     correlation_id=job.correlation_id,
                 )
             )
+            self._notify_job_waiters(job.job_id)
             return updated
         try:
             await self.sessions.send(
@@ -1064,4 +1094,6 @@ class JobBroker:
             )
             if changed:
                 self.audit.append_in_transaction(connection, self._audit_event(updated))
+        if changed:
+            self._notify_job_waiters(job_id)
         return updated

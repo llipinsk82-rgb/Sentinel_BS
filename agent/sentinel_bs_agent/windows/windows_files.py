@@ -112,6 +112,32 @@ def read_verified(path: Path, limit: int) -> bytes:
     with os.fdopen(fd, "rb") as stream:
         return stream.read(limit)
 
+
+def read_verified_range(path: Path, offset: int, limit: int):
+    """Read one range from a verified file handle and return both fstat snapshots."""
+    if os.name != "nt":
+        with path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            stream.seek(offset)
+            data = stream.read(limit)
+            after = os.fstat(stream.fileno())
+            return data, before, after
+    import msvcrt
+    k = _api()
+    handle = _open(k, path, directory=False)
+    try:
+        _verify(k, handle, path, directory=False)
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        k.CloseHandle(handle)
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        stream.seek(offset)
+        data = stream.read(limit)
+        after = os.fstat(stream.fileno())
+        return data, before, after
+
 @contextmanager
 def locked_directory(path: Path):
     """Verify and hold the directory itself, as well as its ancestors."""

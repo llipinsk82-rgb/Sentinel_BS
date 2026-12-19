@@ -3,6 +3,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from sentinel_bs_hub.mcp_server import build_mcp_server
 
+def unpack_result(result):
+    if isinstance(result, tuple):
+        return result
+    return result.content, result.structuredContent
+
+
 EXPECTED_TOOLS = {
     "host_update",
     "hosts_list",
@@ -149,7 +155,7 @@ async def test_registered_tools_delegate_to_service() -> None:
         {"host_id": "host-1", "argv": ["echo", "ok"], "timeout_seconds": 5},
     )
 
-    content, structured = result
+    content, structured = unpack_result(result)
     assert content
     assert structured == {"job_id": "job-exec"}
 
@@ -171,7 +177,7 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
             "max_entries": 25,
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {
         "job_id": "job-read",
         "operation": "search",
@@ -190,7 +196,7 @@ async def test_host_read_keeps_exact_tool_count_and_exposes_structured_discovery
             "max_entries": 50,
         },
     )
-    _snapshot_content, snapshot_structured = snapshot_result
+    _snapshot_content, snapshot_structured = unpack_result(snapshot_result)
     assert snapshot_structured == {
         "job_id": "job-read",
         "operation": "project_snapshot",
@@ -215,7 +221,7 @@ async def test_host_tools_expose_inline_binary_transfer_without_new_tool() -> No
             "max_bytes": 4096,
         },
     )
-    _download_content, download_structured = download
+    _download_content, download_structured = unpack_result(download)
     assert download_structured["operation"] == "download"
 
     upload = await server.call_tool(
@@ -230,7 +236,7 @@ async def test_host_tools_expose_inline_binary_transfer_without_new_tool() -> No
             "operation_key": "upload-1",
         },
     )
-    _upload_content, upload_structured = upload
+    _upload_content, upload_structured = unpack_result(upload)
     assert upload_structured["operation"] == "upload"
     assert upload_structured["content_base64"] == "aGk="
 
@@ -252,7 +258,7 @@ async def test_host_edit_exposes_copy_move_without_changing_tool_count() -> None
             "operation_key": "copy-1",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {
         "job_id": "job-edit",
         "operation": "copy",
@@ -277,7 +283,7 @@ async def test_host_edit_exposes_delete_with_required_recovery_path() -> None:
             "operation_key": "delete-1",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {
         "job_id": "job-edit",
         "operation": "delete",
@@ -303,7 +309,7 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
             "operation_key": "chmod-1",
         },
     )
-    _content, chmod_structured = chmod_result
+    _content, chmod_structured = unpack_result(chmod_result)
     assert chmod_structured["operation"] == "chmod"
     assert chmod_structured["file_mode"] == "0600"
 
@@ -318,7 +324,7 @@ async def test_host_edit_exposes_typed_chmod_and_chown_without_new_tools() -> No
             "operation_key": "chown-1",
         },
     )
-    _content, chown_structured = chown_result
+    _content, chown_structured = unpack_result(chown_result)
     assert chown_structured["operation"] == "chown"
     assert chown_structured["uid"] == 1234
     assert chown_structured["gid"] == 2345
@@ -358,7 +364,7 @@ async def test_host_service_schema_exposes_read_checks_and_rejects_unknown_actio
             "action": "is-enabled",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {"job_id": "job-service"}
 
     with pytest.raises(ToolError, match="validation error"):
@@ -401,7 +407,7 @@ async def test_host_service_parameter_does_not_shadow_service_backend() -> None:
             "operation_key": "svc-status-1",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {"job_id": "job-service"}
 
 
@@ -422,7 +428,7 @@ async def test_host_git_schema_exposes_apply_patch_without_new_tool() -> None:
             "operation_key": "patch-1",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {"job_id": "job-git", "operation": "apply-patch", "patch": patch}
 
     with pytest.raises(ToolError, match="validation error"):
@@ -455,7 +461,7 @@ async def test_mutation_tool_accepts_optional_operation_key() -> None:
             "operation_key": "chat-turn-123",
         },
     )
-    _content, structured = result
+    _content, structured = unpack_result(result)
     assert structured == {"job_id": "job-exec", "operation_key": "chat-turn-123"}
 
 
@@ -477,8 +483,8 @@ async def test_host_update_schema_and_dispatch():
     tool = next(t for t in await server.list_tools() if t.name == "host_update")
     assert set(tool.inputSchema["properties"]) == {"host_id", "project_context"}
     assert tool.inputSchema["required"] == ["host_id"]
-    _, result = await server.call_tool("host_update", {
+    _, result = unpack_result(await server.call_tool("host_update", {
         "host_id": "host-1",
         "project_context": {"project_id": "SENTINEL_BS", "stage_id": "S4", "task_id": "TEST"},
-    })
+    }))
     assert result == {"job_id": "job-update", "status": "dispatched", "release_id": "a" * 40}

@@ -126,6 +126,7 @@ def safe_args_summary(operation: str, args: dict[str, Any]) -> dict[str, Any]:
         return {
             "path": args.get("path") if isinstance(args.get("path"), str) else None,
             "max_bytes": args.get("max_bytes") if isinstance(args.get("max_bytes"), int) else None,
+            **({"mode": "search"} if args.get("mode") == "search" else {}),
         }
 
     if operation == "service":

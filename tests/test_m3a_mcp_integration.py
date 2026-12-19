@@ -71,6 +71,9 @@ async def test_real_mcp_control_plane_survives_capability_reload_and_agent_resta
     (managed / "logs").mkdir()
     (managed / "logs" / "alpha.log").write_text("alpha", encoding="utf-8")
     (managed / "logs" / "ignore.txt").write_text("ignore", encoding="utf-8")
+    json_file = managed / "plain.json"
+    search_like_text = '{"operation":"search","matches":[{"path":"plain.txt"}]}'
+    json_file.write_text(search_like_text, encoding="utf-8")
     git_target = managed / "git.txt"
     git_target.write_text("before\n", encoding="utf-8")
 
@@ -199,18 +202,18 @@ limits:
                 assert not submitted.isError
                 job_id = submitted.structuredContent["job_id"]
 
-                job = await _wait_for_tool_value(
-                    session,
-                    "job_get",
-                    {"job_id": job_id},
-                    lambda value: value["found"] and value["status"] == "success",
+                waited = await session.call_tool(
+                    "job_get", {"verbose": True, "job_id": job_id, "wait_seconds": 3},
                 )
+                assert not waited.isError
+                job = waited.structuredContent
+                assert job["found"] and job["status"] == "success"
                 assert "mcp-ok" in job["stdout"]
 
                 audit = await _wait_for_tool_value(
                     session,
                     "audit_recent",
-                    {"host_id": identity.host_id, "operation": "exec", "limit": 20},
+                    {"host_id": identity.host_id, "operation": "exec", "limit": 20, "verbose": True},
                     lambda value: bool(value["result"]),
                 )
                 assert audit["result"][0]["job_id"] == job_id
@@ -288,13 +291,53 @@ limits:
                 discovery_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": discovery_job_id},
+                    {"verbose": True, "job_id": discovery_job_id},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 discovery_payload = json.loads(discovery_job["stdout"])
                 assert discovery_payload["operation"] == "search"
                 assert [row["path"] for row in discovery_payload["matches"]] == ["logs/alpha.log"]
                 assert discovery_payload["truncated"] is False
+                assert discovery_job["args_summary"]["mode"] == "search"
+                short_search = await session.call_tool("job_get", {"job_id": discovery_job_id})
+                assert not short_search.isError
+                if "progress_history" not in short_search.structuredContent:
+                    assert short_search.structuredContent["stdout"] == "logs/alpha.log"
+                else:
+                    assert short_search.structuredContent["stdout"] == discovery_job["stdout"]
+
+                plain = await session.call_tool("host_read", {
+                    "host_id": identity.host_id, "path": str(json_file),
+                })
+                assert not plain.isError
+                plain_job = await _wait_for_tool_value(
+                    session, "job_get", {"job_id": plain.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                assert plain_job["stdout"] == search_like_text
+
+                ranged = await session.call_tool("host_read", {
+                    "host_id": identity.host_id, "path": str(managed / "logs" / "alpha.log"),
+                    "byte_offset": 0, "max_bytes": 2,
+                })
+                assert not ranged.isError
+                ranged_job = await _wait_for_tool_value(
+                    session, "job_get", {"verbose": True, "job_id": ranged.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                first_page = json.loads(ranged_job["stdout"])
+                assert first_page["content"] == "al" and first_page["next_offset"] == 2
+                continued = await session.call_tool("host_read", {
+                    "host_id": identity.host_id, "path": str(managed / "logs" / "alpha.log"),
+                    "byte_offset": first_page["next_offset"], "max_bytes": 8,
+                    "file_version": first_page["file_version"],
+                })
+                final_page_job = await _wait_for_tool_value(
+                    session, "job_get", {"verbose": True, "job_id": continued.structuredContent["job_id"]},
+                    lambda value: value["found"] and value["status"] == "success",
+                )
+                final_page = json.loads(final_page_job["stdout"])
+                assert final_page["content"] == "pha" and final_page["next_offset"] is None
 
                 snapshot = await session.call_tool(
                     "host_read",
@@ -310,7 +353,7 @@ limits:
                 snapshot_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": snapshot.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": snapshot.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 snapshot_payload = json.loads(snapshot_job["stdout"])
@@ -342,7 +385,7 @@ limits:
                 patch_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": patch_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": patch_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert git_target.read_text(encoding="utf-8") == "after\n"
@@ -362,7 +405,7 @@ limits:
                 diff_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": diff_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": diff_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert "-before" in diff_job["stdout"]
@@ -388,7 +431,7 @@ limits:
                 upload_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": upload_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": upload_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert binary_path.read_bytes() == binary_payload
@@ -413,7 +456,7 @@ limits:
                 download_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": download_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": download_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 download_payload = json.loads(download_job["stdout"])
@@ -437,7 +480,7 @@ limits:
                 copy_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": copy_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": copy_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert copy_job["host_id"] == identity.host_id
@@ -464,7 +507,7 @@ limits:
                 move_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": move_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": move_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert move_job["host_id"] == identity.host_id
@@ -492,7 +535,7 @@ limits:
                 delete_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": delete_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": delete_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert delete_job["args_summary"] == {
@@ -517,7 +560,7 @@ limits:
                 chmod_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": chmod_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": chmod_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert chmod_job["args_summary"] == {
@@ -542,7 +585,7 @@ limits:
                 chown_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": chown_submit.structuredContent["job_id"]},
+                    {"verbose": True, "job_id": chown_submit.structuredContent["job_id"]},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert chown_job["args_summary"] == {
@@ -592,7 +635,7 @@ limits:
                 restarted_job = await _wait_for_tool_value(
                     session,
                     "job_get",
-                    {"job_id": restarted_job_id},
+                    {"verbose": True, "job_id": restarted_job_id},
                     lambda value: value["found"] and value["status"] == "success",
                 )
                 assert restarted_job["host_id"] == identity.host_id
