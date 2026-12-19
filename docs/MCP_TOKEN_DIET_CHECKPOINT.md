@@ -1,5 +1,13 @@
 # Sentinel BS MCP token diet checkpoint
 
+## 2026-12-19 production compact preflight (14:04 UTC)
+
+- Remote PR #12 initially pointed to `0f5b21a5a48f612e36b28bca364df6ca342bc981`. The clean local checkpoint commit `88b65902117f68b5449caf4c37b4291bbf2272fc` was fast-forwarded, preserving accepted Claude staging evidence.
+- ChatGPT produced 10 legacy inventory text blocks with seven online Agents. Hub status job `6d834393-149d-416d-979e-c77a5d1013aa` showed PID 90521 and source `79664e36fa01cd40ee22204bf6b08792b92f6386`; /healthz returned HTTP 200.
+- SentinelX on Proxmox reproduced the pct IPC transport and ACL error. Sentinel BS returned CT103 running (job `ac8edaca-8d18-43d4-8d2c-a2b0f5ffe86f`) and confirmed the /etc/pve FUSE mount (job `03edc488-5566-40cb-a1b8-460aa1fc92ff`); Corosync configuration is absent. Evidence localizes the failure to the Proxmox IPC route as seen by SentinelX; root cause remains unverified. Direct LAN SSH to CT103 timed out.
+- Direct SentinelX access to CT103 verified the systemd EnvironmentFile, a policy-authorized privileged dry run for that file, and current env SHA-256 `44c3d8fdf523786bff6580ef550883ec859be0d5431b2eb1e3564f94b22bd285`. Its backup archive entry matches the active file; SQLite backup quick_check returned ok; prior release `4367107f2aadfae742d803e396ca9c1db81907a7` verified all 4,775 manifest entries. The fresh root-only-directory backup `/root/mcp-token-diet-predeploy-20261219/hub.env.before-compact` is byte-identical to the active file. No nonterminal jobs were present. The live Sentinel BS service policy allows restart through service alias `sentinel-hub`.
+- Proceed with the profile-only update. Restore the verified fresh environment backup and restart only the Hub if verification fails.
+
 ## Continuation 2026-12-19: Claude staging accepted; production profile pending administrative access
 
 - The owner reported Claude staging acceptance of all five steps at `https://mcp.blackserv.eu/staging/mcp`. The isolated staging database independently records job `8918895d-8793-47b6-9b0f-c6d70652aee9` as `exec` success, exit 0, stdout `os2.blackserv.eu`, with idempotency key `claude-token-diet-hostname-20261219-0905`; its audit event is `exec/success`. Compact `hosts_list`, bounded wait, verbose recovery and audit access through Claude were reported by the owner; this Codex session cannot inspect Claude's raw connector responses or provider usage. The previous external Claude staging gate is satisfied on the owner's report, subject to that evidence limit.
