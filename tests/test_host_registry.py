@@ -55,12 +55,12 @@ def test_reconnecting_expires_to_offline_only_after_grace(tmp_path) -> None:
 def test_heartbeat_updates_last_seen_and_hosts_api_hides_credentials(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
-    app = create_app(storage=storage)
+    app = create_app(storage=storage, enable_local_inventory=True)
     token = app.state.enrollment.create_token()
     identity = app.state.enrollment.enroll(token, "old-name", "0.1.0")
     headers = {"Authorization": f"Bearer {identity.credential}"}
 
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         with client.websocket_connect("/agent/ws", headers=headers) as ws:
             ws.send_text(_hello(identity.host_id).model_dump_json())
             Envelope.model_validate_json(ws.receive_text())
@@ -103,7 +103,7 @@ def test_new_registry_clears_transient_host_states(tmp_path) -> None:
 def test_hello_and_heartbeat_refresh_persisted_telemetry(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
-    app = create_app(storage=storage)
+    app = create_app(storage=storage, enable_local_inventory=True)
     identity = app.state.enrollment.enroll(
         app.state.enrollment.create_token(), "old-name", "0.1.0"
     )
@@ -129,7 +129,7 @@ def test_hello_and_heartbeat_refresh_persisted_telemetry(tmp_path) -> None:
         telemetry=first,
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         with client.websocket_connect("/agent/ws", headers=headers) as ws:
             ws.send_text(
                 Envelope.new(

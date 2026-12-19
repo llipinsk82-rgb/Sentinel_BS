@@ -82,7 +82,7 @@ limits:
 
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
-    app = create_app(storage=storage)
+    app = create_app(storage=storage, enable_local_inventory=True)
     token = app.state.enrollment.create_token()
     port = _free_tcp_port()
     http_url = f"http://127.0.0.1:{port}"

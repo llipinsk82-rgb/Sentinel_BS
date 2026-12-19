@@ -848,7 +848,9 @@ def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
     )
     storage = SQLiteStorage(tmp_path / "onboarding.db")
     storage.initialize()
-    hub = create_app(storage=storage, policy_authority_public_key=public)
+    hub = create_app(
+        storage=storage, policy_authority_public_key=public, enable_local_inventory=True,
+    )
     security = PolicyManagerSecuritySettings(
         mode="enabled", public_origin="https://hub.example",
         owner_subjects=frozenset({"owner-sub"}), csrf_secret=b"t" * 32,
@@ -865,7 +867,7 @@ def test_panel_to_hub_two_independent_agents(agent_catalog, tmp_path):
     hub.router.routes.insert(-1, hub.router.routes.pop())
     tokens = []
     identities = []
-    with TestClient(hub) as client:
+    with TestClient(hub, client=("127.0.0.1", 50000)) as client:
         for platform in ("windows", "linux"):
             page = client.get("/fixture-owner-panel/enroll")
             issued = client.post("/fixture-owner-panel/enroll", data={

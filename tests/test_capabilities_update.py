@@ -13,7 +13,7 @@ from sentinel_bs_shared.protocol import (
 def test_capabilities_update_changes_registry_without_hub_restart(tmp_path) -> None:
     storage = SQLiteStorage(tmp_path / "hub.db")
     storage.initialize()
-    app = create_app(storage=storage)
+    app = create_app(storage=storage, enable_local_inventory=True)
     token = app.state.enrollment.create_token()
     identity = app.state.enrollment.enroll(token, "os1.blackserv.eu", "0.1.0")
     headers = {"Authorization": f"Bearer {identity.credential}"}
@@ -29,7 +29,7 @@ def test_capabilities_update_changes_registry_without_hub_restart(tmp_path) -> N
         ).model_dump(),
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         with client.websocket_connect("/agent/ws", headers=headers) as ws:
             ws.send_text(hello.model_dump_json())
             ws.receive_text()
