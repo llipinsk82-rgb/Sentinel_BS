@@ -4,6 +4,16 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 This document remains the canonical E0–E4 plan. The current evidence and rollback procedure are in [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md).
 
+## 2026-12-19 PR #12 source handoff
+
+PR #12 targets `main` at `7846c76babc477e882595436429933787a7cf9bf`. The tested source is `0199280a5944e8718379d3d8add473fa6a64c35e`. Compact now distinguishes registered search requests from regular JSON reads and pages the original stored service status. New search audit summaries add `mode: search`. The running production compact SHA remains `79664e36fa01cd40ee22204bf6b08792b92f6386`, with prior ChatGPT and Claude acceptance recorded below.
+
+Local tests passed 61 focused cases per profile. Full suites each recorded 1,737 passed, 7 known clean-base failures and 64 skipped. The [source CI](https://github.com/llipinsk82-rgb/Sentinel_BS/actions/runs/50525282969) passed. The [PR checks](https://github.com/llipinsk82-rgb/Sentinel_BS/pull/12/checks) show the status of the current head. The source is eligible for a merge decision with the documented exceptions. Unconditional E0–E4 acceptance remains open.
+
+Paired fixture text bytes dropped 79.0% for inventory, 81.9% for service status and 67.1% for audit with the same ten events. Polling used two tool calls and bounded wait used one on the long-job fixture. Actual model round trips and provider credit savings are UNKNOWN. E2 retained edit results still lack a diff and line count. See [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md) and [fixture measurements](MCP_TOKEN_COMPARISON.md).
+
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md and the PR #12 checkpoint. Reconcile the current PR head and checks against this handoff. Keep the documented E2 and E3 acceptance gaps open until there is attributable evidence. Treat any merge, production rollout or change in authorization as a separate task.
+
 ## 2026-12-19 final handoff
 
 Production compact rollout is closed on running source `79664e36fa01cd40ee22204bf6b08792b92f6386`. ChatGPT acceptance and the owner's production Claude report are recorded. Independent production evidence matched the Claude `hostname` result and audit for `0e04a35b-c3bc-4725-b1a3-20c4ce2789bc`, recovered verbose history, and confirmed that resubmitting the same key returned the same job with one audit row. The Hub is healthy and seven Agents are online including the Hub Agent. Systemd confirms the original Hub restart completed. The stopped Franek VM leaves its registration offline, with obsolescence unconfirmed and no revocation authorized.
