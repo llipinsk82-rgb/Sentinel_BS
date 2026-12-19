@@ -2,9 +2,15 @@
 
 Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input.
 
-Current task-specific state, evidence, rollback and next action: `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. This document remains the canonical E0–E4 plan. The currently authorized work continues across stages without another GO. The historical stage-stop prompt at the end of this file has been superseded below.
+This document remains the canonical E0–E4 plan. The current evidence and rollback procedure are in [the checkpoint](MCP_TOKEN_DIET_CHECKPOINT.md).
 
-## 2026-12-19 execution handoff
+## 2026-12-19 final handoff
+
+Production compact rollout is closed on running source `79664e36fa01cd40ee22204bf6b08792b92f6386`. ChatGPT acceptance and the owner's production Claude report are recorded. Independent production evidence matched the Claude `hostname` result and audit for `0e04a35b-c3bc-4725-b1a3-20c4ce2789bc`, recovered verbose history, and confirmed that resubmitting the same key returned the same job with one audit row. The Hub is healthy and seven Agents are online including the Hub Agent. Systemd confirms the original Hub restart completed. The stopped Franek VM leaves its registration offline, with obsolescence unconfirmed and no revocation authorized.
+
+PR #12 remains open. E2 edit diff and line count remain unavailable. Paired staging response-size reductions were 78.8% for inventory, 61.0% for audit and 92.1% for job retrieval. Actual credit savings and model round-trip gains remain unverified. The checkpoint records the scope of the completed rollout and the open benchmark criteria. No further rollout action is required.
+
+## Historical 2026-12-19 execution handoff
 
 Code head `79664e36fa01cd40ee22204bf6b08792b92f6386` passed CI under both profiles and is running on the production Hub with default `legacy` responses. An exact release passed installed staging, manifest and rollback checks; real ChatGPT legacy calls passed after the code upgrade. A separate, protected staging MCP endpoint is available at `https://mcp.blackserv.eu/staging/mcp` for actual Claude.ai acceptance. Successful compact edits explicitly report unavailable diff/line count with a reason; this remains an E2 acceptance limitation without expanded read privileges. Measurements, artifact hash, production backup, rollback and the sole external acceptance gate are in the checkpoint. Do not enable the shared production compact profile before Claude staging acceptance. Continue without a new GO after that result and verify real connector responses after activation.
 
@@ -194,4 +200,4 @@ with bounded retention.
 
 ## Prompt to start a session
 
-> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this plan and `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. Reconcile branch, PR and live Hub before changing anything. Continue E0–E4 without another GO under the owner's authorization, preserving unrelated work. Do not claim production activation without the running SHA, active profile and real connector responses. Update the checkpoint and handoff with tests, measurements, rollback and limitations.
+> Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input. Read the current CTO.md, this handoff and `docs/MCP_TOKEN_DIET_CHECKPOINT.md`. Production compact rollout is closed. For an authorized follow-up, reconcile PR #12 and the current evidence before changing production. Use the existing rollback procedure if needed. Obtain explicit authorization before revoking the Franek registration.

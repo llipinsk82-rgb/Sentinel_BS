@@ -1,12 +1,20 @@
 # Sentinel BS MCP token diet checkpoint
 
+## 2026-12-19 final production acceptance
+
+- **Production compact rollout closed.** The owner reported successful compact inventory (10 hosts), bounded wait, verbose recovery and audit through the production Claude connector (`Blackserv MCP`). Independent production MCP reads matched job `0e04a35b-c3bc-4725-b1a3-20c4ce2789bc` to the Hub `hostname` request: status `success`, exit `0`, stdout `hub`, and exactly one successful audit row at `14:20:26.671238 UTC`. A read with `wait_seconds=10` returned the terminal result, and `verbose=true` recovered three progress records. The Claude UI transcript and usage counters were outside this session's access. Actual wait behavior on a running job is covered by the earlier production ChatGPT test below.
+- **Idempotency verified.** A repeat through production Hub MCP under the same actor used the original `hostname` arguments, timeout and stored `operation_key`. It returned `0e04a35b-c3bc-4725-b1a3-20c4ce2789bc` again. The original job record was identical and its audit count was one before and after the repeat. The key stayed on the Hub.
+- **Restart outcome reconciled.** Job `e67646b4-8722-42f8-8ce7-f03da6661da3` retains `agent_disconnected_outcome_unknown`. The systemd journal independently records stop, clean deactivation and start at `14:05:57 UTC`. Current service and process readback matched that activation, the Agent predates it, and the running Hub executable resolves under release `79664e36fa01cd40ee22204bf6b08792b92f6386`. The live process environment confirms `compact`; `/healthz` returned HTTP 200. Live compact inventory reported 10 registrations: seven online including the Hub Agent, one offline, and two revoked. No service mutation was replayed, and this acceptance required no restart or redeployment.
+- **Franek registration: offline, obsolescence unconfirmed.** Last Sentinel BS heartbeat was `2026-12-15 21:34:41 UTC`, following successful work that day. A read-only Proxmox status query found the documented Franek VM stopped. The dedicated bridge returned HTTP 410, which establishes that the bridge route is unavailable. The available evidence contains no confirmed retirement or replacement. The registration was left enrolled pending an owner decision about the VM lifecycle.
+- **Limits.** Paired staging model-visible text reductions were 78.8% for `hosts_list`, 61.0% for `audit_recent(limit=10)`, and 92.1% for `job_get`. Provider tokens and actual credit savings remain unknown. E2 edit line counts and diffs are unavailable from retained Agent results. The E3 target of 25% fewer model round trips and the full paired workflow matrix remain unverified. The full-suite baseline failures documented below remain. PR #12 is open for source integration. No BMS work was performed.
+
 ## 2026-12-19 production compact rollout (14:05–14:08 UTC)
 
 - Production runs `compact` on source `79664e36fa01cd40ee22204bf6b08792b92f6386`. Direct CT103 SentinelX safe edit appended only `SENTINEL_BS_MCP_RESPONSE_PROFILE=compact`; original bytes and owner/group/mode were verified. The authorized `sentinel-hub` restart operation `e67646b4-8722-42f8-8ce7-f03da6661da3` recorded `agent_disconnected_outcome_unknown` when the Hub disconnected. Independent systemd and /proc readback resolved the outcome: the Hub entered active at 14:05:57 UTC, PID 105878, with the expected executable SHA and effective compact environment. The Agent stayed on PID 90498 with its prior start time. /healthz returned HTTP 200 after the acceptance checks.
 - Real ChatGPT `hosts_list` returned a single 2,684-character compact text block, omitted telemetry and showed seven online hosts. Real `audit_recent` returned a single compact text block and retained pre- and post-restart events. Smoke job `78239591-c5b7-4114-83f5-36082b3f6eb2` returned stdout `hub`, exit 0 and exactly one audit row in the queried window at 14:06:22.619414 UTC. Reusing `chatgpt-token-diet-production-hostname-20261219-1406` returned the same job. Compact `job_get(wait_seconds=10)` returned 187 text characters; `job_get(verbose=true)` returned 2,169 and recovered three progress-history entries with the same result.
 - Bounded-wait test through ChatGPT used `tail -f /dev/null` with a 12-second job timeout, job `364e909f-a6ce-468d-891c-70b1cf31844b`. `job_get(wait_seconds=1)` returned running; `job_get(wait_seconds=20)` returned terminal `timed_out` with `error_code=timeout`. End-to-end tool times including connector overhead were 3,780 and 8,254 ms. A negative wait returned `INVALID_ARGUMENT`. The first diagnostic, loopback ping job `eb173a6d-1e69-438d-aee2-ec2fe6766ac1`, exited 2 because its execution context lacks raw-socket privileges; failure remained visible and no permission was changed.
 - Profile rollback on the authorized CT103 root console: restore `/root/mcp-token-diet-predeploy-20261219/hub.env.before-compact` to `/etc/sentinel-bs/hub.env` with metadata preserved, restart only `sentinel-bs-hub`, then confirm health, executable SHA, connectivity, audit and legacy results via ChatGPT. The backup was verified before activation. Live rollback was unnecessary.
-- Final Claude production acceptance is pending. Use the existing production Claude connector at `https://mcp.blackserv.eu/mcp`. Confirm compact inventory, run one allowlisted `hostname` on the Hub with a new operation key, use `job_get(wait_seconds=10)` and `job_get(verbose=true)` for that job, then confirm the same job ID in `audit_recent(limit=5)`. Record any provider usage only if shown. Staging acceptance is already recorded.
+- At this point the remaining gate was the Claude production test at `https://mcp.blackserv.eu/mcp`: compact inventory, allowlisted Hub `hostname` with an operation key, bounded wait, verbose recovery and the same job ID in audit. Its subsequent result is recorded in final production acceptance above.
 
 ## 2026-12-19 production compact preflight (14:04 UTC)
 
@@ -54,7 +62,7 @@ Respond to the user in Polish. Write handoffs, start messages, technical documen
 
 Project ID: `SENTINEL_BS`. Work ID: `MCP_TOKEN_DIET`. This file is the task-specific durable checkpoint on branch `mcp-token-diet`. The canonical plan is `docs/HANDOFF_2026-12-18_MCP_TOKEN_DIET.md` (introduced by `47813fd`). The general Sentinel Project Memory checkpoint covers the wider project and does not establish E0–E4 acceptance.
 
-Current code commit: `79664e36fa01cd40ee22204bf6b08792b92f6386`, deployed to the production Hub with `compact` behavior. ChatGPT production acceptance passed; final Claude production acceptance is pending. PR #12 remains open and unmerged. The former branch head `9097297ee081f576bc5ebcd0971041aa48547651` and its checkpoint blob (`a3e87f3ade5ebf57ab7d4f263f6c8eaaab009061`) are historical evidence.
+Current code commit: `79664e36fa01cd40ee22204bf6b08792b92f6386`, deployed to the production Hub with `compact` behavior. ChatGPT production acceptance passed. The owner reported Claude production acceptance, and the Hub job, audit and repeat were independently verified. PR #12 remains open and unmerged. The former branch head `9097297ee081f576bc5ebcd0971041aa48547651` and its checkpoint blob (`a3e87f3ade5ebf57ab7d4f263f6c8eaaab009061`) are historical evidence.
 
 ## Pre-change reconciliation, 2026-12-18
 
@@ -67,13 +75,13 @@ Current code commit: `79664e36fa01cd40ee22204bf6b08792b92f6386`, deployed to the
 
 | Stage | Status | Evidence and gap |
 |---|---|---|
-| E0 | PARTIAL | Deterministic paired fixture report at `docs/MCP_TOKEN_COMPARISON.md`; text characters, UTF-8 bytes, structured content and estimated tokens are separate. No real task success, provider token usage or credits available. |
-| E1 | SOURCE_TESTED | Compact host/audit rows, `verbose=true`, failure indicators, Unicode-safe output cursors and MCP SDK tests. Real connectors have not accepted this revision. |
+| E0 | PARTIAL | Deterministic paired fixture report at `docs/MCP_TOKEN_COMPARISON.md` separates text characters, UTF-8 bytes, structured content and estimated tokens. Production smoke tasks passed. The full paired workflow matrix and provider usage are unavailable. |
+| E1 | PRODUCTION_VERIFIED | Compact inventory, audit, job shaping and verbose job recovery were observed through real production MCP. Source tests cover failure indicators and Unicode-safe output cursors. |
 | E2 | PARTIAL / ACCEPTANCE LIMITATION | Versioned byte-offset reads, compact search rows and service status passed. Successful edit responses now explicitly return `lines_changed: null`, `diff: null`, and a reason; the existing Agent does not retain authorized before/after content. No read permission was expanded. |
-| E3 | SOURCE_TESTED | Event-driven `job_get wait_seconds` with a 25-second hard cap and configurable lower cap; tests cover completion, timeout, cancellation, disconnect, restart and completion race. Fixture call count is 2 polling calls versus 1 wait call, not a measured model round-trip result. |
-| E4 | PARTIAL | Installed-release staging and exact-release rollback drill passed. Claude staging acceptance is recorded. Production source `79664e3` runs compact and passed real ChatGPT acceptance. Final Claude production acceptance is pending. |
+| E3 | PARTIAL | Bounded wait was verified on a running production job through ChatGPT. Source tests cover completion, timeout, cancellation, disconnect, restart and completion race. Fixture call count is 2 polling calls versus 1 wait call. The model round-trip target remains unverified. |
+| E4 | ROLLOUT_CLOSED | Installed-release staging and exact-release rollback drill passed. Production source `79664e3` runs compact. ChatGPT acceptance and owner-reported Claude acceptance are recorded, with independent Hub job, audit, idempotency, health and connectivity checks. The full E0–E4 acceptance criteria retain the limitations listed above. |
 
-`SOURCE_TESTED` is a code/test observation, not production compact acceptance. E2's edit evidence limitation remains explicit; preserve `legacy` as the default until Claude staging acceptance passes and compact production behavior is verified.
+The software default remains `legacy`. The production Hub uses its verified `compact` deployment override. E2 retains the edit evidence limitation documented above.
 
 ## Measurements and limitations
 
@@ -91,4 +99,4 @@ Before compact production activation: obtain the owner's real Claude.ai connecto
 
 ## Next action
 
-Complete the final Claude production connector test described above. Record its result and any provider usage shown. Restore the verified legacy environment if production acceptance fails.
+No production rollout action remains. Keep the existing rollback procedure available. Source integration in PR #12, provider usage measurement, the full paired workflow matrix and any Franek lifecycle change are separate follow-ups. Revocation of the Franek registration requires explicit authorization.
