@@ -58,6 +58,17 @@ ReDoc routes are disabled.
    authenticated enrollment and recovery in staging, and compact inventory
    and job responses from the existing MCP clients before BMS activation.
 
+## BMS consumer compatibility
+
+The existing BMS Sentinel snapshot polls `/healthz` and `/api/hosts` and expects
+a nested inventory row. Before enabling guest RAM collection, update BMS
+under its own rollout to poll the per-host route for each approved
+`guest_hosts` mapping and adapt the flat fields for its memory normalizer.
+Scope the bearer to those requests. Keep the Sentinel fleet-health source on
+its own authorized contract. Check fresh, stale, unavailable and unmapped
+guest readings, and preserve the Proxmox fallback. The RAM endpoint does not
+supply swap, heartbeat, or full inventory.
+
 ## Rollback
 
 Close the private ingress first and stop BMS polling. Remove both BMS Hub
