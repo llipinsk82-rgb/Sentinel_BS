@@ -90,6 +90,11 @@ async def test_create_app_wires_lifecycle_to_live_hub_components(tmp_path) -> No
     ) is True
     assert storage.get_host(identity.host_id).status is HostStatus.REVOKED
     assert websocket.closed == [1008]
+    from sentinel_bs_hub.mcp_tools import MCPToolService
+
+    mcp = MCPToolService(storage, app.state.registry, app.state.jobs)
+    assert mcp.hosts_list() == []
+    assert mcp.host_capabilities(identity.host_id)["status"] == "revoked"
 
 
 @pytest.mark.asyncio

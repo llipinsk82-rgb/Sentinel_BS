@@ -18,7 +18,6 @@ from pydantic import ValidationError
 from starlette.templating import Jinja2Templates
 
 from sentinel_bs_shared.policy_control import AgentConfigV1, PolicyDocumentV1, normalize_posix_path, sha256_digest
-from sentinel_bs_shared.release_runtime import running_release_id
 from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 
 from ..audit import AuditEvent
@@ -32,7 +31,7 @@ from ..jobs import JobRecord, JobStatus
 from ..mcp_tools import MCPToolError
 from ..policy_control import PolicyControlUnavailable, PolicyRollbackCompatibilityError
 from ..sessions import SessionUnavailable
-from .agent_downloads import DEFAULT_ROOT, DownloadTickets, install_command, load_packages, staged_linux_archive_sha256, staged_windows_bundle_sha256, verified
+from .agent_downloads import DEFAULT_ROOT, DownloadTickets, install_command, load_packages, published_release_id, staged_linux_archive_sha256, staged_windows_bundle_sha256, verified
 from .config_editor import (
     ConfigEditorError,
     build_config_summary,
@@ -139,7 +138,7 @@ def _host_has_active_jobs(jobs, host_id: str) -> bool:
     return bool(reader(host_id)) if callable(reader) else False
 
 
-_ALLOWED_AUDIT_OPERATIONS = frozenset({"job_cancel", "health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
+_ALLOWED_AUDIT_OPERATIONS = frozenset({"job_cancel", "health_alert", "exec", "script_run", "read", "edit", "service", "git", "host_revoke", "lifecycle_update", "fleet_auto_update", "credential_recover", "trust_rotate_attestation_stage", "trust_rotate_attestation_activate", "trust_rotate_abort", "policy_apply", "policy_reconcile_unknown", "policy_acknowledge_reconciled", "policy_resolve_reconciled_conflict"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -628,6 +627,9 @@ def build_panel_app(
     app.state.enrollment_service = enrollment_service
     app.state.fleet_update_tasks = set()
     app.state.fleet_update_last = None
+    def agent_release_id():
+        return published_release_id(load_packages(agent_download_root))
+
     tickets = download_tickets if download_tickets is not None else DownloadTickets()
     app.state.panel_auth_mode = panel_auth_mode
     app.state.operations_csrf_secret = secrets.token_bytes(32) if operations_service is not None else b""
@@ -677,7 +679,9 @@ def build_panel_app(
     async def _v6_dashboard_context(request: Request) -> dict[str, object]:
         # Inspect only the selected host's trusted policy, never grant tools
         # from untrusted agent-advertised capabilities alone.
-        view = build_dashboard_view(registry.public_hosts(), jobs.list_recent(limit=100))
+        hosts = registry.public_hosts()
+        packages = load_packages(agent_download_root)
+        view = build_dashboard_view(hosts, jobs.list_recent(limit=100), packages=packages)
         requested = request.query_params.get("host", "")
         focus = next((h for h in view.hosts if h.host_id == requested), None)
         if focus is None:
@@ -691,26 +695,25 @@ def build_panel_app(
             trusted_features = _nav_policy_features(
                 await _trusted_policy_snapshot(focus.host_id)
             )
-        raw_focus = _find_host(registry.public_hosts(), focus.host_id) if focus else None
+        raw_focus = _find_host(hosts, focus.host_id) if focus else None
         selected_detail = (
             build_host_view(
                 raw_focus,
                 jobs.list_recent(host_id=focus.host_id, limit=20),
                 audit.recent(host_id=focus.host_id, limit=20),
                 windows_config_mode=_windows_config_mode(app.state.policy_backend, focus.host_id),
+                packages=packages,
             ) if raw_focus is not None and focus is not None and focus.telemetry_state == "fresh" else None
         )
-        fleet_target = running_release_id()
+        fleet_target = published_release_id(packages)
         fleet_candidates = 0
         fleet_blocked_hosts: list[tuple[str, str]] = []
         if (
             owner
-            and fleet_target is not None
             and app.state.fleet_update_service is not None
             and app.state.lifecycle_service is not None
         ):
-            packages = load_packages(agent_download_root)
-            for raw_host in registry.public_hosts():
+            for raw_host in hosts:
                 telemetry = raw_host.get("telemetry")
                 platform = (
                     "windows"
@@ -725,7 +728,7 @@ def build_panel_app(
                 if status in {"disabled", "revoked"}:
                     continue
                 reason = None
-                if observed == fleet_target and status == "online":
+                if fleet_target is not None and observed == fleet_target and status == "online":
                     continue
                 if status != "online":
                     reason = "Agent reconnecting" if status == "reconnecting" else "Agent offline"
@@ -737,12 +740,14 @@ def build_panel_app(
                     reason = "Matching release package unavailable"
                 elif not app.state.lifecycle_service.supports_download(raw_host["host_id"]):
                     reason = "Verified download unavailable"
+                elif observed not in package.upgrade_from:
+                    reason = "Agent release is outside the verified upgrade path"
                 if reason is not None:
                     name = str(raw_host.get("label") or raw_host.get("hostname") or raw_host["host_id"])
                     fleet_blocked_hosts.append((name, reason))
                 elif observed != fleet_target:
                     fleet_candidates += 1
-        fleet_running = any(
+        fleet_running = getattr(app.state.fleet_update_service, "running", False) or any(
             not task.done() for task in app.state.fleet_update_tasks
         )
         return {
@@ -790,13 +795,13 @@ def build_panel_app(
             raise HTTPException(status_code=403, detail="forbidden") from exc
         if _one_field(fields, "confirmation") != "UPDATE FLEET":
             raise HTTPException(status_code=400, detail="confirmation required")
-        release_id = running_release_id()
+        release_id = agent_release_id()
         if (
             release_id is None
             or _one_field(fields, "release_id") != release_id
         ):
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
-        if any(not task.done() for task in app.state.fleet_update_tasks):
+        if getattr(service, "running", False) or any(not task.done() for task in app.state.fleet_update_tasks):
             raise HTTPException(status_code=409, detail="fleet update already running")
 
         packages = load_packages(agent_download_root)
@@ -821,6 +826,7 @@ def build_panel_app(
                 and observed != release_id
                 and package is not None
                 and package.release_id == release_id
+                and observed in package.upgrade_from
                 and lifecycle.supports_download(host["host_id"])
                 and not _host_has_active_jobs(jobs, host["host_id"])
             ):
@@ -847,7 +853,7 @@ def build_panel_app(
             )
         if not items:
             raise HTTPException(status_code=409, detail="no eligible hosts for fleet update")
-        if running_release_id() != release_id:
+        if agent_release_id() != release_id:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
 
         def fresh_download(item: FleetUpdateItem) -> LifecycleDownloadV1:
@@ -857,6 +863,10 @@ def build_panel_app(
             current = load_packages(agent_download_root).get(package.platform)
             if current != package or current.release_id != item.release_id:
                 raise RuntimeError("fleet package changed")
+            live = _find_host(registry.public_hosts(), item.host_id)
+            telemetry = (live or {}).get("telemetry") or {}
+            if telemetry.get("release_id") not in package.upgrade_from:
+                raise RuntimeError("fleet source release changed")
             return package_download(package, tickets)
 
         task = asyncio.create_task(
@@ -999,6 +1009,7 @@ def build_panel_app(
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
             windows_config_mode=_windows_config_mode(app.state.policy_backend, host_id),
+            packages=load_packages(agent_download_root),
         )
         lifecycle_csrf_token = ""
         lifecycle_can_revoke = False
@@ -1006,7 +1017,7 @@ def build_panel_app(
         lifecycle_can_download = False
         restart_csrf_token = ""
         restart_can_run = False
-        lifecycle_update_release_id = running_release_id()
+        lifecycle_update_release_id = agent_release_id()
         subject = _request_subject(request)
         owner_actions = _owner_actions_allowed(request)
         active_host = str(host.get("status") or "") not in {"disabled", "revoked"}
@@ -1033,7 +1044,7 @@ def build_panel_app(
                 app.state.lifecycle_csrf_secret, subject
             )
             telemetry = host.get("telemetry")
-            agent_release_id = (
+            observed_release_id = (
                 telemetry.get("release_id") if isinstance(telemetry, dict) else None
             )
             package_platform = (
@@ -1051,7 +1062,7 @@ def build_panel_app(
                 and lifecycle_update_release_id is not None
                 and package is not None
                 and package.release_id == lifecycle_update_release_id
-                and agent_release_id != lifecycle_update_release_id
+                and observed_release_id != lifecycle_update_release_id
             )
             lifecycle_can_download = lifecycle_can_update and bool(
                 getattr(app.state.lifecycle_service, "supports_download", lambda _host: False)(host_id)
@@ -1174,7 +1185,7 @@ def build_panel_app(
         if confirmation != f"UPDATE {host_id}":
             raise HTTPException(status_code=400, detail="confirmation required")
         requested_release = _one_field(fields, "release_id")
-        release_id = running_release_id()
+        release_id = agent_release_id()
         if release_id is None or requested_release != release_id:
             raise HTTPException(status_code=409, detail="release changed; reload before updating")
         host = _find_host(registry.public_hosts(), host_id)
@@ -1183,7 +1194,7 @@ def build_panel_app(
         try:
             kwargs = await prepare_host_update(
                 host, lifecycle=service, jobs=jobs,
-                release_reader=running_release_id,
+                expected_release_id=release_id,
                 package_reader=lambda: load_packages(agent_download_root),
                 tickets=tickets,
                 source=_one_field(fields, "update_source") if "update_source" in fields else None,
@@ -2511,6 +2522,7 @@ def build_panel_app(
             jobs.list_recent(host_id=host_id, limit=20),
             audit.recent(host_id=host_id, limit=20),
             windows_config_mode=_windows_config_mode(app.state.policy_backend, host_id),
+            packages=load_packages(agent_download_root),
         )
         return _TEMPLATES.TemplateResponse(request, "partials/host_jobs.html", {
             "view": view, "update_verification": verify_update(host, getattr(jobs, "latest_lifecycle_update", lambda _id: None)(host_id), now=datetime.now(UTC)),

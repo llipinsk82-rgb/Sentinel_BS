@@ -96,18 +96,28 @@ def test_catalog_rejects_bad_hash_and_missing_file(raw_bundles):
     assert not load_packages(output)
 
 
-def test_production_catalog_requires_actual_running_release(raw_bundles, monkeypatch):
+def test_production_catalog_uses_agent_revision_and_rejects_incompatible_protocol(raw_bundles, monkeypatch):
     from sentinel_bs_hub.panel import agent_downloads
+    from sentinel_bs_hub.panel import views
     repo, windows, linux, output = raw_bundles
-    builder.package(repo, windows, linux, output, "https://agents.example")
-    # Simulate trusted root ownership for this isolated test only.
+    builder.package(repo, windows, linux, output, "https://agents.example",
+                    upgrade_from=("c" * 40,))
+    # Simulate trusted root ownership and a different Hub-only release.
     monkeypatch.setattr(agent_downloads, "DEFAULT_ROOT", output)
-    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: True)
-    monkeypatch.setattr(agent_downloads, "running_release_id", lambda: "b" * 40)
+    monkeypatch.setattr(agent_downloads, "trusted_publication_path", lambda path: True)
+    monkeypatch.setattr(views, "HUB_RELEASE_ID", "b" * 40)
+    packages = load_packages(output)
+    assert set(packages) == {"windows", "linux"}
+    assert {package.release_id for package in packages.values()} == {"a" * 40}
+    assert {package.upgrade_from for package in packages.values()} == {("c" * 40,)}
+    catalog = output / "catalog.json"
+    initial = json.loads(catalog.read_text())
+    catalog.write_text(json.dumps(initial | {"protocol_version": 2}))
     assert not load_packages(output)
-    monkeypatch.setattr(agent_downloads, "running_release_id", lambda: "a" * 40)
-    assert set(load_packages(output)) == {"windows", "linux"}
-    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: False)
+    # Legacy catalogs still work for manual enrollment and direct updates.
+    catalog.write_text(json.dumps({key: initial[key] for key in ("release_id", "origin", "sha256")}))
+    assert all(not package.upgrade_from for package in load_packages(output).values())
+    monkeypatch.setattr(agent_downloads, "trusted_publication_path", lambda path: False)
     assert not load_packages(output)
 
 

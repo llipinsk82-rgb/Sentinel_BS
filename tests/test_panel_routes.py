@@ -116,7 +116,7 @@ def test_dashboard_renders_host_and_security_headers(panel_fixture):
     assert "Debian GNU/Linux 12 · x86_64" not in response.text
     assert "8 CPU · 3.0 GiB free RAM · 40.0 GiB free disk" not in response.text
     assert "Telemetry stale" in response.text
-    assert "3 warnings" in response.text
+    assert "2 warnings" in response.text
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
@@ -153,9 +153,9 @@ def test_host_detail_and_unknown_host(panel_fixture):
     assert "3h 25m" in response.text
     assert "abababababab" in response.text
     assert "7 commands · 4 paths · 3 services" in response.text
-    assert "version mismatch" in response.text
+    assert "protocol v1 compatible" in response.text
     assert "Telemetry is stale" in response.text
-    assert "Agent version differs from Hub" in response.text
+    assert "Agent version is below the supported minimum" not in response.text
     assert "1/2 active · 1 attention" in response.text
     assert "sentinel-agent: failed" in response.text
     assert "nginx: active" in response.text

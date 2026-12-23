@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
+
+from sentinel_bs_hub.panel.agent_downloads import AgentPackage
 from datetime import UTC, datetime, timedelta
 
 import sentinel_bs_hub.panel.views as panel_views
@@ -123,9 +126,9 @@ def test_dashboard_sorts_status_then_display_name_and_counts_jobs():
         "reconnect",
         "online-z",
         "disabled",
-        "revoked",
     ]
-    assert view.total_hosts == 6
+    assert [row.host_id for row in view.revoked_hosts] == ["revoked"]
+    assert view.total_hosts == 5
     assert view.online_hosts == 1
     assert view.attention_hosts == 3
     assert view.running_jobs == 1
@@ -283,17 +286,17 @@ def test_host_control_summary_and_actionable_warnings() -> None:
     }
     h["telemetry_updated_at"] = now - timedelta(seconds=31)
 
-    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
+    detail = build_host_view(h, [], [], now=now)
     assert detail.control.config_digest == "abababababab"
     assert detail.control.policy_counts == "7 commands · 4 paths · 3 services"
-    assert detail.control.release_state == "Agent 0.0.9 · Hub 0.1.0 · version mismatch"
+    assert detail.control.release_state == "Agent 0.0.9 · protocol v1 compatible"
     assert detail.control.policy_manager == "compatible"
     assert "Telemetry is stale" in detail.warnings
     assert "Low available RAM" in detail.warnings
     assert "Low free storage" in detail.warnings
-    assert "Agent version differs from Hub" in detail.warnings
+    assert "Agent version is below the supported minimum" in detail.warnings
 
-    dashboard = build_dashboard_view([h], [], now=now, expected_agent_version="0.1.0")
+    dashboard = build_dashboard_view([h], [], now=now)
     assert dashboard.hosts[0].warning_count == 4
     assert dashboard.hosts[0].warning_summary == "4 warnings"
 
@@ -322,8 +325,8 @@ def test_aligned_fresh_host_has_no_warnings() -> None:
         },
     }
     h["telemetry_updated_at"] = now - timedelta(seconds=5)
-    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
-    assert detail.control.release_state.endswith("aligned")
+    detail = build_host_view(h, [], [], now=now)
+    assert detail.control.release_state.endswith("protocol v1 compatible")
     assert detail.warnings == ()
 
 
@@ -352,7 +355,7 @@ def test_service_health_summary_and_warning_are_compact() -> None:
     }
     h["telemetry_updated_at"] = now
 
-    detail = build_host_view(h, [], [], now=now, expected_agent_version="0.1.0")
+    detail = build_host_view(h, [], [], now=now)
     assert detail.control.service_health == "1/2 active · 1 attention"
     assert [(item.name, item.state) for item in detail.services] == [
         ("sentinel-agent", "failed"),
@@ -360,7 +363,7 @@ def test_service_health_summary_and_warning_are_compact() -> None:
     ]
     assert detail.warnings == ("Service sentinel-agent is failed",)
 
-    dashboard = build_dashboard_view([h], [], now=now, expected_agent_version="0.1.0")
+    dashboard = build_dashboard_view([h], [], now=now)
     assert dashboard.hosts[0].warning_count == 1
 
 
@@ -388,22 +391,48 @@ def test_release_sha_drives_update_state_and_warning() -> None:
         [],
         [],
         now=now,
-        expected_agent_version="0.1.0",
-        expected_release_id="b" * 40,
+        packages=_packages("b", upgrade_from=("a" * 40,)),
     )
-    assert detail.control.release_state == "Agent aaaaaaaaaaaa · Hub bbbbbbbbbbbb · update available"
-    assert detail.warnings == ("Agent release differs from Hub",)
+    assert detail.control.release_state == "Agent aaaaaaaaaaaa · Published Agent bbbbbbbbbbbb · update available"
+    assert detail.warnings == ("Agent release update available",)
 
     aligned = build_host_view(
         h,
         [],
         [],
         now=now,
-        expected_agent_version="0.1.0",
-        expected_release_id="a" * 40,
+        packages=_packages("a"),
     )
-    assert aligned.control.release_state == "Agent aaaaaaaaaaaa · Hub aaaaaaaaaaaa · aligned"
+    assert aligned.control.release_state == "Agent aaaaaaaaaaaa · Published Agent aaaaaaaaaaaa · current"
     assert aligned.warnings == ()
+
+
+def _packages(release, *, upgrade_from=()):
+    return {"linux": AgentPackage("linux", Path("linux.tar.gz"), "c" * 64,
+                                  "https://agents.example", release * 40,
+                                  upgrade_from=upgrade_from)}
+
+
+def test_hub_only_release_keeps_compatible_and_current_agents_clear(monkeypatch):
+    monkeypatch.setattr(panel_views, "HUB_RELEASE_ID", "f" * 40)
+    now = datetime.now(UTC)
+    agent = host("h1", "active", "online")
+    agent["telemetry_updated_at"] = now
+    for release in ("a" * 40, "d" * 40):
+        agent["telemetry"] = {"release_id": release}
+        view = build_host_view(agent, [], [], now=now, packages=_packages("a"))
+        assert view.warnings == ()
+        assert not view.host.update_available
+
+
+def test_revoked_hosts_are_only_in_dashboard_history():
+    hosts = [host(str(i), f"online-{i}", "online") for i in range(7)]
+    hosts.extend((host("offline", "offline", "offline"),
+                  host("r1", "revoked-1", "revoked"), host("r2", "revoked-2", "revoked")))
+    view = build_dashboard_view(hosts, [])
+    assert (view.online_hosts, view.total_hosts, view.attention_hosts) == (7, 8, 1)
+    assert {row.host_id for row in view.revoked_hosts} == {"r1", "r2"}
+    assert all(row.status != "revoked" for row in view.hosts)
 
 
 def test_hub_release_identity_uses_running_process_release(monkeypatch) -> None:
@@ -441,7 +470,7 @@ def test_host_card_view_exposes_truthful_release_policy_and_resource_usage() -> 
     h["telemetry_updated_at"] = now
 
     row = build_dashboard_view(
-        [h], [], now=now, expected_release_id="a" * 40
+        [h], [], now=now, packages=_packages("a")
     ).hosts[0]
 
     assert row.release_short == "aaaaaaaaaaaa"
@@ -466,10 +495,10 @@ def test_host_card_marks_update_available_only_for_fresh_release_mismatch() -> N
     h["telemetry_updated_at"] = now
 
     mismatched = build_dashboard_view(
-        [h], [], now=now, expected_release_id="b" * 40
+        [h], [], now=now, packages=_packages("b", upgrade_from=("a" * 40,))
     ).hosts[0]
     aligned = build_dashboard_view(
-        [h], [], now=now, expected_release_id="a" * 40
+        [h], [], now=now, packages=_packages("a")
     ).hosts[0]
 
     assert mismatched.update_available is True

@@ -2353,3 +2353,12 @@ Final SentinelX retirement criterion may now be satisfied either by native ChatG
 ?? tools/install.py.bak.20260920-oauth-canonical
 ?? tools/install.py.bak.20260920-review3
 ```
+
+## Agent fleet lifecycle
+
+The [Agent release and rollout runbook](AGENT_FLEET_LIFECYCLE.md) documents
+release identity, revoked-host history, opt-in canary rollout and recovery.
+Read the exact PR checks and the private Sentinel BS task checkpoint before
+authorizing a production change.
+
+Respond to the user in Polish. Write handoffs, start messages, technical documentation and execution instructions in English. Accept Polish, English and mixed-language input.

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from sentinel_bs_shared.release_runtime import running_release_id
+from sentinel_bs_shared.protocol import PROTOCOL_VERSION
 from sentinel_bs_shared.linux_package import read_linux_archive
 from sentinel_bs_shared.windows_package import read_windows_package
 
@@ -32,6 +32,12 @@ class AgentPackage:
     sha256: str
     origin: str
     release_id: str
+    protocol_version: int = PROTOCOL_VERSION
+    upgrade_from: tuple[str, ...] = ()
+
+
+def published_release_id(packages: dict[str, AgentPackage]) -> str | None:
+    return next((package.release_id for package in packages.values()), None)
 
 
 def valid_origin(value: str) -> bool:
@@ -44,8 +50,8 @@ def valid_origin(value: str) -> bool:
         return False
 
 
-def _trusted_production_path(path: Path) -> bool:
-    """The live catalog must not be writable by the Hub or another service."""
+def trusted_publication_path(path: Path) -> bool:
+    """Require a root-owned path protected from service and group writes."""
     if os.name != "posix":
         return False
     for part in (path, *path.parents):
@@ -61,15 +67,24 @@ def load_packages(root: Path) -> dict[str, AgentPackage]:
         catalog = root / "catalog.json"
         if root.is_symlink() or catalog.is_symlink() or not catalog.is_file() or catalog.stat().st_size > 8192:
             return {}
-        if root == DEFAULT_ROOT and not _trusted_production_path(catalog):
+        if root == DEFAULT_ROOT and not trusted_publication_path(catalog):
             return {}
         raw = json.loads(catalog.read_text(encoding="utf-8"))
-        if set(raw) != {"release_id", "origin", "sha256"}:
+        if set(raw) not in ({"release_id", "origin", "sha256"},
+                            {"release_id", "origin", "sha256", "protocol_version", "upgrade_from"}):
             return {}
         release_id, origin, hashes = raw["release_id"], raw["origin"], raw["sha256"]
         if not isinstance(release_id, str) or not re.fullmatch(r"[0-9a-f]{40}", release_id):
             return {}
-        if root == DEFAULT_ROOT and running_release_id() != release_id:
+        # Legacy catalogs were built for protocol v1. A Hub-only build
+        # can continue to serve them. New catalogs declare the wire version.
+        protocol = raw.get("protocol_version", 1)
+        predecessors = raw.get("upgrade_from", [])
+        if (type(protocol) is not int or protocol != PROTOCOL_VERSION
+                or not isinstance(predecessors, list) or len(predecessors) > 100
+                or any(not isinstance(value, str) or value == release_id
+                       or not re.fullmatch(r"[0-9a-f]{40}", value) for value in predecessors)
+                or len(predecessors) != len(set(predecessors))):
             return {}
         if not valid_origin(origin) or not isinstance(hashes, dict) or set(hashes) != set(PLATFORMS):
             return {}
@@ -81,9 +96,9 @@ def load_packages(root: Path) -> dict[str, AgentPackage]:
                 return {}
             if path.is_symlink() or not path.is_file() or not path.stat().st_size:
                 return {}
-            if root == DEFAULT_ROOT and not _trusted_production_path(path):
+            if root == DEFAULT_ROOT and not trusted_publication_path(path):
                 return {}
-            result[platform] = AgentPackage(platform, path, digest, origin, release_id)
+            result[platform] = AgentPackage(platform, path, digest, origin, release_id, protocol, tuple(predecessors))
         return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}

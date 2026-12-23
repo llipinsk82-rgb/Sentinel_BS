@@ -9,11 +9,14 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import tarfile
 import zipfile
 from pathlib import Path
 
 from sentinel_bs_hub.panel.agent_downloads import PLATFORMS, valid_origin
+from sentinel_bs_shared.linux_package import read_linux_archive
+from sentinel_bs_shared.protocol import PROTOCOL_VERSION
 from sentinel_bs_shared.windows_package import read_windows_package
 from tools.build_release import current_git_sha, ensure_source_matches_release
 
@@ -57,13 +60,20 @@ def _add_text(archive: tarfile.TarFile, name: str, text: str, mode: int = 0o644)
     archive.addfile(member, io.BytesIO(data))
 
 
-def package(repo: Path, windows: Path, linux: Path, output: Path, origin: str) -> Path:
+def package(
+    repo: Path, windows: Path, linux: Path, output: Path, origin: str, *,
+    upgrade_from: tuple[str, ...] = (),
+) -> Path:
     if not valid_origin(origin):
         raise ValueError("explicit approved HTTPS agent origin required")
     release = current_git_sha(repo)
     ensure_source_matches_release(repo, release)
     if _raw_release_ids(windows, linux) != (release, release):
         raise ValueError("both raw bundles must match the exact Git revision")
+    if (len(upgrade_from) > 100 or len(upgrade_from) != len(set(upgrade_from))
+            or any(value == release or not re.fullmatch(r"[0-9a-f]{40}", value)
+                   for value in upgrade_from)):
+        raise ValueError("upgrade sources must be distinct full SHAs other than the target")
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
@@ -159,7 +169,8 @@ unset enrollment
             "and verify the host is online. Linux x64 with systemd is required. "
             "No Cloudflare credential is embedded.\n"
         ))
-    catalog = {"release_id": release, "origin": origin, "sha256": {
+    catalog = {"release_id": release, "origin": origin,
+               "protocol_version": PROTOCOL_VERSION, "upgrade_from": list(upgrade_from), "sha256": {
         "windows": digest(output / win_name), "linux": digest(output / linux_name),
     }}
     win_payload_hash, win_installer_hash = read_windows_package(
@@ -168,6 +179,8 @@ unset enrollment
     if (win_payload_hash != digest(windows)
             or win_installer_hash != digest(repo / "tools/install_windows.ps1")):
         raise ValueError("published Windows payload differs from verified inputs")
+    if read_linux_archive(output / linux_name, catalog["sha256"]["linux"]) != digest(linux):
+        raise ValueError("published Linux payload differs from verified input")
     (output / "catalog.json").write_text(
         json.dumps(catalog, indent=2) + "\n", encoding="utf-8"
     )
@@ -181,9 +194,10 @@ def main() -> None:
     parser.add_argument("--linux", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--origin", required=True)
+    parser.add_argument("--upgrade-from", action="append", default=[], metavar="RELEASE_SHA")
     args = parser.parse_args()
     print(package(args.repo.resolve(), args.windows.resolve(), args.linux.resolve(),
-                  args.output.resolve(), args.origin))
+                  args.output.resolve(), args.origin, upgrade_from=tuple(args.upgrade_from)))
 
 
 if __name__ == "__main__":

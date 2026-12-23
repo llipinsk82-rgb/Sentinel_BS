@@ -419,8 +419,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         signing_key_file=os.environ.get("SENTINEL_BS_POLICY_SIGNING_KEY_FILE"),
     )
 
+    auto_ota_config = os.environ.get("SENTINEL_BS_AUTO_OTA_CONFIG", "")
+
     uvicorn.run(
         create_app(
+            auto_fleet_config=Path(auto_ota_config) if auto_ota_config else None,
             storage=storage,
             bms_telemetry_settings=BmsTelemetrySettings.from_values(
                 os.environ.get("SENTINEL_BS_BMS_TELEMETRY_TOKEN_SHA256", ""),

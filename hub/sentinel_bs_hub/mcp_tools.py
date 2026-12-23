@@ -7,7 +7,6 @@ import hashlib
 import re
 from typing import Any
 
-from sentinel_bs_shared.release_runtime import running_release_id
 
 from .host_update import HostUpdateError, prepare_host_update
 from .panel.agent_downloads import DEFAULT_ROOT, load_packages
@@ -63,7 +62,8 @@ class MCPToolService:
 
     def hosts_list(self) -> list[dict[str, object]]:
         self._require_scope("sentinel:read")
-        return [self._json_safe_dict(item) for item in self.registry.public_hosts()]
+        return [self._json_safe_dict(item) for item in self.registry.public_hosts()
+                if item["status"] != "revoked"]
 
     def host_capabilities(self, host_id: str) -> dict[str, object]:
         self._require_scope("sentinel:read")
@@ -92,7 +92,6 @@ class MCPToolService:
             host = next((h for h in self.registry.public_hosts() if h["host_id"] == host_id), None)
             kwargs = await prepare_host_update(
                 host, lifecycle=self.lifecycle, jobs=self.jobs,
-                release_reader=running_release_id,
                 package_reader=lambda: load_packages(self.agent_download_root),
                 tickets=self.download_tickets,
                 source=None,
