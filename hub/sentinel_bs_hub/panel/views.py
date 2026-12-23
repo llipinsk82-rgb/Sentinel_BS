@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
@@ -7,9 +8,12 @@ from typing import Any, Mapping, Sequence
 from .. import __version__ as HUB_VERSION
 from ..audit import AuditEvent
 from ..jobs import JobRecord
+from sentinel_bs_shared.protocol import PROTOCOL_VERSION
 from sentinel_bs_shared.release_runtime import running_release_id
+from .agent_downloads import AgentPackage
 
 HUB_RELEASE_ID = running_release_id()
+MINIMUM_AGENT_VERSION = "0.1.0"
 
 _STATUS_PRIORITY = {
     "offline": 0,
@@ -167,6 +171,7 @@ class DashboardView:
     running_jobs: int
     failed_jobs: int
     hosts: tuple[HostRowView, ...]
+    revoked_hosts: tuple[HostRowView, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,10 +305,38 @@ def _service_health_summary(host: Mapping[str, object]) -> str:
     return summary
 
 
+def _agent_release_state(
+    host: Mapping[str, object], package: AgentPackage | None,
+) -> tuple[str, str | None]:
+    release = _telemetry_mapping(host).get("release_id")
+    if host.get("status") == "online":
+        # A live session has already passed Envelope's wire-version validation.
+        state = f"protocol v{PROTOCOL_VERSION} compatible"
+    else:
+        state = "compatibility unverified"
+    if package and release:
+        if release == package.release_id:
+            state = "current"
+        elif release in package.upgrade_from:
+            return "update available", "Agent release update available"
+    # The package version is independent of the Hub build revision. Only a
+    # known older version is actionable when release precedence is unavailable.
+    version = host.get("agent_version")
+    if isinstance(version, str) and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version):
+        if tuple(map(int, version.split("."))) < tuple(map(int, MINIMUM_AGENT_VERSION.split("."))):
+            return state, "Agent version is below the supported minimum"
+    return state, None
+
+
+def _agent_package(host, packages: Mapping[str, AgentPackage] | None) -> AgentPackage | None:
+    os_name = str(_telemetry_mapping(host).get("os_name") or "").casefold()
+    platform = "windows" if os_name.startswith("windows") else "linux"
+    return packages.get(platform) if packages else None
+
+
 def _control_view(
     host: Mapping[str, object],
-    expected_agent_version: str,
-    expected_release_id: str | None,
+    package: AgentPackage | None,
     windows_config_mode: str | None = None,
 ) -> HostControlView:
     config = _config_mapping(host)
@@ -328,19 +361,11 @@ def _control_view(
                 policy_manager = "Windows YAML (write supported)"
             elif windows_config_mode == "read":
                 policy_manager = "Windows YAML (read-only)"
-    agent_release_id = telemetry.get("release_id")
-    if isinstance(agent_release_id, str) and expected_release_id:
-        state = "aligned" if agent_release_id == expected_release_id else "update available"
-        release_state = (
-            f"Agent {agent_release_id[:12]} · Hub {expected_release_id[:12]} · {state}"
-        )
-    else:
-        agent_version = str(host.get("agent_version") or "—")
-        if agent_version == "—" or not expected_agent_version:
-            release_state = "—"
-        else:
-            state = "aligned" if agent_version == expected_agent_version else "version mismatch"
-            release_state = f"Agent {agent_version} · Hub {expected_agent_version} · {state}"
+    release = telemetry.get("release_id")
+    agent = release[:12] if isinstance(release, str) else str(host.get("agent_version") or "—")
+    state, _warning = _agent_release_state(host, package)
+    target = f" · Published Agent {package.release_id[:12]}" if package else ""
+    release_state = f"Agent {agent}{target} · {state}"
     return HostControlView(
         config_digest=digest_short,
         policy_counts=policy_counts,
@@ -354,8 +379,7 @@ def _host_warnings(
     host: Mapping[str, object],
     *,
     now: datetime,
-    expected_agent_version: str,
-    expected_release_id: str | None,
+    package: AgentPackage | None,
 ) -> tuple[str, ...]:
     warnings: list[str] = []
     telemetry = _telemetry_mapping(host)
@@ -387,14 +411,9 @@ def _host_warnings(
         and free_storage / total_storage < 0.10
     ):
         warnings.append("Low free storage")
-    agent_release_id = telemetry.get("release_id")
-    if isinstance(agent_release_id, str) and expected_release_id:
-        if agent_release_id != expected_release_id:
-            warnings.append("Agent release differs from Hub")
-    else:
-        agent_version = str(host.get("agent_version") or "")
-        if agent_version and expected_agent_version and agent_version != expected_agent_version:
-            warnings.append("Agent version differs from Hub")
+    _state, release_warning = _agent_release_state(host, package)
+    if release_warning:
+        warnings.append(release_warning)
     for service in _service_views(host):
         if service.state != "active":
             warnings.append(f"Service {service.name} is {service.state}")
@@ -448,8 +467,7 @@ def _host_row(
     host: Mapping[str, object],
     *,
     now: datetime,
-    expected_agent_version: str,
-    expected_release_id: str | None,
+    package: AgentPackage | None,
 ) -> HostRowView:
     label = host.get("label")
     label_text = str(label) if label not in {None, ""} else None
@@ -485,13 +503,7 @@ def _host_row(
     config = _config_mapping(host) if telemetry_state == "fresh" else {}
     release_id = card_telemetry.get("release_id")
     release_short = release_id[:12] if isinstance(release_id, str) and release_id else "—"
-    update_available = bool(
-        isinstance(release_id, str)
-        and release_id
-        and isinstance(expected_release_id, str)
-        and expected_release_id
-        and release_id != expected_release_id
-    )
+    update_available = bool(card_telemetry and _agent_release_state(host, package)[0] == "update available")
     config_digest = config.get("config_digest")
     policy_digest = config_digest[:12] if isinstance(config_digest, str) and config_digest else "—"
     policy_values = (
@@ -507,8 +519,7 @@ def _host_row(
     warnings = _host_warnings(
         host,
         now=now,
-        expected_agent_version=expected_agent_version,
-        expected_release_id=expected_release_id,
+        package=package,
     )
     return HostRowView(
         host_id=str(host.get("host_id") or ""),
@@ -567,8 +578,7 @@ def build_dashboard_view(
     jobs: Sequence[JobRecord],
     *,
     now: datetime | None = None,
-    expected_agent_version: str = HUB_VERSION,
-    expected_release_id: str | None = HUB_RELEASE_ID,
+    packages: Mapping[str, AgentPackage] | None = None,
 ) -> DashboardView:
     current = now or datetime.now(UTC)
     rows = tuple(
@@ -577,21 +587,22 @@ def build_dashboard_view(
                 _host_row(
                     host,
                     now=current,
-                    expected_agent_version=expected_agent_version,
-                    expected_release_id=expected_release_id,
+                    package=_agent_package(host, packages),
                 )
                 for host in hosts
             ),
             key=_host_sort_key,
         )
     )
+    active = tuple(row for row in rows if row.status != "revoked")
     return DashboardView(
-        total_hosts=len(rows),
+        total_hosts=len(active),
         online_hosts=sum(row.status == "online" for row in rows),
         attention_hosts=sum(row.status in {"offline", "reconnecting"} for row in rows),
         running_jobs=sum(job.status.value == "running" for job in jobs),
         failed_jobs=sum(job.status.value == "failed" for job in jobs),
-        hosts=rows,
+        hosts=active,
+        revoked_hosts=tuple(row for row in rows if row.status == "revoked"),
     )
 
 
@@ -880,16 +891,15 @@ def build_host_view(
     audit_events: Sequence[AuditEvent],
     *,
     now: datetime | None = None,
-    expected_agent_version: str = HUB_VERSION,
-    expected_release_id: str | None = HUB_RELEASE_ID,
+    packages: Mapping[str, AgentPackage] | None = None,
     windows_config_mode: str | None = None,
 ) -> HostDetailView:
     current = now or datetime.now(UTC)
+    package = _agent_package(host, packages)
     row = _host_row(
         host,
         now=current,
-        expected_agent_version=expected_agent_version,
-        expected_release_id=expected_release_id,
+        package=package,
     )
     capabilities = host.get("capabilities")
     normalized_caps = tuple(sorted(str(item) for item in capabilities)) if isinstance(capabilities, list) else ()
@@ -897,13 +907,12 @@ def build_host_view(
     return HostDetailView(
         host=row,
         telemetry=_telemetry_view(host),
-        control=_control_view(host, expected_agent_version, expected_release_id, windows_config_mode),
+        control=_control_view(host, package, windows_config_mode),
         services=_service_views(host),
         warnings=_host_warnings(
             host,
             now=current,
-            expected_agent_version=expected_agent_version,
-            expected_release_id=expected_release_id,
+            package=package,
         ),
         capabilities=normalized_caps,
         jobs=tuple(build_job_rows(jobs, names)),

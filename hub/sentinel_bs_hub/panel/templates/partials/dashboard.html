@@ -29,6 +29,16 @@
       {% endfor %}
     </div>
     <div class="v6-fleet-footer"><span class="v6-live-dot"></span><span>{{ view.online_hosts }} connected</span><a href="{{ panel_base }}/activity">Fleet activity ↗</a></div>
+    {% if view.revoked_hosts %}
+    <details>
+      <summary>Revoked hosts ({{ view.revoked_hosts|length }})</summary>
+      <ul>
+        {% for host in view.revoked_hosts %}
+        <li><a href="{{ panel_base }}/hosts/{{ host.host_id|urlencode }}">{{ host.display_name }}</a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
   </aside>
   {% if ns.focus %}
   {% set host = ns.focus %}

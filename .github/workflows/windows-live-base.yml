@@ -1,7 +1,7 @@
 name: Windows agent on production base
 on:
   push:
-    branches: [feature/windows-agent-live-base, feat/ota-rollback-guard, feat/live-job-progress, feat/live-progress-native-output, feat/live-progress-multifile]
+    branches: [feature/windows-agent-live-base, feat/ota-rollback-guard, feat/live-job-progress, feat/live-progress-native-output, feat/live-progress-multifile, fix/agent-fleet-lifecycle]
   pull_request:
     branches: [fix/sentinel-bs-config-save-redirect-20261026]
 permissions:
@@ -52,7 +52,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py tests/test_live_job_progress.py
+      - run: python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py tests/test_live_job_progress.py tests/test_auto_fleet_update.py tests/test_mcp_host_update.py
   windows-release-smoke:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -165,10 +165,18 @@ jobs:
           python -m tools.package_agent_downloads \
             --windows "$RUNNER_TEMP/raw-windows/sentinel-bs-${GITHUB_SHA:0:12}-windows-x86_64.zip" \
             --linux "$RUNNER_TEMP/raw-linux/sentinel-bs-${GITHUB_SHA:0:12}-linux-x86_64.tar.gz" \
-            --output "$output" --origin https://agents.example
-          python -c 'import sys; from pathlib import Path; from sentinel_bs_hub.panel.agent_downloads import load_packages,verified; p=load_packages(Path(sys.argv[1])); assert set(p)=={"windows","linux"}; assert all(verified(v) and v.release_id==sys.argv[2] and v.origin=="https://agents.example" for v in p.values())' "$output" "$GITHUB_SHA"
+            --output "$output" --origin https://agents.example \
+            --upgrade-from 0000000000000000000000000000000000000001
+          python -c 'import sys; from pathlib import Path; from sentinel_bs_hub.panel.agent_downloads import load_packages,verified; p=load_packages(Path(sys.argv[1])); assert set(p)=={"windows","linux"}; assert all(verified(v) and v.release_id==sys.argv[2] and v.origin=="https://agents.example" and v.upgrade_from==("0000000000000000000000000000000000000001",) for v in p.values())' "$output" "$GITHUB_SHA"
           tar -xOf "$output/sentinel-bs-${GITHUB_SHA:0:12}-linux-x86_64.tar.gz" install-linux.sh > "$RUNNER_TEMP/install-linux.sh"
           bash -n "$RUNNER_TEMP/install-linux.sh"
           python -m zipfile -e "$output/sentinel-bs-${GITHUB_SHA:0:12}-windows-x86_64.zip" "$RUNNER_TEMP/outer-windows"
           pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:RUNNER_TEMP "outer-windows/Install-SentinelBS.ps1"), [ref]$tokens, [ref]$errors); if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }'
           echo "Both real agent packages match the exact revision; launchers parse successfully."
+      - name: Retain verified test-origin Agent downloads
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-downloads-test-origin
+          path: ${{ runner.temp }}/agent-packages-test/*
+          if-no-files-found: error
+          retention-days: 14

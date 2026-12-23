@@ -30,11 +30,14 @@ def published_release(tmp_path, monkeypatch):
         tar.addfile(member, io.BytesIO(RAW_ARCHIVE))
     outer = hashlib.sha256(path.read_bytes()).hexdigest()
 
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: None, raising=False)
+
     def packages(_root):
-        release = routes_module.running_release_id()
+        release = routes_module._fixture_catalog_release()
         if release is None:
             return {}
-        return {"linux": AgentPackage("linux", path, outer, "https://agents.example", release)}
+        return {"linux": AgentPackage("linux", path, outer, "https://agents.example", release,
+                                      upgrade_from=("a" * 40,))}
 
     monkeypatch.setattr(routes_module, "load_packages", packages)
     return path
@@ -234,7 +237,7 @@ def _fleet_csrf(text: str) -> str:
 
 def test_fleet_update_owner_gate_csrf_and_candidate_dispatch(monkeypatch) -> None:
     release_id = "b" * 40
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: release_id)
     fleet = _Fleet()
     client, lifecycle = _client(
         fleet_update_service=fleet,
@@ -317,7 +320,7 @@ def test_fleet_update_owner_gate_csrf_and_candidate_dispatch(monkeypatch) -> Non
 def test_fleet_dashboard_explains_ineligible_hosts(
     monkeypatch, status, capabilities, download_capable, reason,
 ) -> None:
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40)
     fleet = _Fleet()
     client, _ = _client(
         status=status,
@@ -334,7 +337,7 @@ def test_fleet_dashboard_explains_ineligible_hosts(
 
 
 def test_fleet_dashboard_excludes_revoked_hosts_and_hides_owner_warning_from_reader(monkeypatch) -> None:
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40)
     for status, subject in (("revoked", "owner-sub"), ("online", "reader-sub")):
         client, _ = _client(
             status=status,
@@ -418,7 +421,7 @@ def test_revoke_requires_owner_csrf_and_exact_confirmation() -> None:
 def test_lifecycle_mutations_require_exact_single_configured_origin(monkeypatch) -> None:
     release_id = "b" * 40
     archive_sha256 = RAW_SHA
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: release_id, raising=False)
 
     for path, confirmation, extra in (
         (f"/hosts/{HOST_ID}/revoke", f"REVOKE {HOST_ID}", {}),
@@ -471,8 +474,8 @@ def test_host_revoke_is_allowed_as_audit_filter() -> None:
     assert response.status_code == 200
 
 
-def test_owner_lifecycle_host_gets_update_form_for_running_hub_release(monkeypatch) -> None:
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40, raising=False)
+def test_owner_lifecycle_host_gets_update_form_for_published_agent_release(monkeypatch) -> None:
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40, raising=False)
     client, _ = _client()
 
     page = client.get(f"/hosts/{HOST_ID}")
@@ -486,12 +489,12 @@ def test_owner_lifecycle_host_gets_update_form_for_running_hub_release(monkeypat
     assert f'name="confirmation" placeholder="UPDATE {HOST_ID}"' in page.text
 
 
-def test_update_form_is_hidden_without_capability_or_running_hub_release(monkeypatch) -> None:
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40, raising=False)
+def test_update_form_is_hidden_without_capability_or_catalog_release(monkeypatch) -> None:
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40, raising=False)
     without_capability, _ = _client(capabilities=[])
     assert f"/hosts/{HOST_ID}/update" not in without_capability.get(f"/hosts/{HOST_ID}").text
 
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: None, raising=False)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: None, raising=False)
     without_release, _ = _client()
     assert f"/hosts/{HOST_ID}/update" not in without_release.get(f"/hosts/{HOST_ID}").text
 
@@ -499,7 +502,7 @@ def test_update_form_is_hidden_without_capability_or_running_hub_release(monkeyp
 def test_update_requires_owner_csrf_exact_confirmation_and_published_release(monkeypatch) -> None:
     release_id = "b" * 40
     archive_sha256 = RAW_SHA
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: release_id, raising=False)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: release_id, raising=False)
     client, lifecycle = _client()
     token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
 
@@ -676,7 +679,7 @@ def test_restart_agent_dispatches_only_sentinel_agent_restart() -> None:
     assert call["operation_key"].startswith("panel-restart-")
 
 def test_update_blocks_offline_host_and_corrupt_published_archive(monkeypatch, published_release):
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40)
     client, lifecycle = _client(status="offline")
     page = client.get(f"/hosts/{HOST_ID}")
     assert f"/hosts/{HOST_ID}/update" not in page.text
@@ -692,7 +695,7 @@ def test_update_blocks_offline_host_and_corrupt_published_archive(monkeypatch, p
 
 
 def test_update_blocks_missing_catalog_and_never_uses_client_checksum(monkeypatch):
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b" * 40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b" * 40)
     client, service = _client()
     token = _csrf(client.get(f"/hosts/{HOST_ID}").text)
     fields = {"lifecycle_csrf_token": token, "confirmation": f"UPDATE {HOST_ID}",
@@ -706,7 +709,7 @@ def test_update_blocks_missing_catalog_and_never_uses_client_checksum(monkeypatc
     assert not service.update_calls
 
 def test_auto_download_is_explicit_and_staged_fallback_retained(monkeypatch):
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b"*40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b"*40)
     client, service = _client()
     service.download_capable = True
     page = client.get(f"/hosts/{HOST_ID}")
@@ -744,7 +747,7 @@ def test_windows_restart_uses_windows_policy_alias(monkeypatch):
 
 
 def test_busy_restart_and_update_do_not_dispatch(monkeypatch):
-    monkeypatch.setattr(routes_module, "running_release_id", lambda: "b"*40)
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: "b"*40)
     operations = _Operations()
     client, lifecycle = _client(capabilities=["heartbeat","services","lifecycle_update"], operations=operations)
     page = client.get(f"/hosts/{HOST_ID}").text

@@ -256,6 +256,29 @@ class AuditLog:
         with self.storage.connect() as connection:
             self.append_in_transaction(connection, event)
 
+    def fleet_update_states(self, release_id: str) -> dict[str, AuditEvent]:
+        """Last unattended update decision per host for an exact release."""
+        with self.storage.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM audit_events WHERE id IN (
+                    SELECT MAX(id) FROM audit_events
+                    WHERE operation = 'fleet_auto_update'
+                      AND json_extract(args_summary_json, '$.release_id') = ?
+                    GROUP BY host_id
+                )
+                """,
+                (release_id,),
+            ).fetchall()
+        return {
+            row["host_id"]: AuditEvent(
+                row["timestamp"], row["actor"], row["host_id"], row["operation"],
+                json.loads(row["args_summary_json"]), row["job_id"], row["result"],
+                row["duration_ms"], row["correlation_id"],
+            )
+            for row in rows
+        }
+
     def recent(
         self,
         *,

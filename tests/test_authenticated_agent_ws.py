@@ -93,6 +93,16 @@ def test_missing_wrong_and_cross_host_credentials_are_rejected(tmp_path) -> None
         ) == 1008
 
 
+def test_incompatible_wire_version_never_registers_authenticated_host(tmp_path):
+    app, storage, host_a, _ = _app_and_two_hosts(tmp_path)
+    headers = {"Authorization": f"Bearer {host_a.credential}"}
+    incompatible = _hello(host_a.host_id).model_copy(update={"protocol_version": 2})
+    with TestClient(app) as client:
+        assert _expect_policy_close(client, headers=headers, message=incompatible) == 1008
+    assert storage.get_host(host_a.host_id).status is HostStatus.OFFLINE
+    assert not app.state.sessions.is_connected(host_a.host_id)
+
+
 def test_duplicate_authenticated_session_is_rejected_without_evicting_first(tmp_path) -> None:
     app, _, host_a, _ = _app_and_two_hosts(tmp_path)
     headers = {"Authorization": f"Bearer {host_a.credential}"}

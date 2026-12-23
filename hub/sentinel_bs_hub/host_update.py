@@ -18,7 +18,8 @@ def host_platform(host) -> str:
 
 
 async def prepare_host_update(
-    host, *, lifecycle, jobs, release_reader, package_reader, tickets, source="download",
+    host, *, lifecycle, jobs, package_reader, tickets, source="download",
+    expected_release_id=None,
 ):
     """Resolve and verify Hub-owned artifacts; only the panel may opt into staging."""
     if host is None:
@@ -28,17 +29,17 @@ async def prepare_host_update(
         raise HostUpdateError("host_offline")
     if "lifecycle_update" not in (host.get("capabilities") or []):
         raise HostUpdateError("lifecycle_update_unsupported")
-    release_id = release_reader()
-    if release_id is None:
-        raise HostUpdateError("hub_release_unavailable")
+    platform = host_platform(host)
+    package = package_reader().get(platform)
+    if package is None:
+        raise HostUpdateError("published_release_unavailable")
+    release_id = package.release_id
+    if expected_release_id is not None and release_id != expected_release_id:
+        raise HostUpdateError("release_changed")
     if (host.get("telemetry") or {}).get("release_id") == release_id:
         raise HostUpdateError("host_already_current")
     if getattr(jobs, "host_has_active_jobs", lambda _: False)(host_id):
         raise HostUpdateError("host_busy")
-    platform = host_platform(host)
-    package = package_reader().get(platform)
-    if package is None or package.release_id != release_id:
-        raise HostUpdateError("published_release_unavailable")
     can_download = bool(getattr(lifecycle, "supports_download", lambda _: False)(host_id))
     if source is None:
         source = "download" if can_download else "staged"
@@ -51,7 +52,7 @@ async def prepare_host_update(
         digest = await asyncio.to_thread(reader, package)
     except (ValueError, OSError) as exc:
         raise HostUpdateError("published_release_integrity_failure") from exc
-    if release_reader() != release_id or package_reader().get(platform) != package:
+    if package_reader().get(platform) != package:
         raise HostUpdateError("release_changed")
     kwargs = {"release_id": release_id, "archive_sha256": digest}
     if source == "download":

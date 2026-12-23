@@ -34,7 +34,6 @@ def update_service(tmp_path, monkeypatch):
         archive.addfile(member, io.BytesIO(b"raw"))
     package = AgentPackage("linux", path, hashlib.sha256(path.read_bytes()).hexdigest(),
                            "https://agents.example", RELEASE)
-    monkeypatch.setattr(mcp_tools, "running_release_id", lambda: RELEASE)
     monkeypatch.setattr(mcp_tools, "load_packages", lambda _: {"linux": package})
     lifecycle = HostLifecycleService(storage, sessions, jobs.audit, jobs=jobs)
     service = MCPToolService(storage, jobs.registry, jobs, lifecycle=lifecycle,
@@ -65,9 +64,9 @@ async def test_current_release_dispatch_and_no_ticket_in_result_job_or_audit(upd
 @pytest.mark.parametrize("case,code", [
     ("unknown", "unknown_host"), ("offline", "host_offline"),
     ("capability", "lifecycle_update_unsupported"),
-    ("release", "hub_release_unavailable"), ("missing", "published_release_unavailable"),
+    ("missing", "published_release_unavailable"),
     ("current", "host_already_current"),
-    ("mismatch", "published_release_unavailable"), ("corrupt", "published_release_integrity_failure"),
+    ("corrupt", "published_release_integrity_failure"),
     ("busy", "host_busy"),
     ("unavailable", "lifecycle_update_unavailable"),
 ])
@@ -79,16 +78,12 @@ async def test_safe_preflight_failures(update_service, monkeypatch, case, code):
         service.storage.set_host_status(host_id, HostStatus.OFFLINE)
     elif case == "capability":
         service.storage.update_host_capabilities(host_id, capabilities=[], capabilities_hash="empty", label=None, config_revision=1, last_seen_at=datetime.now(UTC))
-    elif case == "release":
-        monkeypatch.setattr(mcp_tools, "running_release_id", lambda: None)
     elif case == "current":
         service.storage.update_host_telemetry(
             host_id, telemetry={"release_id": RELEASE}, updated_at=datetime.now(UTC),
         )
     elif case == "missing":
         monkeypatch.setattr(mcp_tools, "load_packages", lambda _: {})
-    elif case == "mismatch":
-        monkeypatch.setattr(mcp_tools, "load_packages", lambda _: {"linux": replace(package, release_id="b" * 40)})
     elif case == "corrupt":
         package.path.write_bytes(b"corrupt")
     elif case == "busy":

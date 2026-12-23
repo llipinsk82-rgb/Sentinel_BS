@@ -53,6 +53,14 @@ class HostRegistry:
                 telemetry=hello.telemetry.model_dump(mode="json"),
                 updated_at=now,
             )
+        elif host.telemetry_updated_at is not None and "_lifecycle_confirmed_release_id" in (host.telemetry or {}):
+            # Heartbeat evidence from a previous connection must not qualify
+            # this session for unattended OTA.
+            telemetry = dict(host.telemetry)
+            telemetry.pop("_lifecycle_confirmed_release_id")
+            self.storage.update_host_telemetry(
+                host_id, telemetry=telemetry, updated_at=host.telemetry_updated_at,
+            )
         self.storage.set_host_status(host_id, HostStatus.ONLINE)
         self._reconnect_deadlines.pop(host_id, None)
 

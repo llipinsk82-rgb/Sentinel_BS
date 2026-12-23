@@ -69,6 +69,10 @@ class FleetUpdateCoordinator:
         self._sleep = sleep_fn
         self._lock = asyncio.Lock()
 
+    @property
+    def running(self) -> bool:
+        return self._lock.locked()
+
     @staticmethod
     def _host_mapping(host) -> dict[str, object]:
         return {
@@ -86,6 +90,7 @@ class FleetUpdateCoordinator:
         verification_timeout_seconds: float = 180.0,
         poll_seconds: float = 2.0,
         download_provider: DownloadProvider | None = None,
+        admit: Callable[[FleetUpdateItem], bool] | None = None,
     ) -> FleetUpdateResult:
         if not actor.strip():
             raise ValueError("actor required")
@@ -103,6 +108,9 @@ class FleetUpdateCoordinator:
             updated: list[str] = []
             skipped: list[str] = []
             for item in items:
+                if admit is not None and not admit(item):
+                    skipped.append(item.host_id)
+                    continue
                 host = self.storage.get_host(item.host_id)
                 if host is None:
                     raise FleetUpdateError(
