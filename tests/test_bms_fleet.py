@@ -61,13 +61,14 @@ def test_scope_and_ingress_boundaries(hub):
         assert client.post(PATH, headers=AUTH).status_code in {404, 405}
         for path in ["/mcp", "/api/hosts", "/panel/", "/healthz"]:
             assert client.get(path, headers=AUTH).status_code == 404
-    with TestClient(app, client=PROXY, headers=AUTH) as client:
-        assert client.get(PATH).status_code == 403
-        assert client.get(PATH, headers=list(HTTPS.items()) * 2).status_code == 403
-    with TestClient(app, client=("127.0.0.1", 40000), headers=HTTPS | AUTH) as client:
-        assert client.get(PATH).status_code == 403
-        assert client.get("/api/hosts").status_code == 403
-        assert client.post("/mcp", json={}).status_code == 403
+    # The MCP session manager allows only one lifespan per app instance.
+    client = TestClient(app, client=PROXY, headers=AUTH)
+    assert client.get(PATH).status_code == 403
+    assert client.get(PATH, headers=list(HTTPS.items()) * 2).status_code == 403
+    client = TestClient(app, client=("127.0.0.1", 40000), headers=HTTPS | AUTH)
+    assert client.get(PATH).status_code == 403
+    assert client.get("/api/hosts").status_code == 403
+    assert client.post("/mcp", json={}).status_code == 403
 
 
 def test_fleet_disabled_by_default_and_invalid_digest():
