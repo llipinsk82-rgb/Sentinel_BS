@@ -70,6 +70,8 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
             f"pid {tmp_path}/nginx.pid;\nerror_log {tmp_path}/error.log;\n"
             "events { worker_connections 128; }\nhttp {\n"
             f"client_body_temp_path {tmp_path}/body; proxy_temp_path {tmp_path}/proxy;\n"
+            f"fastcgi_temp_path {tmp_path}/fastcgi; uwsgi_temp_path {tmp_path}/uwsgi; "
+            f"scgi_temp_path {tmp_path}/scgi; access_log off;\n"
             + fragment + "\n}\n",
         )
         command = ["nginx", "-p", str(tmp_path), "-c", str(config)]
@@ -78,7 +80,8 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
             async with asyncio.timeout(5):
                 while not server.started:
                     await asyncio.sleep(0.01)
-            subprocess.run(command + ["-t"], check=True, capture_output=True)
+            validated = subprocess.run(command + ["-t"], capture_output=True, text=True)
+            assert validated.returncode == 0, validated.stderr
             subprocess.run(command, check=True, capture_output=True)
             nginx_started = True
 
