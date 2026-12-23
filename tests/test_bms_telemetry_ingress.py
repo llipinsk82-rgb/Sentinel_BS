@@ -13,7 +13,7 @@ import pytest
 import uvicorn
 
 from sentinel_bs_hub.app import create_app
-from sentinel_bs_hub.bms_telemetry import BmsTelemetrySettings
+from sentinel_bs_hub.bms_telemetry import BmsFleetSettings, BmsTelemetrySettings
 from sentinel_bs_hub.enrollment import secret_hash
 from sentinel_bs_hub.storage import SQLiteStorage
 
@@ -41,7 +41,9 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
     enrollment = bootstrap.state.enrollment
     host = enrollment.enroll(enrollment.create_token(), "test-guest", "1.0")
     settings = BmsTelemetrySettings.from_values(secret_hash(token), host.host_id)
-    app = create_app(storage=storage, bms_telemetry_settings=settings)
+    fleet_token = "bms_fleet_" + "F" * 43  # Synthetic credential.
+    app = create_app(storage=storage, bms_telemetry_settings=settings,
+                     bms_fleet_settings=BmsFleetSettings.from_value(secret_hash(fleet_token)))
     path = f"/api/bms/v1/hosts/{host.host_id}/telemetry"
 
     with socket.socket() as upstream, socket.socket() as port_reservation:
@@ -68,6 +70,8 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
             f"pid {tmp_path}/nginx.pid;\nerror_log {tmp_path}/error.log;\n"
             "events { worker_connections 128; }\nhttp {\n"
             f"client_body_temp_path {tmp_path}/body; proxy_temp_path {tmp_path}/proxy;\n"
+            f"fastcgi_temp_path {tmp_path}/fastcgi; uwsgi_temp_path {tmp_path}/uwsgi; "
+            f"scgi_temp_path {tmp_path}/scgi; access_log off;\n"
             + fragment + "\n}\n",
         )
         command = ["nginx", "-p", str(tmp_path), "-c", str(config)]
@@ -76,7 +80,8 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
             async with asyncio.timeout(5):
                 while not server.started:
                     await asyncio.sleep(0.01)
-            subprocess.run(command + ["-t"], check=True, capture_output=True)
+            validated = subprocess.run(command + ["-t"], capture_output=True, text=True)
+            assert validated.returncode == 0, validated.stderr
             subprocess.run(command, check=True, capture_output=True)
             nginx_started = True
 
@@ -92,6 +97,19 @@ async def test_bms_telemetry_through_verified_https(tmp_path):
                     "memory_total_bytes", "memory_available_bytes", "os_name",
                     "telemetry_updated_at",
                 }
+                fleet_path = "/api/bms/v1/fleet"
+                fleet_headers = {"Authorization": f"Bearer {fleet_token}"}
+                fleet = await client.get(url + fleet_path, headers=fleet_headers)
+                assert fleet.status_code == 200
+                assert fleet.headers["cache-control"] == "no-store"
+                assert fleet.json()[0]["host_id"] == host.host_id
+                assert set(fleet.json()[0]) == {
+                    "host_id", "hostname", "label", "agent_version", "status", "last_seen_at",
+                }
+                assert (await client.get(url + fleet_path, headers=headers)).status_code == 401
+                assert (await client.get(url + path, headers=fleet_headers)).status_code == 401
+                assert (await client.post(url + fleet_path, headers=fleet_headers)).status_code == 405
+                assert (await client.get(url + fleet_path, params={"extra": "1"}, headers=fleet_headers)).status_code == 400
                 assert (await client.get(url + path)).status_code == 401
                 assert (await client.get(url + path, headers=[
                     ("Authorization", f"Bearer {token}"),

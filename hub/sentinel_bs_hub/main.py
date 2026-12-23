@@ -16,7 +16,7 @@ from .app import create_app
 from .audit import AuditEvent, AuditLog, safe_args_summary
 from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
 from .authority_rotation import AuthorityRotationError, AuthorityRotationService
-from .bms_telemetry import BmsTelemetrySettings
+from .bms_telemetry import BmsFleetSettings, BmsTelemetrySettings
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService
 from .mcp_server import DEFAULT_MCP_ALLOWED_HOSTS, DEFAULT_MCP_ALLOWED_ORIGINS
@@ -425,6 +425,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             bms_telemetry_settings=BmsTelemetrySettings.from_values(
                 os.environ.get("SENTINEL_BS_BMS_TELEMETRY_TOKEN_SHA256", ""),
                 os.environ.get("SENTINEL_BS_BMS_TELEMETRY_HOST_IDS", ""),
+            ),
+            bms_fleet_settings=BmsFleetSettings.from_value(
+                os.environ.get("SENTINEL_BS_BMS_FLEET_TOKEN_SHA256", ""),
             ),
             enable_local_inventory=getattr(args, "enable_local_inventory", False),
             mcp_allowed_hosts=mcp_allowed_hosts,

@@ -12,7 +12,7 @@ server {
     allow 192.0.2.10/32;
     deny all;
 
-    location ~ "^/api/bms/v1/hosts/[0-9a-f-]{36}/telemetry$" {
+    location ~ "^/api/bms/v1/(fleet|hosts/[0-9a-f-]{36}/telemetry)$" {
         if ($request_method != GET) { return 405; }
         if ($args != "") { return 400; }
 
