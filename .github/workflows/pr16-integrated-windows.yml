@@ -1,0 +1,109 @@
+name: Sentinel BS PR 16 integrated Windows release
+on:
+  push:
+    branches: [ci/pr16-integrated-windows]
+permissions:
+  contents: read
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 91bb89dc256efba207b04b8b330f8516f60b75f2
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: 4367107f2aadfae742d803e396ca9c1db81907a7
+          path: predecessor
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build both exact revisions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location predecessor
+          if ((git rev-parse HEAD) -ne '4367107f2aadfae742d803e396ca9c1db81907a7') { throw 'Predecessor checkout mismatch' }
+          python -m tools.build_windows_release --output "$env:RUNNER_TEMP\predecessor"
+          Pop-Location
+          Push-Location candidate
+          if ((git rev-parse HEAD) -ne '91bb89dc256efba207b04b8b330f8516f60b75f2') { throw 'Integrated checkout mismatch' }
+          python -m pip install -e ".[dev]"
+          python -m tools.build_windows_release --output "$env:RUNNER_TEMP\integrated"
+          Pop-Location
+      - name: Rehearse exact predecessor upgrade and rollback on a disposable Windows VM
+        working-directory: candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected disposable hosted runner' }
+          $original = Join-Path (Get-Location) 'tools\smoke_windows_installer.ps1'
+          $harness = Join-Path (Get-Location) 'tools\smoke_exact_predecessor_temp.ps1'
+          $source = Get-Content -LiteralPath $original -Raw
+          $start = $source.IndexOf("try {`n    Wait-Health")
+          if ($start -lt 0) {
+            $source = $source.Replace("`r`n", "`n")
+            $start = $source.IndexOf("try {`n    Wait-Health")
+          }
+          if ($start -lt 0) { throw 'Smoke helper layout changed' }
+          $body = @'
+          try {
+              Wait-Health
+              $prior = (Get-ChildItem "$env:RUNNER_TEMP\predecessor" -Filter '*.zip').FullName
+              $priorInstaller = Join-Path (Split-Path (Get-Location)) 'predecessor\tools\install_windows.ps1'
+              & python (Join-Path $PSScriptRoot 'smoke_windows_enrollment.py') $db $priorInstaller $prior $base admin
+              if ($LASTEXITCODE -ne 0) { throw 'Exact predecessor installation failed' }
+              $data = Join-Path $env:ProgramData 'SentinelBS'
+              $statePath = Join-Path $data 'install-state.json'
+              $identityPath = Join-Path $data 'identity.json'
+              $configPath = Join-Path $data 'config.yaml'
+              $priorSha = '4367107f2aadfae742d803e396ca9c1db81907a7'
+              $nextSha = '91bb89dc256efba207b04b8b330f8516f60b75f2'
+              $hostId = (Get-Content $identityPath -Raw | ConvertFrom-Json).host_id
+              $identityHash = (Get-FileHash $identityPath).Hash
+              $configHash = (Get-FileHash $configPath).Hash
+              function Test-Release([string]$Active) {
+                  $state = Get-Content $statePath -Raw | ConvertFrom-Json
+                  $service = Get-CimInstance Win32_Service -Filter "Name='SentinelBS'"
+                  if ($state.active.id -ne $Active -or $service.State -ne 'Running' -or
+                      $service.StartName -ne 'LocalSystem' -or
+                      (Get-FileHash $identityPath).Hash -ne $identityHash -or
+                      (Get-FileHash $configPath).Hash -ne $configHash) { throw 'Live release, service, config or identity mismatch' }
+                  Test-Agent $hostId -Admin
+              }
+              Test-Release $priorSha
+              & $installer -Action Upgrade -ExpectedReleaseId $nextSha -Bundle $Bundle -SHA256 (Get-FileHash $Bundle).Hash
+              Test-Release $nextSha
+              if ((Get-Content $statePath -Raw | ConvertFrom-Json).previous.id -ne $priorSha) { throw 'Previous release mismatch' }
+              & $installer -Action Rollback
+              Test-Release $priorSha
+              Write-Output "Exact native Windows predecessor upgrade and rollback passed: $priorSha -> $nextSha -> $priorSha"
+          } finally {
+              if (Get-CimInstance Win32_Service -Filter "Name='SentinelBS'") { & $installer -Action Uninstall }
+              if (-not $hub.HasExited) { Stop-Process -Id $hub.Id }
+          }
+          '@
+          try {
+            Set-Content -LiteralPath $harness -Value ($source.Substring(0, $start) + $body) -Encoding UTF8
+            $bundle = (Get-ChildItem "$env:RUNNER_TEMP\integrated" -Filter '*.zip').FullName
+            & $harness -Bundle $bundle
+          } finally {
+            Remove-Item -LiteralPath $harness -ErrorAction SilentlyContinue
+          }
+      - name: Exercise Windows regression and guarded rollback logic
+        working-directory: candidate
+        shell: pwsh
+        run: python -m pytest -q tests/windows tests/test_build_windows_release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: integrated-windows-and-verified-predecessor
+          path: |
+            ${{ runner.temp }}/integrated/*.zip
+            ${{ runner.temp }}/predecessor/*.zip
+          if-no-files-found: error
+          retention-days: 14
