@@ -58,6 +58,31 @@ ReDoc routes are disabled.
    authenticated enrollment and recovery in staging, and compact inventory
    and job responses from the existing MCP clients before BMS activation.
 
+## Dedicated fleet inventory (optional)
+
+`GET /api/bms/v1/fleet` uses the separate `bms:fleet:read` scope.
+It returns at most 1000 enrolled hosts (including disabled and revoked
+records) with only host ID, hostname, label, agent version, lifecycle
+status and last-seen timestamp. It never returns telemetry, capability
+lists, configuration, enrollment secrets or job data. No pagination,
+query parameters or mutations are supported.
+
+After the prerequisites above are verified, provision an independent
+32-byte random credential with the prefix `bms_fleet_`. Store only its
+lowercase SHA-256 digest in the protected Hub runtime environment as
+`SENTINEL_BS_BMS_FLEET_TOKEN_SHA256`. Omit the variable to disable the
+endpoint. The fleet and telemetry credentials cannot be interchanged.
+Use the supported installer-compatible runtime configuration mechanism;
+do not modify the existing MCP or Agent authentication settings. The
+example private HTTPS vhost routes both dedicated scopes. Validate the
+fleet response and all cross-scope refusals before enabling the BMS
+consumer with `inventory_transport = "fleet"`.
+
+For fleet-only rollback, stop BMS fleet polling, remove the fleet path
+from the private ingress and remove the fleet digest, then restart the
+Hub through the supported service procedure. Revoke the local fleet
+credential. Preserve independently configured guest telemetry.
+
 ## BMS consumer compatibility
 
 The existing BMS Sentinel snapshot polls `/healthz` and `/api/hosts` and expects
