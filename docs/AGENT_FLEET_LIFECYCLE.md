@@ -61,21 +61,29 @@ tested predecessor and it must advertise `lifecycle_update`. Keep the Hub
 cohost and any infrastructure outside the authorized rollout excluded.
 The protected Agent download route and one active Hub process are required.
 
-Configure the variables through a root-owned systemd EnvironmentFile for
-`sentinel-bs-hub.service`, outside the Hub-writable directories. Preserve the
-existing runtime configuration. Omit all three variables to disable automatic OTA.
+Set `SENTINEL_BS_AUTO_OTA_CONFIG=/etc/sentinel-bs/auto-ota.json` in the
+protected systemd environment for `sentinel-bs-hub.service` when deploying the
+Hub. Preserve its existing runtime configuration. Leave the approval file
+absent until the owner authorizes a campaign. The worker polls only this
+local approval file between attempts. Subsequent campaigns and exclusions
+can be changed without restarting the Hub.
 
-```ini
-SENTINEL_BS_AUTO_OTA_RELEASE=<full-catalog-agent-sha>
-SENTINEL_BS_AUTO_OTA_CANARY=<canonical-enrolled-canary-uuid>
-SENTINEL_BS_AUTO_OTA_EXCLUDE=<comma-separated-canonical-excluded-uuids>
+Create the following JSON as a root-owned regular file readable by the Hub
+service account (for example `root:sentinel-bs-hub`, mode 0640). Publish it
+by atomic rename in the same directory. The Hub and other service accounts
+must lack write access to the file and all ancestor directories.
+
+```json
+{
+  "release_id": "<full-catalog-agent-sha>",
+  "canary_host_id": "<canonical-enrolled-canary-uuid>",
+  "authorized_hosts": ["<canonical-enrolled-canary-uuid>"],
+  "excluded_hosts": []
+}
 ```
 
-If only the canary is authorized initially, exclude every other enrolled host
-before enabling the campaign. In an approved maintenance window, reload
-systemd configuration if the unit override changed and restart
-`sentinel-bs-hub.service` once if it has not already started with that
-configuration. Confirm `systemctl is-active sentinel-bs-hub.service`,
+For canary-only authorization, list only the canary in `authorized_hosts`.
+Use `excluded_hosts` for holds that take precedence over authorization. Confirm `systemctl is-active sentinel-bs-hub.service`,
 `GET /healthz` returns 200 with protocol 1, the Hub binary resolves to the
 intended release, and both MCP profiles retain their expected responses.
 Check the active fleet denominator and compare its states with the baseline.
@@ -131,8 +139,8 @@ the coordinated Hub upgrade path and keep the cohost outside unattended OTA.
 
 ## Stop and rollback
 
-Clear the automatic OTA environment and apply it at the next authorized Hub
-restart to stop new dispatches. A local trial already in progress is managed
+Move the campaign approval JSON out of its configured path to stop new
+dispatches. Preserve the file for audit. A local trial already in progress is managed
 by its own rollback guard. Confirm the affected host's installed SHA, active
 service and fresh authenticated heartbeat before any retry. If the local
 guard cannot restore service, recover from the independent console with the

@@ -37,7 +37,7 @@ from .audit import AuditEvent
 from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
 from .authority_rotation import AuthorityRotationError, AuthorityRotationService
 from .bms_telemetry import BmsCredentialBoundary, BmsFleetSettings, BmsTelemetrySettings, build_bms_router
-from .auto_fleet_update import AutoFleetSettings, AutomaticFleetUpdate
+from .auto_fleet_update import run_automatic_fleet_updates
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
@@ -279,7 +279,7 @@ def create_app(
     bms_telemetry_settings: BmsTelemetrySettings | None = None,
     bms_fleet_settings: BmsFleetSettings | None = None,
     enable_local_inventory: bool = False,
-    auto_fleet_settings: AutoFleetSettings | None = None,
+    auto_fleet_config: Path | None = None,
 ) -> FastAPI:
     temp_dir = None
     if storage is None:
@@ -463,13 +463,11 @@ def create_app(
     )
     fleet_config_service = FleetConfigService(storage, policy_service, sessions=sessions)
     download_tickets = DownloadTickets()
-    if auto_fleet_settings and resolved_panel_auth_settings.mode != "cloudflare-access":
-        raise ValueError("automatic OTA requires the protected Agent download route")
-    auto_fleet = (
-        AutomaticFleetUpdate(auto_fleet_settings, fleet_update, registry, jobs.audit,
-                             download_tickets, DEFAULT_ROOT)
-        if auto_fleet_settings else None
-    )
+    if auto_fleet_config is not None:
+        if not auto_fleet_config.is_absolute():
+            raise ValueError("automatic OTA requires an absolute approval path")
+        if resolved_panel_auth_settings.mode != "cloudflare-access":
+            raise ValueError("automatic OTA requires the protected Agent download route")
     mcp_tools = MCPToolService(
         storage, registry, jobs,
         lifecycle=lifecycle,
@@ -524,7 +522,11 @@ def create_app(
         jobs.recover_nonfinal_after_restart()
         storage.recover_inflight_policy_applies()
         health_task = asyncio.create_task(health_monitor.run())
-        auto_fleet_task = asyncio.create_task(auto_fleet.run()) if auto_fleet else None
+        auto_fleet_task = (
+            asyncio.create_task(run_automatic_fleet_updates(
+                auto_fleet_config, fleet_update, registry, jobs.audit, download_tickets, DEFAULT_ROOT,
+            )) if auto_fleet_config is not None else None
+        )
         runner_task = None
         if project_runner_sync:
             from .runner_sync import RunnerSync

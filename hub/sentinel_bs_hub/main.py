@@ -16,7 +16,6 @@ from .app import create_app
 from .audit import AuditEvent, AuditLog, safe_args_summary
 from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
 from .authority_rotation import AuthorityRotationError, AuthorityRotationService
-from .auto_fleet_update import AutoFleetSettings
 from .bms_telemetry import BmsFleetSettings, BmsTelemetrySettings
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService
@@ -420,16 +419,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         signing_key_file=os.environ.get("SENTINEL_BS_POLICY_SIGNING_KEY_FILE"),
     )
 
-    auto_release = os.environ.get("SENTINEL_BS_AUTO_OTA_RELEASE", "")
-    auto_canary = os.environ.get("SENTINEL_BS_AUTO_OTA_CANARY", "")
-    auto_exclusions = _csv_env("SENTINEL_BS_AUTO_OTA_EXCLUDE", [])
+    auto_ota_config = os.environ.get("SENTINEL_BS_AUTO_OTA_CONFIG", "")
 
     uvicorn.run(
         create_app(
-            auto_fleet_settings=(
-                AutoFleetSettings(auto_release, auto_canary, frozenset(auto_exclusions))
-                if auto_release or auto_canary or auto_exclusions else None
-            ),
+            auto_fleet_config=Path(auto_ota_config) if auto_ota_config else None,
             storage=storage,
             bms_telemetry_settings=BmsTelemetrySettings.from_values(
                 os.environ.get("SENTINEL_BS_BMS_TELEMETRY_TOKEN_SHA256", ""),

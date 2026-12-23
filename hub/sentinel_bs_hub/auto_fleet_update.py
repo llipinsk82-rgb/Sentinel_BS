@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from .audit import AuditEvent
 from .fleet_update import FleetUpdateError, FleetUpdateItem
 from .host_update import package_download
 from .panel.agent_downloads import (
+    trusted_publication_path,
     load_packages,
     staged_linux_archive_sha256,
     staged_windows_bundle_sha256,
@@ -29,20 +31,45 @@ _CANARY_SOAK = timedelta(seconds=15)
 class AutoFleetSettings:
     release_id: str
     canary_host_id: str
+    authorized_hosts: frozenset[str]
     excluded_hosts: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-f0-9]{40}", self.release_id):
             raise ValueError("automatic OTA requires the approved full release SHA")
-        if any(str(UUID(value)) != value for value in (self.canary_host_id, *self.excluded_hosts)):
+        ids = self.authorized_hosts | self.excluded_hosts | {self.canary_host_id}
+        if any(str(UUID(value)) != value for value in ids):
             raise ValueError("automatic OTA host IDs must be canonical UUIDs")
-        if self.canary_host_id in self.excluded_hosts:
-            raise ValueError("automatic OTA canary cannot be excluded")
+        if self.canary_host_id not in self.authorized_hosts - self.excluded_hosts:
+            raise ValueError("automatic OTA canary must be authorized and cannot be excluded")
+
+
+def load_auto_fleet_settings(path: Path) -> AutoFleetSettings | None:
+    """Read an atomic, administrator-owned campaign approval. Absence disables OTA."""
+    try:
+        if not trusted_publication_path(path) or not path.is_file() or path.stat().st_size > 8192:
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        keys = {"release_id", "canary_host_id", "authorized_hosts", "excluded_hosts"}
+        if not isinstance(raw, dict) or set(raw) != keys:
+            return None
+        if not isinstance(raw["release_id"], str) or not isinstance(raw["canary_host_id"], str):
+            return None
+        ids = [raw["authorized_hosts"], raw["excluded_hosts"]]
+        if any(not isinstance(group, list) or any(not isinstance(host, str) for host in group)
+               for group in ids):
+            return None
+        return AutoFleetSettings(
+            raw["release_id"], raw["canary_host_id"],
+            frozenset(raw["authorized_hosts"]), frozenset(raw["excluded_hosts"]),
+        )
+    except (OSError, ValueError):
+        return None
 
 
 class AutomaticFleetUpdate:
     def __init__(self, settings, coordinator, registry, audit, tickets, root: Path, *,
-                 now_fn=None):
+                 now_fn=None, is_authorized=None):
         self.settings = settings
         self.coordinator = coordinator
         self.registry = registry
@@ -50,6 +77,7 @@ class AutomaticFleetUpdate:
         self.tickets = tickets
         self.root = root
         self._now = now_fn or (lambda: datetime.now(UTC))
+        self._is_authorized = is_authorized or (lambda: True)
         self._verified_packages = None
         self._inner_digests: dict[str, str] = {}
 
@@ -99,6 +127,8 @@ class AutomaticFleetUpdate:
             return "revoked", None
         if host_id in self.settings.excluded_hosts:
             return "operator_excluded", None
+        if host_id not in self.settings.authorized_hosts:
+            return "outside_campaign", None
         if host["status"] != "online":
             return host["status"], None
         if current == self.settings.release_id:
@@ -230,7 +260,7 @@ class AutomaticFleetUpdate:
             nonlocal previous
             current_hosts = {h["host_id"]: h for h in self.registry.verification_hosts()}
             live = current_hosts.get(host_id)
-            if live is None or load_packages(self.root) != packages:
+            if live is None or not self._is_authorized() or load_packages(self.root) != packages:
                 return False
             reason, current_package = self._eligibility(live, packages)
             if reason or current_package != package:
@@ -259,15 +289,26 @@ class AutomaticFleetUpdate:
             return "progress"
         return "wait"
 
-    async def run(self):
-        # Wait for the first authenticated Agent heartbeats after startup.
-        await asyncio.sleep(30)
-        while True:
+async def run_automatic_fleet_updates(path, coordinator, registry, audit, tickets, root):
+    # Wait for the first authenticated Agent heartbeats after startup.
+    await asyncio.sleep(30)
+    active_settings = None
+    worker = None
+    while True:
+        settings = load_auto_fleet_settings(path)
+        if settings != active_settings:
+            active_settings = settings
+            worker = None if settings is None else AutomaticFleetUpdate(
+                settings, coordinator, registry, audit, tickets, root,
+                is_authorized=lambda expected=settings: load_auto_fleet_settings(path) == expected,
+            )
+        progress = "wait"
+        if worker is not None:
             try:
-                progress = await self.step()
+                progress = await worker.step()
             except Exception:
                 _LOG.exception("Automatic Agent rollout paused")
-                return
+                progress = "stopped"
             if progress == "stopped":
-                return
-            await asyncio.sleep(5 if progress == "progress" else 30)
+                worker = None
+        await asyncio.sleep(5 if progress == "progress" else 30)

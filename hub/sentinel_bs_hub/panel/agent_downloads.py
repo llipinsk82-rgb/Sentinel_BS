@@ -50,8 +50,8 @@ def valid_origin(value: str) -> bool:
         return False
 
 
-def _trusted_production_path(path: Path) -> bool:
-    """The live catalog must not be writable by the Hub or another service."""
+def trusted_publication_path(path: Path) -> bool:
+    """Require a root-owned path protected from service and group writes."""
     if os.name != "posix":
         return False
     for part in (path, *path.parents):
@@ -67,7 +67,7 @@ def load_packages(root: Path) -> dict[str, AgentPackage]:
         catalog = root / "catalog.json"
         if root.is_symlink() or catalog.is_symlink() or not catalog.is_file() or catalog.stat().st_size > 8192:
             return {}
-        if root == DEFAULT_ROOT and not _trusted_production_path(catalog):
+        if root == DEFAULT_ROOT and not trusted_publication_path(catalog):
             return {}
         raw = json.loads(catalog.read_text(encoding="utf-8"))
         if set(raw) not in ({"release_id", "origin", "sha256"},
@@ -96,7 +96,7 @@ def load_packages(root: Path) -> dict[str, AgentPackage]:
                 return {}
             if path.is_symlink() or not path.is_file() or not path.stat().st_size:
                 return {}
-            if root == DEFAULT_ROOT and not _trusted_production_path(path):
+            if root == DEFAULT_ROOT and not trusted_publication_path(path):
                 return {}
             result[platform] = AgentPackage(platform, path, digest, origin, release_id, protocol, tuple(predecessors))
         return result

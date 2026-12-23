@@ -52,7 +52,20 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py tests/test_live_job_progress.py tests/test_auto_fleet_update.py tests/test_mcp_host_update.py
+      - name: Native Windows regression with a single trusted Git
+        shell: pwsh
+        run: |
+          $gitDirectory = Join-Path $env:ProgramFiles 'Git\cmd'
+          if (-not (Test-Path -LiteralPath (Join-Path $gitDirectory 'git.exe') -PathType Leaf)) {
+            throw 'The hosted runner did not provide Git for Windows in Program Files'
+          }
+          $otherDirectories = $env:PATH -split ';' | Where-Object {
+            $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'git.exe') -PathType Leaf)
+          }
+          $env:PATH = (@($gitDirectory) + @($otherDirectories)) -join ';'
+          python -c "from sentinel_bs_agent.windows.policy import trusted_windows_executable; assert trusted_windows_executable('git.exe')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q tests/windows tests/test_build_windows_release.py tests/test_agent_ingress.py tests/test_agent_edge.py tests/test_panel_routes.py tests/test_agent_download_packages.py tests/test_authenticated_agent_ws.py tests/test_live_job_progress.py tests/test_auto_fleet_update.py tests/test_mcp_host_update.py
   windows-release-smoke:
     runs-on: windows-latest
     timeout-minutes: 15

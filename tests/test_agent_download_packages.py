@@ -104,7 +104,7 @@ def test_production_catalog_uses_agent_revision_and_rejects_incompatible_protoco
                     upgrade_from=("c" * 40,))
     # Simulate trusted root ownership and a different Hub-only release.
     monkeypatch.setattr(agent_downloads, "DEFAULT_ROOT", output)
-    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: True)
+    monkeypatch.setattr(agent_downloads, "trusted_publication_path", lambda path: True)
     monkeypatch.setattr(views, "HUB_RELEASE_ID", "b" * 40)
     packages = load_packages(output)
     assert set(packages) == {"windows", "linux"}
@@ -117,7 +117,7 @@ def test_production_catalog_uses_agent_revision_and_rejects_incompatible_protoco
     # Legacy catalogs still work for manual enrollment and direct updates.
     catalog.write_text(json.dumps({key: initial[key] for key in ("release_id", "origin", "sha256")}))
     assert all(not package.upgrade_from for package in load_packages(output).values())
-    monkeypatch.setattr(agent_downloads, "_trusted_production_path", lambda path: False)
+    monkeypatch.setattr(agent_downloads, "trusted_publication_path", lambda path: False)
     assert not load_packages(output)
 
 

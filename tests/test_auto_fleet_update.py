@@ -99,9 +99,9 @@ def campaign(tmp_path, monkeypatch):
     heartbeat(CANARY)
     heartbeat(WINDOWS, platform="Windows")
 
-    def scheduler(excluded=()):
+    def scheduler(excluded=(), authorized=(CANARY, WINDOWS)):
         return AutomaticFleetUpdate(
-            AutoFleetSettings(TARGET, CANARY, frozenset(excluded)), coordinator, registry,
+            AutoFleetSettings(TARGET, CANARY, frozenset(authorized), frozenset(excluded)), coordinator, registry,
             audit, DownloadTickets(), tmp_path, now_fn=lambda: clock[0],
         )
 
@@ -226,3 +226,41 @@ async def test_republished_artifacts_require_a_new_canary(campaign):
     campaign.packages["windows"] = replace(campaign.packages["windows"], sha256="d" * 64)
     assert await runner.step() == "stopped"
     assert [host_id for host_id, _ in campaign.calls] == [CANARY]
+
+
+def test_campaign_file_requires_trusted_owner_and_exact_settings(monkeypatch, tmp_path):
+    import json
+
+    path = tmp_path / "rollout.json"
+    assert auto_fleet_update.load_auto_fleet_settings(path) is None
+    monkeypatch.setattr(auto_fleet_update, "trusted_publication_path", lambda _: True)
+    payload = {"release_id": TARGET, "canary_host_id": CANARY,
+               "authorized_hosts": [CANARY], "excluded_hosts": [WINDOWS]}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert auto_fleet_update.load_auto_fleet_settings(path) == (
+        AutoFleetSettings(TARGET, CANARY, frozenset({CANARY}), frozenset({WINDOWS}))
+    )
+    path.write_text(json.dumps(payload | {"excluded_hosts": [CANARY]}), encoding="utf-8")
+    assert auto_fleet_update.load_auto_fleet_settings(path) is None
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(auto_fleet_update, "trusted_publication_path", lambda _: False)
+    assert auto_fleet_update.load_auto_fleet_settings(path) is None
+
+
+async def test_removing_campaign_approval_prevents_update(campaign):
+    runner = campaign.scheduler()
+    runner._is_authorized = lambda: False
+    assert await runner.step() == "wait"
+    assert campaign.calls == []
+    assert campaign.audit.fleet_update_states(TARGET) == {}
+
+
+async def test_canary_only_approval_never_updates_other_capable_hosts(campaign):
+    runner = campaign.scheduler(authorized=(CANARY,))
+    assert await runner.step() == "progress"
+    campaign.clock[0] += timedelta(seconds=20)
+    campaign.heartbeat(CANARY, TARGET)
+    campaign.heartbeat(WINDOWS, platform="Windows")
+    assert await runner.step() == "wait"
+    assert [host_id for host_id, _ in campaign.calls] == [CANARY]
+    assert campaign.audit.fleet_update_states(TARGET)[WINDOWS].args_summary["reason"] == "outside_campaign"
