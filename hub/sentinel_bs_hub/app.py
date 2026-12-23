@@ -36,7 +36,7 @@ from sentinel_bs_shared.protocol import (
 from .audit import AuditEvent
 from .authority_keys import AuthorityKeyError, PolicyAuthorityKeyStore
 from .authority_rotation import AuthorityRotationError, AuthorityRotationService
-from .bms_telemetry import BmsCredentialBoundary, BmsTelemetrySettings, build_bms_router
+from .bms_telemetry import BmsCredentialBoundary, BmsFleetSettings, BmsTelemetrySettings, build_bms_router
 from .broker import JobBroker, JobProtocolError
 from .cloudflare_access import CloudflareAccessVerifier
 from .enrollment import EnrollmentError, EnrollmentService, secret_hash
@@ -276,6 +276,7 @@ def create_app(
     project_memory_retention_days: int = 0,
     project_runner_sync: bool = False,
     bms_telemetry_settings: BmsTelemetrySettings | None = None,
+    bms_fleet_settings: BmsFleetSettings | None = None,
     enable_local_inventory: bool = False,
 ) -> FastAPI:
     temp_dir = None
@@ -542,9 +543,9 @@ def create_app(
         redoc_url=None,
     )
     app.add_middleware(
-        BmsCredentialBoundary, reserve_proxy_peer=bms_telemetry_settings is not None,
+        BmsCredentialBoundary, reserve_proxy_peer=(bms_telemetry_settings is not None or bms_fleet_settings is not None),
     )
-    app.include_router(build_bms_router(storage, bms_telemetry_settings))
+    app.include_router(build_bms_router(storage, bms_telemetry_settings, bms_fleet_settings, registry))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
