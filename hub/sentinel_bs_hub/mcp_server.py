@@ -70,7 +70,7 @@ def build_mcp_server(
         host_id: str,
         project_context: dict[str, str] | None = None,
     ) -> dict[str, object]:
-        """Requires sentinel:write. Update one host to the running Hub release. Monitor with job_get."""
+        """Requires sentinel:write. Update one host to the published Agent release. Monitor with job_get."""
         return await service.host_update(host_id, project_context=project_context)
 
     @mcp.tool()

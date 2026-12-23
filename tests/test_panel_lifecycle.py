@@ -309,6 +309,42 @@ def test_fleet_update_owner_gate_csrf_and_candidate_dispatch(monkeypatch) -> Non
     assert blocked.status_code == 403
 
 
+def test_fleet_update_rechecks_source_before_download(monkeypatch) -> None:
+    release_id = "b" * 40
+    monkeypatch.setattr(routes_module, "_fixture_catalog_release", lambda: release_id)
+    original_hosts = _Registry.public_hosts
+    source_changed = False
+    checked = []
+
+    def public_hosts(registry):
+        hosts = original_hosts(registry)
+        if source_changed:
+            hosts[0]["telemetry"]["release_id"] = "c" * 40
+        return hosts
+
+    class Fleet(_Fleet):
+        async def rollout(self, items, *, actor, download_provider):
+            nonlocal source_changed
+            source_changed = True
+            with pytest.raises(RuntimeError, match="fleet source release changed"):
+                download_provider(items[0])
+            checked.append(items[0].host_id)
+            return SimpleNamespace(updated=(), skipped=(items[0].host_id,))
+
+    monkeypatch.setattr(_Registry, "public_hosts", public_hosts)
+    client, _ = _client(fleet_update_service=Fleet(), lifecycle_download_capable=True)
+    with client:
+        token = _fleet_csrf(client.get("/").text)
+        response = client.post("/fleet/update", data={
+            "fleet_csrf_token": token,
+            "release_id": release_id,
+            "confirmation": "UPDATE FLEET",
+        }, follow_redirects=False)
+        assert response.status_code == 303
+        client.get("/")
+    assert checked == [HOST_ID]
+
+
 @pytest.mark.parametrize(
     "status,capabilities,download_capable,reason",
     [

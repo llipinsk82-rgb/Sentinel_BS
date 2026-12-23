@@ -61,9 +61,10 @@ tested predecessor and it must advertise `lifecycle_update`. Keep the Hub
 cohost and any infrastructure outside the authorized rollout excluded.
 The protected Agent download route and one active Hub process are required.
 
-Set `SENTINEL_BS_AUTO_OTA_CONFIG=/etc/sentinel-bs/auto-ota.json` in the
-protected systemd environment for `sentinel-bs-hub.service` when deploying the
-Hub. Preserve its existing runtime configuration. Leave the approval file
+Set `SENTINEL_BS_AUTO_OTA_CONFIG=/etc/sentinel-bs/auto-ota.json` in a
+root-owned systemd drop-in for `sentinel-bs-hub.service` when deploying the
+Hub. Keep the setting outside the installer-managed `hub.env`, whose parser
+accepts a fixed set of fields. Preserve existing overrides and leave the approval file
 absent until the owner authorizes a campaign. The worker polls only this
 local approval file between attempts. Subsequent campaigns and exclusions
 can be changed without restarting the Hub.
@@ -98,9 +99,10 @@ before dispatching the next Agent. Verify the local Agent service is active
 `(Get-Service SentinelBS).Status`), its identity is unchanged, and the health
 of critical monitored services is at baseline. Inspect the Hub audit for
 `fleet_auto_update` and the referenced `lifecycle_update` job. If rollout is
-separately approved, remove only the approved follower exclusions and apply
-the environment in the maintenance window. The same verified canary and
-package hashes are reused.
+separately approved, add only the approved eligible follower IDs to
+`authorized_hosts`, clear any holds explicitly withdrawn by the owner and
+publish the replacement approval file in the maintenance window. The same
+verified canary and package hashes are reused.
 
 The worker updates one eligible host at a time using the same verification
 gate. Offline and busy hosts are reconsidered when eligible. A failed or
@@ -121,6 +123,9 @@ host-local change. Verify the Agent's current revision, installer/guard
 availability, effective policy and live service configuration from its
 console. Archive the current config, identity, environment and current
 release reference in a root-only backup. Preserve enrollment and credentials.
+Check that the configured `wss://` endpoint ends in `/agent/ws` and that its
+HTTPS origin matches the catalog origin, including the port if specified.
+Verify trusted TLS and the ticketed package route from the enrolled host.
 
 On a standalone Linux host already running OTA-capable code, change only
 `features.lifecycle_update` from its disabled/default value to `true` using

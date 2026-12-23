@@ -863,6 +863,10 @@ def build_panel_app(
             current = load_packages(agent_download_root).get(package.platform)
             if current != package or current.release_id != item.release_id:
                 raise RuntimeError("fleet package changed")
+            live = _find_host(registry.public_hosts(), item.host_id)
+            telemetry = (live or {}).get("telemetry") or {}
+            if telemetry.get("release_id") not in package.upgrade_from:
+                raise RuntimeError("fleet source release changed")
             return package_download(package, tickets)
 
         task = asyncio.create_task(
