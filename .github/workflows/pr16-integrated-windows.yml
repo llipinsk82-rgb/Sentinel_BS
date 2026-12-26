@@ -98,7 +98,18 @@ jobs:
       - name: Exercise Windows regression and guarded rollback logic
         working-directory: candidate
         shell: pwsh
-        run: python -m pytest -q tests/windows tests/test_build_windows_release.py
+        run: |
+          $gitDirectory = Join-Path $env:ProgramFiles 'Git\cmd'
+          if (-not (Test-Path -LiteralPath (Join-Path $gitDirectory 'git.exe') -PathType Leaf)) {
+            throw 'The hosted runner did not provide Git for Windows in Program Files'
+          }
+          $otherDirectories = $env:PATH -split ';' | Where-Object {
+            $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'git.exe') -PathType Leaf)
+          }
+          $env:PATH = (@($gitDirectory) + @($otherDirectories)) -join ';'
+          python -c "from sentinel_bs_agent.windows.policy import trusted_windows_executable; assert trusted_windows_executable('git.exe')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q tests/windows tests/test_build_windows_release.py
       - uses: actions/upload-artifact@v4
         with:
           name: integrated-windows-and-verified-predecessor
