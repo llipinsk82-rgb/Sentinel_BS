@@ -23,7 +23,7 @@ from sentinel_bs_shared.lifecycle import LifecycleDownloadV1
 from ..audit import AuditEvent
 from ..broker import JobDispatchError
 from ..fleet_config import FleetConfigService, HostOverrides, WindowsHostOverrides, compile_config
-from ..host_update import HostUpdateError, prepare_host_update, package_download
+from ..host_update import HostUpdateError, prepare_host_update, package_download, reported_host_platform
 from ..fleet_update import FleetUpdateError, FleetUpdateItem
 from ..update_verification import verify_update
 from datetime import UTC, datetime
@@ -232,23 +232,8 @@ def _request_subject(request: Request) -> str:
 
 
 def _editor_proxmox(host: dict[str, object] | None) -> bool:
-    return bool(host and _fleet_platform_for_host(host) == "linux"
+    return bool(host and reported_host_platform(host) == "linux"
                 and str(host.get("label") or "").casefold() == "proxmox")
-
-
-def _fleet_platform_for_host(host: dict[str, object]) -> str | None:
-    telemetry = host.get("telemetry")
-    if not isinstance(telemetry, dict):
-        return None
-    os_name = telemetry.get("os_name")
-    if not isinstance(os_name, str) or not os_name.strip():
-        return None
-    normalized = os_name.casefold()
-    if normalized.startswith("windows"):
-        return "windows"
-    if "linux" in normalized:
-        return "linux"
-    return None
 
 
 def _owner_actions_allowed(request: Request) -> bool:
@@ -1749,7 +1734,7 @@ def build_panel_app(
 
         fleet = app.state.fleet_config_service
         fleet_state = fleet.get_state(host_id) if fleet is not None else None
-        fleet_platform = _fleet_platform_for_host(host)
+        fleet_platform = reported_host_platform(host)
         try:
             security.require_owner(_request_subject(request))
             fleet_mutable = (
@@ -1863,7 +1848,7 @@ def build_panel_app(
             raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
         profile = _one_field(fields, "profile")
         raw = _one_field(fields, "overrides_yaml", required=False)
-        platform = _fleet_platform_for_host(host)
+        platform = reported_host_platform(host)
         if platform is None:
             raise HTTPException(status_code=409, detail="Host platform is not verified")
         try:
@@ -1904,7 +1889,7 @@ def build_panel_app(
         if fleet is None:
             raise HTTPException(status_code=503, detail="Fleet configuration unavailable")
         desired = fleet.get_state(host_id)
-        if _fleet_platform_for_host(host) != "windows" or desired.platform != "windows":
+        if reported_host_platform(host) != "windows" or desired.platform != "windows":
             raise HTTPException(status_code=409, detail="Windows fleet assignment required")
         unavailable = False
         try:
@@ -1989,7 +1974,7 @@ def build_panel_app(
         revision = state.desired_revision if state is not None else 0
         requested = _one_field(fields, "editor_profile")
         host = _find_host(registry.public_hosts(), host_id)
-        platform = _fleet_platform_for_host(host) if host is not None else None
+        platform = reported_host_platform(host) if host is not None else None
         if requested == "current":
             profile = state.profile if state is not None and state.platform == platform and allow_profiles else None
         elif requested == "custom" and (not allow_profiles or fleet is None or platform is None):
