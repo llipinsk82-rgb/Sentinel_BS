@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from .audit import AuditEvent
 from .fleet_update import FleetUpdateError, FleetUpdateItem
-from .host_update import package_download
+from .host_update import package_download, reported_host_platform
 from .panel.agent_downloads import (
     trusted_publication_path,
     load_packages,
@@ -142,8 +142,7 @@ class AutomaticFleetUpdate:
             return "busy", None
         if not self._fresh_heartbeat(host, current):
             return "heartbeat_unconfirmed", None
-        os_name = str(telemetry.get("os_name") or "").casefold()
-        platform = "windows" if os_name.startswith("windows") else "linux" if "linux" in os_name else None
+        platform = reported_host_platform(host)
         if platform is None or str(telemetry.get("architecture") or "").casefold() not in {"amd64", "x86_64"}:
             return "unsupported_platform", None
         package = packages.get(platform)

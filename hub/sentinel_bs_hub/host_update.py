@@ -12,6 +12,22 @@ class HostUpdateError(ValueError):
     pass
 
 
+def reported_host_platform(host: dict[str, object]) -> str | None:
+    """Identify a supported platform from the Agent's reported OS name."""
+    telemetry = host.get("telemetry")
+    if not isinstance(telemetry, dict):
+        return None
+    os_name = telemetry.get("os_name")
+    if not isinstance(os_name, str):
+        return None
+    normalized = os_name.strip().casefold()
+    if normalized.startswith("windows"):
+        return "windows"
+    if normalized == "ubuntu" or "linux" in normalized:
+        return "linux"
+    return None
+
+
 def host_platform(host) -> str:
     telemetry = host.get("telemetry") or {}
     return "windows" if str(telemetry.get("os_name") or "").casefold() == "windows" else "linux"

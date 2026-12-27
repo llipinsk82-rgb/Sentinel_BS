@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from html.parser import HTMLParser
 from types import SimpleNamespace
@@ -306,11 +307,19 @@ def test_windows_editor_round_trip_and_drift(tmp_path):
         state = fleet.get_state(HOST_ID)
         assert state.desired_config == config and state.status == "in_sync"
         page = client.get(f"/hosts/{HOST_ID}/config/edit")
-        assert "Active profile: " + name.capitalize() in page.text
-        assert f'value="{name}"' in page.text and '" selected>' in page.text
+        assert re.search(rf'<option value="{name}"[^>]* selected>', page.text)
+        view = client.get(f"/hosts/{HOST_ID}/config")
+        if name == "superadmin":
+            assert "Configured command rules" in view.text
+            assert "validated local path to a native executable" in view.text
+        else:
+            assert "Available commands" in view.text
+            assert "validated local path to a native executable" not in view.text
     sessions.update(render_windows_config_yaml(original))
     page = client.get(f"/hosts/{HOST_ID}/config/edit")
-    assert "Active profile: Custom" in page.text and "drifted" in page.text
+    assert not re.search(r'<option value="(?:admin|superadmin)"[^>]* selected>', page.text)
+    view = client.get(f"/hosts/{HOST_ID}/config")
+    assert "<h2>Custom" in view.text and "drifted" in view.text
 
 
 def test_opt_in_changes_risk_and_preserves_legacy_digest():
@@ -344,3 +353,68 @@ def test_host_scope_cannot_implicitly_enable_disabled_apis():
     ]:
         with pytest.raises(PolicyDenied):
             check(replace(policy, capabilities=policy.capabilities - {feature}))
+
+
+@pytest.mark.parametrize(("platform", "proxmox"), [
+    ("linux", False), ("linux", True), ("windows", False),
+])
+def test_editor_retains_existing_ota_choice(platform, proxmox):
+    from sentinel_bs_hub.panel.editor_review import editor_config
+
+    clean = editor_config(platform, True, proxmox=proxmox)
+    assert clean.features.host_admin_v1
+    for state in (False, True):
+        current = clean.model_copy(update={
+            "features": clean.features.model_copy(update={"lifecycle_update": state})
+        })
+        for elevated in (False, True):
+            config = editor_config(platform, elevated, current, proxmox=proxmox)
+            assert config.features.lifecycle_update == state
+
+
+@pytest.mark.parametrize("proxmox", [False, True])
+def test_generated_linux_superadmin_uses_bare_names(tmp_path, proxmox):
+    from sentinel_bs_agent.config import ConfigManager
+    from sentinel_bs_agent.policy import PolicyDenied
+    from sentinel_bs_hub.panel.editor_review import editor_config, render_editor_config
+
+    path = tmp_path / "config.yaml"
+    current = editor_config("linux", False, proxmox=proxmox)
+    data = current.model_dump(mode="json")
+    data["allowed_commands"] = [
+        {"command": "hostname", "allowed_subcommands": ["--version"]},
+    ]
+    current = type(current).model_validate(data)
+    elevated = editor_config("linux", True, current, proxmox=proxmox)
+    path.write_text(render_editor_config(elevated))
+    active = ConfigManager(path).load()
+    assert active.policy.resolve_exec_rule(["hostname"]).privileged
+    assert active.policy.resolve_exec_rule(["tmux", "-V"]).privileged
+    with pytest.raises(PolicyDenied, match="command path denied"):
+        active.policy.resolve_exec_rule(["/usr/bin/tmux", "-V"])
+    stored = {r.command: r for r in elevated.allowed_commands}
+    assert stored["hostname"].allowed_subcommands == ("--version",)
+    assert ConfigManager(path).load().capabilities_hash == active.capabilities_hash
+
+    path.write_text(render_editor_config(editor_config("linux", False, elevated, proxmox=proxmox)))
+    reduced = ConfigManager(path).load()
+    assert "host_admin_v1" not in reduced.capabilities
+    with pytest.raises(PolicyDenied, match="command denied"):
+        reduced.policy.resolve_exec_rule(["tmux", "-V"])
+
+
+def test_windows_superadmin_preserves_structured_command_overrides():
+    from sentinel_bs_hub.panel.editor_review import editor_config
+
+    current = editor_config("windows", False)
+    data = current.model_dump(mode="json")
+    data["allowed_commands"] = [
+        {"command": "HOSTNAME", "allowed_argv": [[]]},
+        {"command": r"C:\Program Files\Git\cmd\git.exe", "allowed_argv": [["--version"]]},
+    ]
+    current = type(current).model_validate(data)
+    elevated = editor_config("windows", True, current)
+    for rule in current.allowed_commands:
+        assert rule in elevated.allowed_commands
+    assert "hostname.exe" not in elevated.allowed_commands
+    assert "git.exe" not in elevated.allowed_commands

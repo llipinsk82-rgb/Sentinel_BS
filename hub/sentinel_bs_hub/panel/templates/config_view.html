@@ -16,29 +16,39 @@
   {% endif %}
   {% if snapshot.read_only_reason %}<p role="status">{{ snapshot.read_only_reason }}</p>{% endif %}
   {% if active_document %}
+  {% if active_document.features.host_admin_v1 %}
+  <p>Host administration applies platform restrictions and enabled capabilities. The lists below show stored rules.</p>
+  {% if active_document.features.exec %}
+  {% if windows_config %}
+  <p>Use a trusted executable name or a validated local path to a native executable.</p>
+  {% else %}
+  <p>Use a bare command name such as <code>tmux</code>. The privileged helper uses its fixed system PATH. Command paths are denied.</p>
+  {% endif %}
+  {% endif %}
+  {% endif %}
   <div class="v6-fleet-facts">
     <div><dt>Commands</dt><dd>{{ active_document.allowed_commands|length }}</dd></div>
     <div><dt>Paths</dt><dd>{{ active_document.file_ops.paths|length }}</dd></div>
     <div><dt>Services</dt><dd>{{ active_document.services|length }}</dd></div>
   </div>
   <section class="config-summary-section">
-    <h2>Available commands</h2>
+    <h2>{{ "Configured command rules" if active_document.features.host_admin_v1 else "Available commands" }}</h2>
     {% if active_document.allowed_commands %}
     <div class="chips">{% for command in active_document.allowed_commands %}<code>{{ command }}</code>{% endfor %}</div>
     {% else %}<p class="muted">No explicit commands configured.</p>{% endif %}
   </section>
   <section class="config-summary-section">
-    <h2>Allowed paths</h2>
+    <h2>{{ "Configured paths" if active_document.features.host_admin_v1 else "Allowed paths" }}</h2>
     {% if active_document.file_ops.paths %}
     <div class="config-summary-list">
       {% for item in active_document.file_ops.paths %}
-      <div><code>{{ item.path }}</code><span>{{ item.access }}</span></div>
+      <div><code>{{ item.path }}</code><span>{{ "read / write" if item.access == "rw" else "read only" }}</span></div>
       {% endfor %}
     </div>
     {% else %}<p class="muted">No paths configured.</p>{% endif %}
   </section>
   <section class="config-summary-section">
-    <h2>Managed services</h2>
+    <h2>{{ "Configured services" if active_document.features.host_admin_v1 else "Managed services" }}</h2>
     {% if active_document.services %}
     <div class="config-summary-list">
       {% for item in active_document.services %}

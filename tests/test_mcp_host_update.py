@@ -149,3 +149,17 @@ async def test_unexpected_error_is_safe(update_service, monkeypatch):
     monkeypatch.setattr(service.lifecycle, "update_host", broken)
     with pytest.raises(MCPToolError, match="^lifecycle_update_unavailable$"):
         await service.host_update(host_id)
+
+
+@pytest.mark.parametrize(("os_name", "expected"), [
+    ("Ubuntu", "linux"),
+    ("Debian GNU/Linux", "linux"),
+    ("Windows", "windows"),
+    ("FreeBSD", None),
+    ("", None),
+    (None, None),
+])
+def test_reported_platform_preserves_known_distribution_and_unknown_boundary(os_name, expected):
+    from sentinel_bs_hub.host_update import reported_host_platform
+
+    assert reported_host_platform({"telemetry": {"os_name": os_name}}) == expected

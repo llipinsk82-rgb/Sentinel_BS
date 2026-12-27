@@ -79,6 +79,9 @@ def editor_config(platform, elevated, current=None, *, proxmox=False):
         if section in previous:
             data[section] = previous[section]
     data["features"].update(git=True, script_run=True)
+    if current is not None:
+        # OTA follows host admission policy independently of the editor preset.
+        data["features"]["lifecycle_update"] = current.features.lifecycle_update
     if platform == "windows":
         data["features"]["ping"] = True
     if elevated:
@@ -132,23 +135,24 @@ def editor_config(platform, elevated, current=None, *, proxmox=False):
         if platform == "windows":
             # A pinned executable may be the same binary as a generated PATH
             # alias. Keep all explicit host paths and omit only the preset alias.
-            pinned = {PureWindowsPath(item).stem.casefold()
-                      for item in previous.get("allowed_commands", [])
-                      if isinstance(item, str) and PureWindowsPath(item).is_absolute()
-                      and PureWindowsPath(item).suffix.casefold() == ".exe"}
+            previous_names = [
+                item if isinstance(item, str) else item["command"]
+                for item in previous.get("allowed_commands", [])
+            ]
+            pinned = {
+                path.name.casefold().removesuffix(".exe")
+                for path in map(PureWindowsPath, previous_names)
+                if path.is_absolute() and path.suffix.casefold() in {"", ".exe"}
+            }
             commands = {k: v for k, v in commands.items()
                         if k.casefold().removesuffix(".exe") not in pinned}
         for rule in previous.get("allowed_commands", []):
             name = rule if isinstance(rule, str) else rule["command"]
             if platform == "windows":
-                if name.casefold().removesuffix(".exe") in {
-                    k.casefold().removesuffix(".exe") for k in commands
-                }:
-                    continue
-            elif name in commands:
-                if not isinstance(rule, str) and rule.get("privileged"):
-                    commands[name] = dict(command=name, privileged=True)
-                continue
+                alias = name.casefold().removesuffix(".exe")
+                for key in tuple(commands):
+                    if key.casefold().removesuffix(".exe") == alias:
+                        del commands[key]
             commands[name] = rule
         for rule in previous.get("file_ops", {}).get("paths", []):
             paths[rule["path"]] = rule

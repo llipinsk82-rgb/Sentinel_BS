@@ -58,7 +58,7 @@ def test_assignment_context_and_safe_audit_without_policy_engine(tmp_path):
     assert state.platform == 'linux' and state.desired_revision == 1
     for path in ('', '/edit'):
         page = client.get(f'/hosts/{HOST_ID}/config{path}')
-        assert 'Fleet desired state' in page.text and state.desired_digest in page.text
+        assert 'Desired digest' in page.text and state.desired_digest in page.text
         assert 'pending' in page.text and 'secret-label' in page.text
     event = audit.recent(host_id=HOST_ID)[0]
     assert event.actor == 'cf-access:owner-sub'
