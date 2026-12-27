@@ -335,7 +335,7 @@ async def test_full_policy_manager_apply_keeps_same_agent_and_mcp_session(tmp_pa
                         page = await browser.get(
                             f"/panel/hosts/{identity.host_id}/config/edit", headers=panel_headers,
                         )
-                        assert "Active profile: " + name.capitalize() in page.text
+                        assert re.search(rf'<option value="{name}"[^>]* selected>', page.text)
                         active = ConfigManager(config_path).load().managed_config
                         assert active == proposed and active.agent == original.agent
                         fleet = app.state.fleet_config_service.get_state(identity.host_id)

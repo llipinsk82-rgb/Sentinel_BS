@@ -278,7 +278,7 @@ def test_view_config_renders_human_summary_without_default_noise(tmp_path):
     client, _ = _client(tmp_path)
     response = client.get(f"/hosts/{HOST_ID}/config")
     assert response.status_code == 200
-    for heading in ("Commands", "File access", "Services", "Playbooks"):
+    for heading in ("Available commands", "Allowed paths", "Managed services", "Playbooks"):
         assert heading in response.text
     assert "&lt;img src=x onerror=alert(1)&gt;" in response.text
     assert "<img src=x onerror=alert(1)>" not in response.text
@@ -1102,9 +1102,9 @@ def test_canonical_config_view_is_summary_and_edit_is_one_yaml_surface(tmp_path)
     view = client.get(f"/hosts/{HOST_ID}/config")
     assert view.status_code == 200
     assert "View config — Alpha" in view.text
-    assert "Commands" in view.text
-    assert "File access" in view.text
-    assert "Services" in view.text
+    assert "Available commands" in view.text
+    assert "Allowed paths" in view.text
+    assert "Managed services" in view.text
     assert "Playbooks" in view.text
     assert '<textarea name="desired_config_yaml"' not in view.text
     assert "allowed_commands:" in view.text
@@ -1142,7 +1142,7 @@ def test_unattested_runtime_config_is_visible_to_owner_as_read_only_yaml(tmp_pat
     view = client.get(f"/hosts/{HOST_ID}/config")
     edit = client.get(f"/hosts/{HOST_ID}/config/edit")
 
-    assert "Runtime YAML (not root-attested)" in view.text
+    assert "Runtime configuration (not root-attested)" in view.text
     assert "allowed_commands:" in view.text
     assert "editing requires root-attested" in view.text
     assert 'name="desired_config_yaml"' not in edit.text
