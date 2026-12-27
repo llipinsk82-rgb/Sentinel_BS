@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -290,12 +292,28 @@ def _service_views(host: Mapping[str, object]) -> tuple[HostServiceView, ...]:
     return tuple(services)
 
 
+def _expected_inactive_service(host: Mapping[str, object], name: str) -> bool:
+    """Only suppress explicitly configured inactive services on this host."""
+    try:
+        expectations = json.loads(os.environ.get("SENTINEL_BS_EXPECTED_INACTIVE_SERVICES", "{}"))
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(expectations, dict):
+        return False
+    services = expectations.get(str(host.get("host_id") or ""))
+    return isinstance(services, list) and name in services
+
+
 def _service_health_summary(host: Mapping[str, object]) -> str:
     services = _service_views(host)
     if not services:
         return "—"
     active = sum(item.state == "active" for item in services)
-    attention = len(services) - active
+    attention = sum(
+        item.state != "active" and not (
+            item.state == "inactive" and _expected_inactive_service(host, item.name)
+        ) for item in services
+    )
     summary = f"{active}/{len(services)} active"
     if attention:
         summary += f" · {attention} attention"
@@ -415,7 +433,9 @@ def _host_warnings(
     if release_warning:
         warnings.append(release_warning)
     for service in _service_views(host):
-        if service.state != "active":
+        if service.state != "active" and not (
+            service.state == "inactive" and _expected_inactive_service(host, service.name)
+        ):
             warnings.append(f"Service {service.name} is {service.state}")
     return tuple(warnings)
 
